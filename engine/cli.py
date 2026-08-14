@@ -1,0 +1,263 @@
+"""CLI. Also the manual-mode interface: voice/visuals/render/publish have no
+registered workers yet, so `tick` skips them and you drive those steps by hand
+with `advance`. That is deliberate -- automate them once you have felt them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from sqlalchemy import desc, select
+
+from engine import db, pipeline, schema
+from engine import llm as llm_mod
+from engine import niche as niche_mod
+from engine.states import GATES, State
+
+# Importing the worker modules is what registers them with the tick loop.
+from engine.workers import factcheck, script, topics  # noqa: F401
+
+
+def _maybe_dry_run(args) -> bool:
+    """--dry-run swaps in canned responses: no API key, no spend, same code path."""
+    if getattr(args, "dry_run", False):
+        from engine import fixtures
+        llm_mod.set_default(fixtures.llm())
+        return True
+    return False
+
+
+def cmd_init(args) -> int:
+    db.create_all()
+    cfg = niche_mod.load(args.niche)
+    version_id = niche_mod.snapshot(cfg)
+    with db.tx() as conn:
+        exists = conn.execute(
+            select(schema.channels.c.id).where(schema.channels.c.id == args.channel)
+        ).first()
+        if not exists:
+            conn.execute(
+                schema.channels.insert().values(
+                    id=args.channel, display_name=cfg["display_name"],
+                    niche_key=cfg.key, platform_accounts={},
+                )
+            )
+    print(f"db ready at {db.url()}")
+    print(f"channel {args.channel!r} -> niche {cfg.key} "
+          f"(config v{version_id}, hash {cfg.content_hash})")
+    return 0
+
+
+def cmd_propose(args) -> int:
+    dry = _maybe_dry_run(args)
+    embed = None
+    if dry:
+        from engine import fixtures
+        embed = fixtures.embed
+    elif args.no_dedupe:
+        embed = None
+    batch = topics.propose_batch(args.channel, n=args.n, embed=embed)
+    print(f"batch {batch} queued at gate1" + ("  [dry-run, no spend]" if dry else ""))
+    return 0
+
+
+def cmd_tick(args) -> int:
+    dry = _maybe_dry_run(args)
+    n = pipeline.tick(limit=args.limit)
+    print(f"advanced {n}" + ("  [dry-run]" if dry else ""))
+    return 0
+
+
+def cmd_seed_examples(args) -> int:
+    """Load placeholder few-shot examples so a dry run isn't generating from an
+    empty pool. Replace these with your own writing -- see DESIGN.md §5."""
+    from engine import fixtures
+    cfg = niche_mod.load(args.niche)
+    ex = schema.script_examples
+    with db.tx() as conn:
+        existing = conn.execute(
+            select(ex.c.id).where(ex.c.niche_key == cfg.key, ex.c.source == "seed")
+        ).all()
+        if existing and not args.force:
+            print(f"{len(existing)} seed examples already present; --force to re-add")
+            return 0
+        for form_key, body in fixtures.PLACEHOLDER_EXAMPLES:
+            conn.execute(ex.insert().values(
+                niche_key=cfg.key, form_key=form_key, body=body,
+                source="seed", weight=1.0,
+            ))
+    print(f"seeded {len(fixtures.PLACEHOLDER_EXAMPLES)} PLACEHOLDER examples for {cfg.key}")
+    print("  these are filler. replace them with your own scripts before you ship.")
+    return 0
+
+
+def cmd_demo(args) -> int:
+    """Zero-cost end-to-end: init, seed, propose, and walk one video to Gate 2.
+    Then `streamlit run ui/app.py` and everything is populated."""
+    args.dry_run = True
+    _maybe_dry_run(args)
+    from engine import fixtures
+
+    cmd_init(args)
+    cmd_seed_examples(argparse.Namespace(niche=args.niche, force=False))
+    topics.propose_batch(args.channel, n=6, embed=fixtures.embed)
+
+    v = schema.videos
+    with db.tx() as conn:
+        ids = [r[0] for r in conn.execute(
+            select(v.c.id).where(v.c.state == State.TOPIC_PROPOSED.value)
+            .order_by(v.c.created_at).limit(2)
+        ).all()]
+    for vid in ids:                      # push two through Gate 1 automatically
+        pipeline.gate_action(vid, "approve", seconds=8, note="[demo]")
+    for _ in range(6):
+        if pipeline.tick(limit=10) == 0:
+            break
+
+    print()
+    cmd_board(args)
+    print("\nnow run:  streamlit run ui/app.py")
+    print("Gate 1 has 4 topics waiting, Gate 2 has 2 scripts with fact-checks.")
+    return 0
+
+
+def cmd_board(args) -> int:
+    counts = pipeline.board()
+    width = max(len(k) for k in counts)
+    for state in State:
+        c = counts[state.value]
+        gate = "  <-- YOU" if state in GATES and c else ""
+        if c or state in GATES:
+            print(f"{state.value:<{width}}  {c:>3}{gate}")
+    return 0
+
+
+def cmd_gate(args) -> int:
+    new = pipeline.gate_action(
+        args.video, args.action, note=args.note, seconds=args.seconds
+    )
+    if args.action == "approve" and new is State.SCRIPT_APPROVED:
+        promoted = script.promote_to_examples(args.video)
+        if promoted:
+            print(f"promoted edited script to example pool (id {promoted})")
+    print(f"{args.video} -> {new.value}")
+    return 0
+
+
+def cmd_advance(args) -> int:
+    """Manual transition, for the steps that have no worker yet."""
+    with db.tx() as conn:
+        pipeline.transition(conn, args.video, State(args.to))
+    print(f"{args.video} -> {args.to}")
+    return 0
+
+
+def cmd_show(args) -> int:
+    v, sv, t = schema.videos, schema.script_versions, schema.topics
+    with db.tx() as conn:
+        row = conn.execute(
+            select(v, t.c.title, t.c.angle)
+            .select_from(v.join(t, v.c.topic_id == t.c.id))
+            .where(v.c.id == args.video)
+        ).one()
+        versions = conn.execute(
+            select(sv.c.n, sv.c.source, sv.c.word_count, sv.c.body)
+            .where(sv.c.video_id == args.video).order_by(desc(sv.c.n))
+        ).all()
+    print(json.dumps({
+        "id": row.id, "state": row.state, "form": row.form_key,
+        "title": row.title, "angle": row.angle,
+        "cost_cents": row.cost_cents, "attempts": row.attempts,
+        "last_error": row.last_error,
+    }, indent=2, default=str))
+    for ver in versions:
+        print(f"\n--- v{ver.n} ({ver.source}, {ver.word_count}w) ---\n{ver.body}")
+    return 0
+
+
+def cmd_retry(args) -> int:
+    with db.tx() as conn:
+        pipeline.retry(conn, args.video)
+    print(f"{args.video} retrying")
+    return 0
+
+
+def cmd_validate(args) -> int:
+    try:
+        cfg = niche_mod.load(args.niche)
+    except niche_mod.ConfigError as exc:
+        print(f"INVALID: {exc}", file=sys.stderr)
+        return 1
+    print(f"{cfg.key} ok  hash={cfg.content_hash}  forms={len(cfg.forms)}  "
+          f"renderer={cfg.renderer()}")
+    return 0
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="engine")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("init", help="create tables + register a channel")
+    s.add_argument("--channel", required=True)
+    s.add_argument("--niche", required=True)
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("propose", help="generate a Gate 1 topic batch")
+    s.add_argument("--channel", required=True)
+    s.add_argument("-n", type=int, default=10)
+    s.add_argument("--dry-run", action="store_true",
+                   help="canned responses; no API key, no spend")
+    s.add_argument("--no-dedupe", action="store_true",
+                   help="skip embedding dedupe (dedupe needs an embeddings provider)")
+    s.set_defaults(fn=cmd_propose)
+
+    s = sub.add_parser("tick", help="advance pipeline once (run from cron)")
+    s.add_argument("--limit", type=int, default=5)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_tick)
+
+    s = sub.add_parser("seed-examples", help="load PLACEHOLDER few-shot examples")
+    s.add_argument("--niche", required=True)
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_seed_examples)
+
+    s = sub.add_parser("demo", help="zero-cost end-to-end walkthrough to Gate 2")
+    s.add_argument("--channel", default="hist-en")
+    s.add_argument("--niche", default="history-animation")
+    s.set_defaults(fn=cmd_demo)
+
+    s = sub.add_parser("board", help="kanban counts")
+    s.set_defaults(fn=cmd_board)
+
+    s = sub.add_parser("gate", help="record a human decision")
+    s.add_argument("video")
+    s.add_argument("action", choices=["approve", "reject", "revise", "kill"])
+    s.add_argument("--note")
+    s.add_argument("--seconds", type=int)
+    s.set_defaults(fn=cmd_gate)
+
+    s = sub.add_parser("advance", help="manual transition (steps without workers)")
+    s.add_argument("video")
+    s.add_argument("to")
+    s.set_defaults(fn=cmd_advance)
+
+    s = sub.add_parser("show", help="dump a video and its script versions")
+    s.add_argument("video")
+    s.set_defaults(fn=cmd_show)
+
+    s = sub.add_parser("retry", help="push a failed video back to work")
+    s.add_argument("video")
+    s.set_defaults(fn=cmd_retry)
+
+    s = sub.add_parser("validate", help="check a niche config")
+    s.add_argument("niche")
+    s.set_defaults(fn=cmd_validate)
+
+    args = p.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,225 @@
+niche_key: history-animation
+display_name: History, Animated
+
+# ---------------------------------------------------------------------------
+# Structural forms. This is the anti-template mechanism, not a nicety.
+# YouTube's July 2026 inauthentic-content guidance names "the same script
+# structure re-rendered with different nouns" as ineligible for monetization.
+# One script prompt applied daily produces exactly that. Rotating enforced
+# structures is the cheapest defense, and it also just makes a better channel.
+#
+# Write these AFTER you have hand-made 5 videos. You cannot invent good forms
+# from an armchair; these are placeholders to make the system run.
+# ---------------------------------------------------------------------------
+forms:
+  - key: object_as_lens
+    weight: 1.0
+    description: >
+      One physical object carries the whole story. Open on the object, pull
+      outward to the world it implies, return to the object changed.
+    constraints:
+      - "Name the object in the first 8 words."
+      - "Never state the thesis; let the object state it."
+
+  - key: counterfactual
+    weight: 1.0
+    description: >
+      A decision that nearly went the other way. Establish the fork, follow the
+      road taken, end by naming what the other road cost.
+    constraints:
+      - "The fork must be documented, not invented."
+      - "Do not moralise the ending."
+
+  - key: mystery_reveal
+    weight: 1.0
+    description: >
+      An anomaly stated flatly up front, explained in three tightening beats,
+      resolved with a fact that reframes the opening line.
+    constraints:
+      - "The opening anomaly must be literally true, not teased."
+      - "No rhetorical questions."
+
+  - key: ledger
+    weight: 0.8
+    description: >
+      Follow one consequence through time. A → B → C across decades or
+      centuries, each link surprising, the last link in the present.
+    constraints:
+      - "At least three links."
+      - "The final link must be verifiable, not vibes."
+
+  - key: person_pov
+    weight: 0.8
+    description: >
+      Second person, one named individual, one compressed day. The history is
+      background; the day is foreground.
+    constraints:
+      - "One day, one place."
+      - "No invented interior monologue; only documented action."
+
+  - key: two_things
+    weight: 0.7
+    description: >
+      Two apparently unrelated things, held apart for the first half, connected
+      in the second. The connection must be causal, not thematic.
+    constraints:
+      - "State both things before connecting either."
+
+# ---------------------------------------------------------------------------
+prompts:
+  target_words: 130          # ~50s at 2.6 words/s
+  temperature: 0.9
+  example_k: 3               # sample 3 of the pool, never the same 3
+  example_pool_cap: 12
+
+  topic: |
+    You are a researcher for a short-form history channel. Propose {n} topic
+    candidates.
+
+    Available structural forms (assign each topic the form that best fits it):
+    {forms}
+
+    Topics already covered or proposed - do not repeat or paraphrase these:
+    {recent_titles}
+
+    Requirements:
+    - Specific and verifiable. "The Roman economy" is not a topic; "the day
+      Rome's silver currency lost 40% of its silver" is.
+    - The angle must contain a fact most literate adults do not know.
+    - No listicles, no "top 5", no "you won't believe".
+    - Avoid topics that require adjudicating live political disputes.
+    - Spread across eras, regions, and forms. If more than a third of your
+      candidates are European, start over.
+
+    Return JSON: {"topics": [{"title": str, "angle": str, "why_now": str|null,
+    "form_key": str, "score": float}]}
+
+  script: |
+    Write a narration script for a short-form history video.
+
+    Topic: {title}
+    Angle: {angle}
+    Context: {why_now}
+
+    Required structural form: {form_key}
+    {form_description}
+    Constraints for this form:
+    {form_constraints}
+
+    Target length: {target_words} words of narration. This is spoken aloud by a
+    single narrator over illustrated stills. There is no host, no dialogue, no
+    sound effects carrying meaning.
+
+    Hard rules:
+    - Every date, name, number, and quotation must be one you are confident is
+      accurate. If you are not confident, write around it rather than guessing.
+      A fact-checker reads this next and unsupported claims cost a revision.
+    - No rhetorical questions in the first sentence.
+    - No "little did they know", "what happened next", "the truth is".
+    - Do not explain the significance. Show the thing; let it land.
+    - The last line must not restate the first.
+
+    Reference scripts (match the register and rhythm, not the subject matter):
+    {examples}
+
+    Return JSON: {"hook": str, "beats": [str], "script": str}
+
+  revise: |
+    Revise this narration script according to the editor's notes.
+
+    Topic: {title}
+    Angle: {angle}
+    Form: {form_key} - {form_description}
+    Target length: {target_words} words.
+
+    Current script:
+    {current_script}
+
+    Editor's notes:
+    {notes}
+
+    Change what the notes ask for and as little else as possible. Preserve any
+    phrasing the editor did not object to - they chose it.
+
+    Return JSON: {"hook": str, "beats": [str], "script": str}
+
+  factcheck: |
+    You are fact-checking a history narration script. You did not write it and
+    have no stake in it.
+
+    Extract every checkable factual claim: dates, names, numbers, causal
+    assertions, quotations, and superlatives ("first", "largest", "only").
+    Ignore stylistic and rhetorical content.
+
+    For each claim, search for corroboration and assign a verdict:
+      supported    - multiple reliable sources agree
+      disputed     - reliable sources disagree
+      unsupported  - you cannot find corroboration
+      unverifiable - not the kind of claim that can be checked
+
+    Be strict about superlatives and "first" claims; they are the most common
+    failure mode in this genre. Vivid specific details are disproportionately
+    likely to be fabricated - check those hardest.
+
+    Script:
+    {script}
+
+    Return JSON: {"claims": [{"claim": str, "verdict": str, "confidence": float,
+    "evidence": str, "sources": [str]}]}
+
+# ---------------------------------------------------------------------------
+voice:
+  provider: elevenlabs
+  voice_id: REPLACE_ME
+  model_id: eleven_multilingual_v2   # pin it; vendors deprecate voices
+  settings:
+    stability: 0.45
+    similarity_boost: 0.75
+    speed: 1.0
+  # Use the provider's character timestamps for caption alignment.
+  # Do not re-transcribe with Whisper: you already know the exact text.
+  use_provider_timestamps: true
+
+visual:
+  provider: fal
+  model: flux-1.1-pro
+  # Appended verbatim to every image prompt. Cross-shot consistency is the hard
+  # problem here; a trained style LoRA is the v2 answer.
+  style_suffix: >
+    muted ink-and-wash illustration, limited ochre and slate palette, visible
+    paper grain, no text, no lettering, no modern objects, editorial engraving
+    feel, soft directional light
+  seed_strategy: fixed_per_video
+  reference_image: assets/style_reference.png
+  negative: "text, watermark, signature, modern clothing, photorealism"
+  shots_per_minute: 11
+
+render:
+  renderer: ken_burns          # selects the Renderer implementation
+  width: 1080
+  height: 1920
+  fps: 30
+  captions:
+    style: word_pop
+    font: Inter-Black
+    size_px: 84
+    max_words_visible: 3
+    safe_area_bottom_pct: 22   # Reels UI eats the bottom fifth
+  music:
+    enabled: true
+    gain_db: -22
+
+review:
+  gate3_required: false        # a glance, not a gate; flip to true if it bites
+  form_cooldown: 4             # a form may not repeat within 4 videos
+  topic_batch_size: 10
+  fact_check_blocks_approval: false   # advisory; you decide
+
+publish:
+  platforms: [youtube, instagram]
+  ai_disclosure: true          # YouTube altered/synthetic toggle
+  youtube:
+    category_id: "27"          # Education
+    made_for_kids: false
+  instagram:
+    share_to_feed: true

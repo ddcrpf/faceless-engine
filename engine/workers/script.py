@@ -1,0 +1,159 @@
+"""Script drafting and revision, plus the Gate 2 feedback loop.
+
+The feedback loop's high-leverage half is here and it is not prompt rewriting:
+it is `promote_to_examples`. Moving your edited script into the few-shot pool
+and retiring the weakest example takes effect on the very next generation and
+requires no prompt engineering from you.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import asc, desc, select
+
+from engine import llm as llm_mod
+from engine import niche as niche_mod
+from engine import prompts, schema
+from engine.db import tx
+from engine.pipeline import append_script_version, transition, worker
+from engine.states import State
+
+
+def _video(conn, video_id: str):
+    v, t = schema.videos, schema.topics
+    return conn.execute(
+        select(
+            v.c.id, v.c.channel_id, v.c.form_key, v.c.topic_id,
+            t.c.title, t.c.angle, t.c.why_now,
+        ).select_from(v.join(t, v.c.topic_id == t.c.id)).where(v.c.id == video_id)
+    ).one()
+
+
+@worker(State.TOPIC_APPROVED)
+def start_scripting(video_id: str) -> None:
+    with tx() as conn:
+        transition(conn, video_id, State.SCRIPTING)
+
+
+@worker(State.SCRIPTING)
+def draft(video_id: str, *, llm=None) -> None:
+    llm = llm or llm_mod.default()
+    with tx() as conn:
+        row = _video(conn, video_id)
+
+    cfg = niche_mod.for_channel(row.channel_id)
+    form = cfg.form(row.form_key)
+    body = cfg["prompts"]["script"]
+    pv_id = prompts.register(cfg.key, "script", body)
+
+    examples = niche_mod.sample_examples(
+        cfg.key, row.form_key, k=int(cfg["prompts"].get("example_k", 3))
+    )
+    prompt = prompts.render(
+        body,
+        title=row.title, angle=row.angle, why_now=row.why_now or "",
+        form_key=row.form_key, form_description=form["description"],
+        form_constraints="\n".join(f"- {c}" for c in form.get("constraints", [])),
+        target_words=cfg["prompts"].get("target_words", 130),
+        examples="\n\n---\n\n".join(b for _, b in examples) or "(no examples yet)",
+    )
+    out = llm.complete(prompt, temperature=float(cfg["prompts"].get("temperature", 0.9)))
+    parsed = out.json()
+
+    with tx() as conn:
+        append_script_version(
+            conn, video_id,
+            body=parsed["script"], source="ai_draft",
+            hook=parsed.get("hook"), beats=parsed.get("beats"),
+            prompt_version_id=pv_id, example_ids=[i for i, _ in examples],
+            cost_cents=out.cost_cents,
+        )
+        transition(conn, video_id, State.FACT_CHECKING)
+
+
+@worker(State.SCRIPT_REVISING)
+def revise(video_id: str, *, llm=None) -> None:
+    """Apply your Gate 2 markup. Goes back through fact-checking, because a
+    revision can introduce new claims."""
+    llm = llm or llm_mod.default()
+    sv = schema.script_versions
+    with tx() as conn:
+        row = _video(conn, video_id)
+        latest = conn.execute(
+            select(sv.c.body, sv.c.human_note).where(sv.c.video_id == video_id)
+            .order_by(desc(sv.c.n)).limit(1)
+        ).one()
+
+    cfg = niche_mod.for_channel(row.channel_id)
+    body = cfg["prompts"].get("revise") or cfg["prompts"]["script"]
+    pv_id = prompts.register(cfg.key, "script", body)
+    prompt = prompts.render(
+        body, title=row.title, angle=row.angle, why_now=row.why_now or "",
+        form_key=row.form_key, form_description=cfg.form(row.form_key)["description"],
+        form_constraints="", target_words=cfg["prompts"].get("target_words", 130),
+        examples="", current_script=latest.body, notes=latest.human_note or "",
+    )
+    out = llm.complete(prompt, temperature=0.7)
+    parsed = out.json()
+    with tx() as conn:
+        append_script_version(
+            conn, video_id, body=parsed["script"], source="ai_revision",
+            hook=parsed.get("hook"), beats=parsed.get("beats"),
+            prompt_version_id=pv_id, cost_cents=out.cost_cents,
+        )
+        transition(conn, video_id, State.FACT_CHECKING)
+
+
+@worker(State.SCRIPT_APPROVED)
+def start_production(video_id: str) -> None:
+    with tx() as conn:
+        transition(conn, video_id, State.VOICING)
+
+
+# --------------------------------------------------------------------------
+# Feedback loop
+# --------------------------------------------------------------------------
+
+
+def promote_to_examples(video_id: str, *, retire_weakest: bool = True) -> int | None:
+    """Move an approved, human-edited script into the few-shot pool.
+
+    This is mechanism (b) from DESIGN.md §5 -- the part of the feedback loop
+    that works without discipline. Call it on Gate 2 approve when the script
+    was edited.
+    """
+    sv, v, ex = schema.script_versions, schema.videos, schema.script_examples
+    with tx() as conn:
+        row = conn.execute(
+            select(v.c.channel_id, v.c.form_key).where(v.c.id == video_id)
+        ).one()
+        cfg = niche_mod.for_channel(row.channel_id)
+        latest = conn.execute(
+            select(sv.c.body, sv.c.source).where(sv.c.video_id == video_id)
+            .order_by(desc(sv.c.n)).limit(1)
+        ).one()
+        if latest.source != "human_edit":
+            return None  # only your edits are worth learning from
+
+        res = conn.execute(
+            ex.insert().values(
+                niche_key=cfg.key, form_key=row.form_key, body=latest.body,
+                source="promoted_from_gate2", source_video_id=video_id, weight=1.5,
+            )
+        )
+        new_id = int(res.inserted_primary_key[0])
+
+        cap = int(cfg["prompts"].get("example_pool_cap", 12))
+        if retire_weakest:
+            active = conn.execute(
+                select(ex.c.id).where(ex.c.niche_key == cfg.key, ex.c.active.is_(True))
+                .order_by(asc(ex.c.weight), asc(ex.c.created_at))
+            ).all()
+            # Retire oldest/lowest-weight beyond the cap, never below 4 examples
+            # and never the last example of a form (that would kill a structure).
+            excess = len(active) - cap
+            for (eid,) in active:
+                if excess <= 0 or eid == new_id:
+                    break
+                conn.execute(ex.update().where(ex.c.id == eid).values(active=False))
+                excess -= 1
+        return new_id

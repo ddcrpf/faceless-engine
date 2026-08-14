@@ -1,0 +1,314 @@
+"""Schema. SQLAlchemy Core so the same definition runs on SQLite (local dev,
+tests) and Postgres (prod). pgvector columns are added by a Postgres-only
+migration; see migrations/002_pgvector.sql.
+
+Design notes live in DESIGN.md Part 3. The load-bearing ones:
+  - video 1:N publications; metrics hang off publication, not video
+  - script_versions is append-only; it is the training corpus
+  - every generated artifact records the prompt_version + niche_config hash
+  - cost_cents everywhere
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+)
+
+metadata = MetaData()
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _ts(name: str, **kw):
+    return Column(name, DateTime(timezone=True), **kw)
+
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+# A channel is one (niche, platform-account) home. Workers are niche-agnostic
+# and load everything they need by channel_id -> niche_config_versions.
+channels = Table(
+    "channels",
+    metadata,
+    Column("id", String, primary_key=True),          # e.g. "history-anim-en"
+    Column("display_name", String, nullable=False),
+    Column("niche_key", String, nullable=False),     # dir under niches/
+    Column("active", Boolean, nullable=False, default=True),
+    Column("platform_accounts", JSON, nullable=False, default=dict),
+    _ts("created_at", nullable=False, default=_now),
+)
+
+# Config's source of truth is YAML in git (diffable, reviewable). Every use
+# snapshots it here by content hash, so any historical video is reproducible.
+niche_config_versions = Table(
+    "niche_config_versions",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("niche_key", String, nullable=False),
+    Column("content_hash", String, nullable=False),
+    Column("config", JSON, nullable=False),
+    _ts("first_seen_at", nullable=False, default=_now),
+    UniqueConstraint("niche_key", "content_hash", name="uq_niche_hash"),
+)
+
+# Prompts are versioned separately from the rest of config: they change most
+# often and attribution ("did my March edit help?") depends on this.
+prompt_versions = Table(
+    "prompt_versions",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("niche_key", String, nullable=False),
+    Column("kind", String, nullable=False),          # topic|script|factcheck|caption
+    Column("content_hash", String, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("note", Text),                            # why this version exists
+    _ts("created_at", nullable=False, default=_now),
+    UniqueConstraint("niche_key", "kind", "content_hash", name="uq_prompt_hash"),
+)
+
+# The few-shot pool. Grows over time; Gate 2 edits get promoted in here and the
+# weakest example retired. Sampled randomly per generation to resist mode
+# collapse -- see DESIGN.md Part 1 §1.
+script_examples = Table(
+    "script_examples",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("niche_key", String, nullable=False),
+    Column("form_key", String, nullable=False),      # which structure it demonstrates
+    Column("body", Text, nullable=False),
+    Column("source", String, nullable=False),        # seed|promoted_from_gate2
+    Column("source_video_id", String),
+    Column("weight", Float, nullable=False, default=1.0),
+    Column("active", Boolean, nullable=False, default=True),
+    _ts("created_at", nullable=False, default=_now),
+)
+
+experiments = Table(
+    "experiments",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("channel_id", String, ForeignKey("channels.id"), nullable=False),
+    Column("hypothesis", Text, nullable=False),
+    Column("dimension", String, nullable=False),     # hook|caption_style|title|post_time
+    Column("variants", JSON, nullable=False),        # {"a": {...}, "b": {...}}
+    Column("primary_metric", String, nullable=False),
+    Column("status", String, nullable=False, default="active"),
+    _ts("started_at", nullable=False, default=_now),
+    _ts("ended_at"),
+)
+
+
+# --------------------------------------------------------------------------
+# Pipeline
+# --------------------------------------------------------------------------
+
+topics = Table(
+    "topics",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("channel_id", String, ForeignKey("channels.id"), nullable=False),
+    Column("batch_id", String, nullable=False, index=True),   # Gate 1 works in batches
+    Column("title", String, nullable=False),
+    Column("angle", Text, nullable=False),
+    Column("why_now", Text),
+    Column("form_key", String, nullable=False),               # anti-template rotation
+    Column("embedding_json", JSON),                           # SQLite fallback; pgvector in prod
+    Column("dedupe_score", Float),                            # max cosine vs. prior topics
+    Column("rank_score", Float),
+    Column("prompt_version_id", Integer, ForeignKey("prompt_versions.id")),
+    Column("cost_cents", Float, nullable=False, default=0.0),
+    _ts("created_at", nullable=False, default=_now),
+)
+
+videos = Table(
+    "videos",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("channel_id", String, ForeignKey("channels.id"), nullable=False),
+    Column("topic_id", String, ForeignKey("topics.id"), nullable=False),
+    Column("state", String, nullable=False, index=True),
+    Column("state_before_failure", String),
+    Column("form_key", String, nullable=False),
+    Column("niche_config_version_id", Integer, ForeignKey("niche_config_versions.id")),
+    # Baked in from day one even though v1 doesn't act on them (DESIGN.md §8).
+    Column("experiment_id", String, ForeignKey("experiments.id")),
+    Column("variant_key", String),
+    Column("attempts", Integer, nullable=False, default=0),
+    _ts("next_attempt_at"),
+    Column("last_error", Text),
+    Column("cost_cents", Float, nullable=False, default=0.0),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    _ts("published_at"),
+)
+
+Index("ix_videos_workqueue", videos.c.state, videos.c.next_attempt_at)
+
+# Append-only. Never UPDATE. This table is the feedback-loop corpus.
+script_versions = Table(
+    "script_versions",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("video_id", String, ForeignKey("videos.id"), nullable=False, index=True),
+    Column("n", Integer, nullable=False),                     # 1,2,3...
+    Column("source", String, nullable=False),                 # ai_draft|human_edit|ai_revision
+    Column("body", Text, nullable=False),
+    Column("hook", Text),
+    Column("beats", JSON),                                    # skeleton, for Gate 2 variety view
+    Column("word_count", Integer),
+    Column("est_duration_s", Float),
+    Column("prompt_version_id", Integer, ForeignKey("prompt_versions.id")),
+    Column("example_ids", JSON),                              # which few-shots were sampled
+    Column("human_note", Text),                               # your Gate 2 markup rationale
+    Column("cost_cents", Float, nullable=False, default=0.0),
+    _ts("created_at", nullable=False, default=_now),
+    UniqueConstraint("video_id", "n", name="uq_script_version"),
+)
+
+# One row per checkable claim -- not a blob. Lets Gate 2 render a checklist and
+# lets you later ask which topics produce the most unsupported claims.
+fact_checks = Table(
+    "fact_checks",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("script_version_id", Integer, ForeignKey("script_versions.id"),
+           nullable=False, index=True),
+    Column("claim", Text, nullable=False),
+    Column("verdict", String, nullable=False),   # supported|disputed|unsupported|unverifiable
+    Column("confidence", Float),
+    Column("evidence", Text),
+    Column("sources", JSON),
+    Column("human_override", String),            # you can overrule the checker
+    _ts("created_at", nullable=False, default=_now),
+)
+
+# A shot is niche-agnostic: the Renderer decides what it looks like.
+shots = Table(
+    "shots",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("video_id", String, ForeignKey("videos.id"), nullable=False, index=True),
+    Column("idx", Integer, nullable=False),
+    Column("narration_start_s", Float),
+    Column("narration_end_s", Float),
+    Column("intent", Text, nullable=False),      # what this shot must communicate
+    Column("visual_prompt", Text),
+    Column("motion", JSON),                      # {"kind":"ken_burns","from":[...],"to":[...]}
+    Column("asset_id", Integer),
+    UniqueConstraint("video_id", "idx", name="uq_shot_idx"),
+)
+
+assets = Table(
+    "assets",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("video_id", String, ForeignKey("videos.id"), nullable=False, index=True),
+    Column("kind", String, nullable=False),      # voice|image|music|render|caption_track
+    Column("uri", String, nullable=False),       # r2://bucket/key
+    Column("provider", String),
+    Column("model_id", String),                  # pin it: vendors deprecate voices/models
+    Column("provider_ref", String),              # voice_id, seed, generation id
+    Column("params", JSON),
+    Column("duration_s", Float),
+    Column("bytes", Integer),
+    Column("cost_cents", Float, nullable=False, default=0.0),
+    _ts("created_at", nullable=False, default=_now),
+)
+
+# --------------------------------------------------------------------------
+# Distribution & measurement
+# --------------------------------------------------------------------------
+
+publications = Table(
+    "publications",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("video_id", String, ForeignKey("videos.id"), nullable=False, index=True),
+    Column("platform", String, nullable=False),       # youtube|instagram
+    Column("state", String, nullable=False),          # pending|live|failed|removed
+    Column("platform_video_id", String),
+    Column("url", String),
+    Column("title", Text),
+    Column("caption", Text),
+    Column("hashtags", JSON),
+    Column("caption_style", String),
+    # Platform-level variants live here; content-level variants live on videos.
+    Column("experiment_id", String, ForeignKey("experiments.id")),
+    Column("variant_key", String),
+    Column("ai_disclosure_set", Boolean, nullable=False, default=False),
+    _ts("scheduled_for"),
+    _ts("published_at"),
+    Column("last_error", Text),
+    UniqueConstraint("video_id", "platform", name="uq_pub_platform"),
+)
+
+metric_snapshots = Table(
+    "metric_snapshots",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("publication_id", Integer, ForeignKey("publications.id"), nullable=False, index=True),
+    Column("horizon", String, nullable=False),        # 24h|72h|7d|30d
+    _ts("collected_at", nullable=False, default=_now),
+    Column("views", Integer),
+    Column("impressions", Integer),                   # YT only; CTR denominator
+    Column("ctr", Float),                             # the one low-variance A/B metric
+    Column("avg_view_duration_s", Float),
+    Column("avg_view_pct", Float),
+    Column("likes", Integer),
+    Column("comments", Integer),
+    Column("shares", Integer),
+    Column("saves", Integer),
+    Column("follows", Integer),
+    Column("raw", JSON),
+    UniqueConstraint("publication_id", "horizon", name="uq_metric_horizon"),
+)
+
+# Every human action at every gate. Feeds the feedback loop and answers
+# "how much of my time is this system actually costing me".
+review_events = Table(
+    "review_events",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("video_id", String, ForeignKey("videos.id"), index=True),
+    Column("topic_id", String, ForeignKey("topics.id"), index=True),
+    Column("gate", String, nullable=False),           # gate1_topic|gate2_script|gate3_render
+    Column("action", String, nullable=False),         # approve|reject|revise|kill
+    Column("note", Text),
+    Column("seconds_spent", Integer),
+    Column("from_state", String),
+    Column("to_state", String),
+    _ts("created_at", nullable=False, default=_now),
+)
+
+# Ops/health view.
+worker_runs = Table(
+    "worker_runs",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("worker", String, nullable=False),
+    Column("video_id", String),
+    Column("ok", Boolean, nullable=False),
+    Column("duration_ms", Integer),
+    Column("cost_cents", Float, nullable=False, default=0.0),
+    Column("error", Text),
+    _ts("started_at", nullable=False, default=_now),
+)

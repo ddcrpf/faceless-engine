@@ -1,0 +1,125 @@
+"""Gate 1 feeder: propose a weekly batch of topic candidates.
+
+Niche-agnostic. Everything specific comes from the config resolved by
+channel_id. Two things here are not in the original brief and matter:
+  - form rotation, so consecutive videos are not structurally identical
+  - dedupe against every prior topic, so you do not re-propose the same thing
+"""
+
+from __future__ import annotations
+
+import math
+import uuid
+
+from sqlalchemy import desc, select
+
+from engine import llm as llm_mod
+from engine import niche as niche_mod
+from engine import prompts, schema
+from engine.db import tx
+from engine.pipeline import recent_form_keys
+from engine.states import State
+
+DEDUPE_THRESHOLD = 0.85
+
+
+def cosine(a: list[float], b: list[float]) -> float:
+    if not a or not b:
+        return 0.0
+    num = sum(x * y for x, y in zip(a, b, strict=False))
+    da = math.sqrt(sum(x * x for x in a))
+    db = math.sqrt(sum(y * y for y in b))
+    return num / (da * db) if da and db else 0.0
+
+
+def _prior_embeddings(conn, channel_id: str) -> list[tuple[str, list[float]]]:
+    t = schema.topics
+    rows = conn.execute(
+        select(t.c.title, t.c.embedding_json).where(t.c.channel_id == channel_id)
+    ).all()
+    return [(r[0], r[1]) for r in rows if r[1]]
+
+
+def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
+    """Generate a candidate batch and park it at Gate 1. Returns batch_id.
+
+    `embed` is injected so this runs in tests without an embeddings provider.
+    In prod, swap the storage for a pgvector column and do the dedupe in SQL.
+    """
+    llm = llm or llm_mod.default()
+    cfg = niche_mod.for_channel(channel_id)
+    cfg_version_id = niche_mod.snapshot(cfg)
+
+    recent = recent_form_keys(channel_id, n=20)
+    forms = [niche_mod.pick_form(cfg, recent[i:]) for i in range(n)]
+
+    prompt_body = cfg["prompts"]["topic"]
+    pv_id = prompts.register(cfg.key, "topic", prompt_body)
+
+    # Breadth first: over-generate cheaply, then rank. Diversity comes from
+    # volume; judgment comes from the ranker.
+    oversample = max(n * 4, 40)
+    prompt = prompts.render(
+        prompt_body,
+        n=oversample,
+        forms="\n".join(
+            f"- {f['key']}: {f['description']}" for f in cfg.forms
+        ),
+        recent_titles="\n".join(f"- {t}" for t in _recent_titles(channel_id, 40)) or "(none yet)",
+    )
+    out = llm.complete(prompt, temperature=1.0)
+    candidates = out.json()
+    if isinstance(candidates, dict):
+        candidates = candidates.get("topics", [])
+
+    batch_id = f"b_{uuid.uuid4().hex[:10]}"
+    kept = 0
+    with tx() as conn:
+        priors = _prior_embeddings(conn, channel_id)
+        for _i, c in enumerate(candidates):
+            if kept >= n:
+                break
+            title = (c.get("title") or "").strip()
+            if not title:
+                continue
+
+            vec = embed(title) if embed else None
+            score = max((cosine(vec, p) for _, p in priors), default=0.0) if vec else 0.0
+            if score >= DEDUPE_THRESHOLD:
+                continue  # already covered this ground
+
+            topic_id = f"t_{uuid.uuid4().hex[:10]}"
+            form_key = c.get("form_key") or forms[kept % len(forms)]
+            conn.execute(
+                schema.topics.insert().values(
+                    id=topic_id, channel_id=channel_id, batch_id=batch_id,
+                    title=title, angle=c.get("angle", ""), why_now=c.get("why_now"),
+                    form_key=form_key, embedding_json=vec, dedupe_score=score,
+                    rank_score=c.get("score"), prompt_version_id=pv_id,
+                    cost_cents=out.cost_cents / max(len(candidates), 1),
+                )
+            )
+            # A topic candidate IS a video at topic_proposed. One object, one
+            # board, no separate "candidate" lifecycle to reconcile later.
+            conn.execute(
+                schema.videos.insert().values(
+                    id=f"v_{uuid.uuid4().hex[:10]}", channel_id=channel_id,
+                    topic_id=topic_id, state=State.TOPIC_PROPOSED.value,
+                    form_key=form_key, niche_config_version_id=cfg_version_id,
+                    cost_cents=0.0,
+                )
+            )
+            if vec:
+                priors.append((title, vec))
+            kept += 1
+    return batch_id
+
+
+def _recent_titles(channel_id: str, n: int) -> list[str]:
+    t = schema.topics
+    with tx() as conn:
+        rows = conn.execute(
+            select(t.c.title).where(t.c.channel_id == channel_id)
+            .order_by(desc(t.c.created_at)).limit(n)
+        ).all()
+    return [r[0] for r in rows]

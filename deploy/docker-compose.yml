@@ -1,0 +1,57 @@
+# One small VPS. Nothing runs 24/7 except Postgres and the Streamlit process;
+# the ticker sleeps between passes. See DESIGN.md Part 2 for why there is no
+# queue, broker, or workflow engine here.
+#
+#   cd deploy && cp ../.env.example .env && $EDITOR .env
+#   docker compose up -d
+#   docker compose exec app python -m engine.cli init --channel hist-en --niche history-animation
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: engine
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d engine"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # Not published to the host. Reach it with `docker compose exec db psql`.
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+    depends_on:
+      db:
+        condition: service_healthy
+    # Bind to loopback only. Put this behind Tailscale or an SSH tunnel --
+    # the dashboard has no auth because its audience is one person.
+    ports:
+      - "127.0.0.1:8501:8501"
+    command: streamlit run ui/app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true
+
+  ticker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+      TICK_INTERVAL_S: "60"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: python -m engine.ticker
+
+volumes:
+  pgdata:

@@ -1,0 +1,29 @@
+[project]
+name = "faceless-engine"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "SQLAlchemy>=2.0",
+    "PyYAML>=6.0",
+    "anthropic>=0.40",
+]
+
+[project.optional-dependencies]
+prod = ["psycopg[binary]>=3.2", "streamlit>=1.40", "boto3>=1.35"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+engine = "engine.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["error::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# str+Enum instead of StrEnum: keeps the scaffold importable on 3.10 boxes.
+ignore = ["UP042", "UP017"]  # tz-aware via timezone.utc: importable on 3.10 too

@@ -19,7 +19,11 @@ _engine: Engine | None = None
 
 
 def url() -> str:
-    return os.environ.get("DATABASE_URL", "sqlite:///local.db")
+    u = os.environ.get("DATABASE_URL", "sqlite:///local.db")
+    # Northflank addon credentials use postgresql://, psycopg3 needs postgresql+psycopg://
+    if u.startswith("postgresql://"):
+        u = u.replace("postgresql://", "postgresql+psycopg://", 1)
+    return u
 
 
 def engine() -> Engine:

@@ -61,7 +61,7 @@ class AnthropicLLM(LLM):
     # Prices in cents per 1M tokens. Update when you pick your models.
     PRICES = {"in": 300.0, "out": 1500.0}
 
-    def __init__(self, model: str = "claude-sonnet-5") -> None:
+    def __init__(self, model: str = "claude-sonnet-4-6") -> None:
         self.model = model
 
     def complete(self, prompt: str, *, system=None, model=None, temperature=0.8,

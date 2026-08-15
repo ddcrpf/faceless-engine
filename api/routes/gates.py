@@ -78,7 +78,7 @@ def gate2():
                 ]
                 blocking = factcheck.blocking_count(int(sv.id))
             entry = _serialize(row)
-            entry["script_version"] = _serialize(sv) if sv else None
+            entry["script"] = _serialize(sv) if sv else None
             entry["fact_checks"] = claims
             entry["blocking_count"] = blocking
             videos_out.append(entry)

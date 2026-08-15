@@ -6,6 +6,7 @@ DASHBOARD_PASSWORD set → POST /api/auth/login must succeed first.
 
 from __future__ import annotations
 
+import logging
 import os
 
 from fastapi import APIRouter, Cookie, HTTPException, Response
@@ -13,10 +14,18 @@ from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
 from pydantic import BaseModel
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
+
+_DEV_SECRET = "dev-secret"
 
 
 def _signer() -> TimestampSigner:
-    secret = os.environ.get("SECRET_KEY", "dev-secret")
+    secret = os.environ.get("SECRET_KEY", _DEV_SECRET)
+    if secret == _DEV_SECRET and _password():
+        _log.warning(
+            "SECRET_KEY is the insecure default — set a strong SECRET_KEY env var "
+            "when DASHBOARD_PASSWORD is configured"
+        )
     return TimestampSigner(secret)
 
 
@@ -39,6 +48,7 @@ def login(body: LoginBody, response: Response):
         value=token,
         httponly=True,
         samesite="lax",
+        secure=bool(_password()),  # only enforce HTTPS when auth is active
         max_age=60 * 60 * 24 * 7,  # 7 days
     )
     return {"ok": True}

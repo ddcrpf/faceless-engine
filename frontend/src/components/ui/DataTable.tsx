@@ -47,9 +47,9 @@ export default function DataTable<T>({
               </td>
             </tr>
           ) : (
-            rows.map((row) => (
+            rows.map((row, idx) => (
               <tr
-                key={String(row[keyField])}
+                key={`${String(row[keyField])}-${idx}`}
                 className="hover:bg-surface-container-low border-b border-outline-variant/30 last:border-b-0"
               >
                 {columns.map((col) => (

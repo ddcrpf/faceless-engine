@@ -179,6 +179,25 @@ export interface WorkerRun {
   started_at: string
 }
 
+export interface PublicationReconciliationItem {
+  id: number
+  channel_id: string
+  channel_name: string
+  platform: 'youtube'
+  title: string
+  marker_suffix: string
+  safe_reason: string | null
+  upload_started_at: string | null
+  attempt_count: number
+  account_id: string | null
+  account_handle: string | null
+}
+
+export interface PublicationActionResult {
+  ok: boolean
+  state: string
+}
+
 export interface GateActionBody {
   action: string
   note?: string | null
@@ -302,6 +321,35 @@ export const api = {
   opsWorkerRuns: () => apiFetch<WorkerRun[]>('/api/ops/worker-runs'),
   opsRetry: (videoId: string) =>
     apiFetch<{ ok: boolean }>(`/api/ops/${videoId}/retry`, { method: 'POST' }),
+  publicationReconciliation: () => apiFetch<PublicationReconciliationItem[]>(
+    '/api/ops/publications/reconciliation',
+  ),
+  reconcilePublication: (publicationId: number) => apiFetch<PublicationActionResult>(
+    `/api/ops/publications/${publicationId}/reconcile`, { method: 'POST' },
+  ),
+  resolvePublicationFound: (publicationId: number, platformVideoId: string) =>
+    apiFetch<PublicationActionResult>(
+      `/api/ops/publications/${publicationId}/resolve-found`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform_video_id: platformVideoId }),
+      },
+    ),
+  retryPublicationWithRisk: (
+    publicationId: number,
+    body: { confirmed_account_id: string; confirmation: string; note: string },
+  ) => apiFetch<PublicationActionResult>(
+    `/api/ops/publications/${publicationId}/retry-with-risk`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  ),
+  abandonPublication: (publicationId: number, note: string) =>
+    apiFetch<PublicationActionResult>(
+      `/api/ops/publications/${publicationId}/abandon`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note }),
+      },
+    ),
 
   // Assets
   asset: (videoId: string, kind: string) =>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import TopNav from '../components/layout/TopNav'
+import PublicationReconciliation from '../components/ops/PublicationReconciliation'
 import MetricCard from '../components/ui/MetricCard'
 import ProductionCalendar from '../components/ui/ProductionCalendar'
 import StatusBadge from '../components/ui/StatusBadge'
@@ -124,6 +125,8 @@ export default function Overview() {
         </div>
 
         <ProductionCalendar />
+
+        <PublicationReconciliation />
 
         {/* Needs Attention */}
         <div>

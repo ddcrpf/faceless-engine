@@ -59,7 +59,11 @@ export default function ChannelWizard({ onClose, onActivated }: {
   async function next() {
     await run(async () => {
       if (draft.step === 0) {
-        const channel = await api.createChannel(draft)
+        const channel = await api.createChannel({
+          id: draft.id, display_name: draft.display_name, niche_key: draft.niche_key,
+          timezone: draft.timezone, weekly_target: draft.weekly_target,
+          cadence: draft.cadence, monthly_budget_cents: draft.monthly_budget_cents,
+        })
         setDraft(current => ({ ...current, channelId: channel.id, id: channel.id, step: 1 }))
       } else if (draft.step === 2 && draft.channelId) {
         await api.updateChannel(draft.channelId, {
@@ -87,7 +91,11 @@ export default function ChannelWizard({ onClose, onActivated }: {
   async function beginOAuth() {
     if (!draft.channelId) return
     await run(async () => {
-      const result = await api.startYouTubeOAuth(draft.channelId!, connection)
+      const result = await api.startYouTubeOAuth(draft.channelId!, {
+        client_id: connection.client_id,
+        client_secret: connection.client_secret,
+        project_id: connection.project_id,
+      })
       setConnection(current => ({ ...current, client_secret: '', refresh_token: '' }))
       window.location.assign(result.authorization_url)
     })

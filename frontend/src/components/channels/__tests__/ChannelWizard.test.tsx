@@ -47,4 +47,19 @@ describe('ChannelWizard', () => {
     expect(document.body).not.toHaveTextContent('never-render-this-token')
     expect(sessionStorage.getItem('faceless-channel-wizard:v1')).not.toContain('never-render')
   })
+
+  it('sends only OAuth fields accepted by the strict API', async () => {
+    const user = userEvent.setup()
+    apiMock.startYouTubeOAuth.mockImplementation(() => new Promise(() => undefined))
+    render(<ChannelWizard onClose={() => undefined} onActivated={() => undefined} />)
+    const fields = screen.getAllByRole('textbox')
+    await user.type(fields[0], 'client-id')
+    await user.type(fields[1], 'project-id')
+    const passwords = document.querySelectorAll<HTMLInputElement>('input[type="password"]')
+    await user.type(passwords[0], 'client-secret')
+    await user.click(screen.getByRole('button', { name: 'Connect with Google' }))
+    await waitFor(() => expect(apiMock.startYouTubeOAuth).toHaveBeenCalledWith('channel', {
+      client_id: 'client-id', client_secret: 'client-secret', project_id: 'project-id',
+    }))
+  })
 })

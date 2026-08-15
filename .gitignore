@@ -13,3 +13,5 @@ build/
 client_secret_*.json
 CLAUDE.md
 DESIGN.md
+frontend/node_modules/
+frontend/dist/

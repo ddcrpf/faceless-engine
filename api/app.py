@@ -1,0 +1,41 @@
+"""FastAPI application. Wraps the engine behind HTTP.
+
+Run locally:
+  uvicorn api.app:app --reload
+
+In production the React frontend is served from frontend/dist via StaticFiles.
+"""
+
+from __future__ import annotations
+
+import os
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from api import auth
+from api.routes import assets, board, channels, gates, metrics, ops
+
+app = FastAPI(title="Faceless Engine API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth.router, prefix="/api/auth")
+app.include_router(board.router, prefix="/api")
+app.include_router(gates.router, prefix="/api")
+app.include_router(assets.router, prefix="/api")
+app.include_router(channels.router, prefix="/api")
+app.include_router(metrics.router, prefix="/api")
+app.include_router(ops.router, prefix="/api")
+
+# Serve the built React frontend in production.
+_dist = os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")
+if os.path.isdir(_dist):
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")

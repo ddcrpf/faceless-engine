@@ -17,7 +17,7 @@ import time
 import streamlit as st
 from sqlalchemy import desc, select
 
-from engine import pipeline, schema
+from engine import pipeline, schema, storage
 from engine.db import tx
 from engine.states import GATES, State
 from engine.workers import factcheck
@@ -50,8 +50,8 @@ if _password:
 BOARD_ORDER = [
     State.TOPIC_PROPOSED, State.SCRIPTING, State.FACT_CHECKING,
     State.SCRIPT_REVIEW, State.SCRIPT_REVISING, State.SCRIPT_APPROVED,
-    State.VOICING, State.VISUALIZING, State.RENDERING, State.RENDER_REVIEW,
-    State.SCHEDULED, State.PUBLISHED, State.FAILED,
+    State.VOICING, State.VOICE_REVIEW, State.VISUALIZING, State.RENDERING,
+    State.RENDER_REVIEW, State.SCHEDULED, State.PUBLISHED, State.FAILED,
 ]
 
 
@@ -101,9 +101,9 @@ def _recent_approved_skeletons(limit: int = 5):
 
 
 # --------------------------------------------------------------------------
-tab_board, tab_g1, tab_g2, tab_g3, tab_metrics, tab_ops = st.tabs(
-    ["Board", "Gate 1 · Topics", "Gate 2 · Scripts", "Gate 3 · Renders",
-     "Metrics", "Ops"]
+tab_board, tab_g1, tab_g2, tab_g25, tab_g3, tab_metrics, tab_ops = st.tabs(
+    ["Board", "Gate 1 · Topics", "Gate 2 · Scripts", "Gate 2.5 · Voice",
+     "Gate 3 · Renders", "Metrics", "Ops"]
 )
 
 with tab_board:
@@ -220,6 +220,34 @@ with tab_g2:
                 pipeline.gate_action(r.id, "kill", note=note)
                 st.rerun()
 
+with tab_g25:
+    rows = _videos_in(State.VOICE_REVIEW)
+    st.write(f"**{len(rows)} recordings awaiting review** — listen before image costs")
+    for r in rows:
+        a = schema.assets
+        with tx() as conn:
+            voice = conn.execute(
+                select(a.c.uri).where(a.c.video_id == r.id, a.c.kind == "voice")
+                .order_by(desc(a.c.created_at)).limit(1)
+            ).first()
+        with st.container(border=True):
+            st.markdown(f"**{r.title}**  ·  `{r.form_key}`")
+            if voice:
+                try:
+                    audio_url = storage.presigned_url(voice[0])
+                    st.audio(audio_url)
+                except Exception:
+                    st.code(voice[0])
+            else:
+                st.caption("no voice asset found")
+            c1, c2 = st.columns([1, 1])
+            if c1.button("Approve", key=f"va{r.id}"):
+                pipeline.gate_action(r.id, "approve")
+                st.rerun()
+            if c2.button("Re-voice", key=f"vr{r.id}"):
+                pipeline.gate_action(r.id, "re_voice")
+                st.rerun()
+
 with tab_g3:
     rows = _videos_in(State.RENDER_REVIEW)
     if not rows:
@@ -235,12 +263,25 @@ with tab_g3:
                     .order_by(desc(a.c.created_at)).limit(1)
                 ).first()
             if render:
-                st.code(render[0])
-            c1, c2 = st.columns([1, 1])
+                try:
+                    video_url = storage.presigned_url(render[0])
+                    st.video(video_url)
+                except Exception:
+                    st.code(render[0])
+            c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 1])
             if c1.button("Ship it", key=f"s3{r.id}"):
                 pipeline.gate_action(r.id, "approve")
                 st.rerun()
-            if c2.button("Back to script", key=f"b3{r.id}"):
+            if c2.button("Re-render", key=f"rr{r.id}"):
+                pipeline.gate_action(r.id, "re_render")
+                st.rerun()
+            if c3.button("Re-visualize", key=f"rv{r.id}"):
+                pipeline.gate_action(r.id, "re_visualize")
+                st.rerun()
+            if c4.button("Re-voice", key=f"rvx{r.id}"):
+                pipeline.gate_action(r.id, "re_voice")
+                st.rerun()
+            if c5.button("Back to script", key=f"b3{r.id}"):
                 pipeline.gate_action(r.id, "revise")
                 st.rerun()
 

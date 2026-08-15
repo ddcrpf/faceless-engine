@@ -14,10 +14,19 @@ from sqlalchemy import desc, select
 from engine import db, pipeline, schema
 from engine import llm as llm_mod
 from engine import niche as niche_mod
+from engine.renderers import ken_burns  # noqa: F401
 from engine.states import GATES, State
 
 # Importing the worker modules is what registers them with the tick loop.
-from engine.workers import factcheck, script, topics  # noqa: F401
+from engine.workers import (  # noqa: F401
+    factcheck,
+    publishing,
+    rendering,
+    script,
+    topics,
+    visualizing,
+    voicing,
+)
 
 
 def _maybe_dry_run(args) -> bool:

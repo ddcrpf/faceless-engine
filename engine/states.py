@@ -26,6 +26,7 @@ class State(str, Enum):
 
     # Asset production
     VOICING = "voicing"
+    VOICE_REVIEW = "voice_review"  # Gate 2.5 — hear audio before spending on images
     VISUALIZING = "visualizing"
     RENDERING = "rendering"
 
@@ -51,6 +52,7 @@ class State(str, Enum):
 GATES: dict[State, str] = {
     State.TOPIC_PROPOSED: "gate1_topic",
     State.SCRIPT_REVIEW: "gate2_script",
+    State.VOICE_REVIEW: "gate2b_voice",
     State.RENDER_REVIEW: "gate3_render",
 }
 
@@ -90,14 +92,23 @@ TRANSITIONS: dict[State, frozenset[State]] = {
         {State.FACT_CHECKING, State.SCRIPT_REVIEW, State.FAILED, State.KILLED}
     ),
     State.SCRIPT_APPROVED: frozenset({State.VOICING, State.KILLED}),
-    State.VOICING: frozenset({State.VISUALIZING, State.FAILED, State.KILLED}),
+    State.VOICING: frozenset({State.VOICE_REVIEW, State.FAILED, State.KILLED}),
+    # Gate 2.5 — operator hears the audio before image generation spend.
+    State.VOICE_REVIEW: frozenset({State.VISUALIZING, State.VOICING, State.KILLED}),
     State.VISUALIZING: frozenset({State.RENDERING, State.FAILED, State.KILLED}),
     # Gate 3 is skippable via niche config -> rendering may go straight to scheduled.
     State.RENDERING: frozenset(
         {State.RENDER_REVIEW, State.SCHEDULED, State.FAILED, State.KILLED}
     ),
     State.RENDER_REVIEW: frozenset(
-        {State.SCHEDULED, State.SCRIPT_REVISING, State.RENDERING, State.KILLED}
+        {
+            State.SCHEDULED,
+            State.SCRIPT_REVISING,
+            State.RENDERING,
+            State.VISUALIZING,  # re-visualize: keep voice, regenerate images
+            State.VOICING,      # re-voice: start production over
+            State.KILLED,
+        }
     ),
     State.SCHEDULED: frozenset({State.PUBLISHING, State.KILLED}),
     State.PUBLISHING: frozenset({State.PUBLISHED, State.FAILED, State.KILLED}),

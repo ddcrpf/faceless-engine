@@ -136,8 +136,13 @@ def gate_action(video_id: str, action: str, *, note: str | None = None,
             (State.TOPIC_PROPOSED, "reject"): State.TOPIC_REJECTED,
             (State.SCRIPT_REVIEW, "approve"): State.SCRIPT_APPROVED,
             (State.SCRIPT_REVIEW, "revise"): State.SCRIPT_REVISING,
+            (State.VOICE_REVIEW, "approve"): State.VISUALIZING,
+            (State.VOICE_REVIEW, "re_voice"): State.VOICING,
             (State.RENDER_REVIEW, "approve"): State.SCHEDULED,
             (State.RENDER_REVIEW, "revise"): State.SCRIPT_REVISING,
+            (State.RENDER_REVIEW, "re_render"): State.RENDERING,
+            (State.RENDER_REVIEW, "re_visualize"): State.VISUALIZING,
+            (State.RENDER_REVIEW, "re_voice"): State.VOICING,
         }.get((src, action))
         if dst is None:
             if action == "kill":

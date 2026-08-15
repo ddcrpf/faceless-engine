@@ -83,3 +83,53 @@ def embed():
             v[zlib.crc32(tok.encode()) % 128] += 1.0
         return v
     return _embed
+
+
+@pytest.fixture()
+def fake_storage(monkeypatch):
+    """Patch engine.storage with an in-memory FakeStorage instance."""
+    from engine.storage import FakeStorage
+    fs = FakeStorage()
+
+    monkeypatch.setattr("engine.storage.upload", fs.upload)
+    monkeypatch.setattr("engine.storage.download", fs.download)
+    monkeypatch.setattr("engine.storage.presigned_url", fs.presigned_url)
+
+    # Also patch it in each worker module that imported storage directly
+    for mod in (
+        "engine.workers.voicing",
+        "engine.workers.visualizing",
+        "engine.workers.rendering",
+        "engine.workers.publishing",
+    ):
+        try:
+            monkeypatch.setattr(f"{mod}.storage.upload", fs.upload)
+            monkeypatch.setattr(f"{mod}.storage.download", fs.download)
+            monkeypatch.setattr(f"{mod}.storage.presigned_url", fs.presigned_url)
+        except AttributeError:
+            pass
+
+    yield fs
+
+
+@pytest.fixture()
+def video_at_voicing(tmp_db, channel, fake_llm):
+    """Insert a video that has completed Gate 2 and is ready to voice."""
+    from engine import pipeline, schema
+    from engine.workers import topics as topics_worker
+
+    ch_id, cfg, _ = channel
+    topics_worker.propose_batch(ch_id, n=1)
+
+    v = schema.videos
+    with tmp_db.tx() as conn:
+        vid_id = conn.execute(
+            __import__("sqlalchemy").select(v.c.id).order_by(v.c.created_at).limit(1)
+        ).scalar_one()
+
+    pipeline.gate_action(vid_id, "approve")   # gate 1
+    pipeline.tick(limit=10)                    # scripting + fact_checking
+    pipeline.gate_action(vid_id, "approve")   # gate 2
+    pipeline.tick(limit=1)                     # start_production -> voicing
+
+    return vid_id, ch_id

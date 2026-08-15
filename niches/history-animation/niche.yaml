@@ -167,6 +167,24 @@ prompts:
     Return JSON: {"claims": [{"claim": str, "verdict": str, "confidence": float,
     "evidence": str, "sources": [str]}]}
 
+  shot_plan: |
+    You are planning shots for a short-form history video.
+    The narration below will be spoken aloud. Divide it into {n_shots} shots.
+    Each shot is a single illustrated still image shown for 3-6 seconds.
+
+    Narration:
+    {narration}
+
+    Style: {style_suffix}
+
+    Rules:
+    - Each shot must be visually distinct from the previous.
+    - Describe only what should be visible. No text, no captions, no modern objects.
+    - Be specific: "a bronze gear mechanism on dark velvet" not "ancient machinery".
+    - Match the ink-and-wash illustration style throughout.
+
+    Return JSON: {"shots": [{"intent": "str", "visual_prompt": "str"}]}
+
 # ---------------------------------------------------------------------------
 voice:
   provider: elevenlabs

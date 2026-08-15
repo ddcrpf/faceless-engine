@@ -13,9 +13,18 @@ import sys
 import time
 
 from engine import db, pipeline
+from engine.renderers import ken_burns  # noqa: F401
 
 # Importing these registers the workers with the tick loop.
-from engine.workers import factcheck, script, topics  # noqa: F401
+from engine.workers import (  # noqa: F401
+    factcheck,
+    publishing,
+    rendering,
+    script,
+    topics,
+    visualizing,
+    voicing,
+)
 
 log = logging.getLogger("ticker")
 _stop = False

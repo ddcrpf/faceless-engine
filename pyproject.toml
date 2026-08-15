@@ -6,10 +6,19 @@ dependencies = [
     "SQLAlchemy>=2.0",
     "PyYAML>=6.0",
     "anthropic>=0.40",
+    "requests>=2.32",
 ]
 
 [project.optional-dependencies]
-prod = ["psycopg[binary]>=3.2", "streamlit>=1.40", "boto3>=1.35"]
+prod = [
+    "psycopg[binary]>=3.2",
+    "streamlit>=1.40",
+    "boto3>=1.35",
+    "elevenlabs>=1.0",
+    "fal-client>=0.5",
+    "google-api-python-client>=2.157",
+    "google-auth-oauthlib>=1.2",
+]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]
@@ -18,6 +27,10 @@ engine = "engine.cli:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 filterwarnings = ["error::DeprecationWarning"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["engine*", "ui*"]
 
 [tool.ruff]
 line-length = 100

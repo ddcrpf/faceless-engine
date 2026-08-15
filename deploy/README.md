@@ -76,6 +76,26 @@ only thing here you can't regenerate. Everything else is derived or cheap.
 
 ## Operational gotchas
 
+### Lease-aware ticker processes
+
+Run one ticker class per process: `TICK_WORK_CLASS=fast`, `media`, or `publish`.
+Every process gets a unique `TICKER_ID` from its hostname plus a random suffix unless one is
+provided explicitly. Fast work leases last 5 minutes, media leases 60 minutes, and publishing
+leases 30 minutes. Long workers renew before external side effects; after a crash, another ticker
+may reclaim work only after the lease expires. Repeatedly killing a live paid worker can consume
+provider spend before its result is recorded, so let it finish or pause its channel first.
+
+Inspect active leases without reading any credentials:
+
+```sql
+SELECT id, channel_id, state, leased_by, lease_expires_at, attempts
+FROM videos
+WHERE lease_token IS NOT NULL
+ORDER BY lease_expires_at;
+```
+
+Do not enable ticker replicas until the PostgreSQL concurrency tests pass for the deployed image.
+
 - **Instagram long-lived tokens expire at 60 days.** Whatever refreshes them
   must alert on failure — the failure mode is silent until a post doesn't go up.
 - **YouTube Data API**: 10k units/day, upload costs 1600 → ~6 uploads/day.

@@ -12,8 +12,13 @@ import datetime as dt
 import pytest
 from sqlalchemy import select
 
-from engine import pipeline, schema, spend
-from engine.states import UNAUTOMATED_STATES, WORKER_STATES, State, WorkClass
+from engine import pipeline, schema, spend, ticker
+from engine.states import (
+    UNAUTOMATED_STATES,
+    WORKER_STATES,
+    State,
+    WorkClass,
+)
 
 
 @pytest.fixture()
@@ -233,6 +238,21 @@ def test_late_worker_completion_does_not_damage_new_claim(
     with tmp_db.tx() as conn:
         pipeline.transition(conn, second, State.SCRIPTING)
     assert _state_of(tmp_db, vid) == State.SCRIPTING.value
+
+
+def test_registry_validation_rejects_missing_worker(registry_guard):
+    missing_state = next(iter(WORKER_STATES))
+    registry_guard.pop(missing_state)
+    with pytest.raises(RuntimeError, match=missing_state.value):
+        pipeline.validate_worker_registry()
+
+
+def test_work_class_parser_is_strict():
+    assert ticker.parse_work_class("fast") is WorkClass.FAST
+    assert ticker.parse_work_class("media") is WorkClass.MEDIA
+    assert ticker.parse_work_class("publish") is WorkClass.PUBLISH
+    with pytest.raises(ValueError, match="TICK_WORK_CLASS"):
+        ticker.parse_work_class("all")
 
 
 # --------------------------------------------------------------------------

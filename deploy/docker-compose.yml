@@ -38,7 +38,7 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
 
-  ticker:
+  ticker-fast:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -46,11 +46,54 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
-      TICK_INTERVAL_S: "60"
+      TICK_WORK_CLASS: fast
+      TICK_INTERVAL_S: "20"
+      TICK_LIMIT: "5"
     depends_on:
       db:
         condition: service_healthy
     command: python -m engine.ticker
+    deploy:
+      resources:
+        limits: {cpus: "0.50", memory: 512M}
+
+  ticker-media:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+      TICK_WORK_CLASS: media
+      TICK_INTERVAL_S: "20"
+      TICK_LIMIT: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: python -m engine.ticker
+    deploy:
+      resources:
+        limits: {cpus: "2.00", memory: 4G}
+
+  ticker-publish:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+      TICK_WORK_CLASS: publish
+      TICK_INTERVAL_S: "20"
+      TICK_LIMIT: "2"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: python -m engine.ticker
+    deploy:
+      resources:
+        limits: {cpus: "0.50", memory: 1G}
 
 volumes:
   pgdata:

@@ -332,6 +332,20 @@ def worker(state: State):
     return deco
 
 
+def validate_worker_registry() -> None:
+    missing = sorted(state.value for state in WORKER_STATES if state not in _REGISTRY)
+    extra = sorted(state.value for state in _REGISTRY if state not in WORKER_STATES)
+    assigned = [state for states in WORK_CLASS_STATES.values() for state in states]
+    duplicated = sorted(
+        state.value for state in set(assigned) if assigned.count(state) != 1
+    )
+    if missing or extra or duplicated or set(assigned) != set(WORKER_STATES):
+        raise RuntimeError(
+            "invalid worker registry: "
+            f"missing={missing}, extra={extra}, duplicated_classes={duplicated}"
+        )
+
+
 def refund_claim(conn, claim: WorkClaim) -> None:
     """Undo this claim when no work was actually attempted."""
     v = schema.videos

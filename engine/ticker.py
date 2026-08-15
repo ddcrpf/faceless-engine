@@ -9,11 +9,14 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import socket
 import sys
 import time
+from uuid import uuid4
 
 from engine import db, pipeline
 from engine.renderers import ken_burns  # noqa: F401
+from engine.states import WorkClass
 
 # Importing these registers the workers with the tick loop.
 from engine.workers import (  # noqa: F401
@@ -28,6 +31,14 @@ from engine.workers import (  # noqa: F401
 
 log = logging.getLogger("ticker")
 _stop = False
+
+
+def parse_work_class(raw: str) -> WorkClass:
+    try:
+        return WorkClass(raw)
+    except ValueError as exc:
+        allowed = ", ".join(item.value for item in WorkClass)
+        raise ValueError(f"TICK_WORK_CLASS must be one of: {allowed}") from exc
 
 
 def _handle(signum, _frame):
@@ -46,6 +57,13 @@ def main() -> int:
 
     interval = float(os.environ.get("TICK_INTERVAL_S", "60"))
     limit = int(os.environ.get("TICK_LIMIT", "5"))
+    ticker_id = os.environ.get("TICKER_ID") or f"{socket.gethostname()}-{uuid4().hex[:8]}"
+    try:
+        work_class = parse_work_class(os.environ["TICK_WORK_CLASS"])
+        pipeline.validate_worker_registry()
+    except (KeyError, ValueError, RuntimeError):
+        log.exception("invalid ticker configuration")
+        return 1
 
     # Deliberately not create_all(): the schema belongs to Alembic. Racing the
     # migration from here would create tables Alembic believes it owns.
@@ -54,11 +72,22 @@ def main() -> int:
     except db.SchemaNotReady:
         log.exception("refusing to start")
         return 1
-    log.info("ticker up: every %ss, limit %s, db=%s", interval, limit, db.url())
+    log.info(
+        "ticker up: id=%s class=%s every %ss, limit %s, db=%s",
+        ticker_id,
+        work_class.value,
+        interval,
+        limit,
+        db.url(),
+    )
 
     while not _stop:
         try:
-            n = pipeline.tick(limit=limit)
+            n = pipeline.tick(
+                limit=limit,
+                ticker_id=ticker_id,
+                work_class=work_class,
+            )
             if n:
                 log.info("advanced %d", n)
         except Exception:

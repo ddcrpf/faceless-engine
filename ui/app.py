@@ -24,9 +24,13 @@ from engine.workers import factcheck
 from engine.workers import script as script_worker
 
 # Bridge Streamlit secrets into os.environ so db.py / llm.py can read them.
-for _k, _v in st.secrets.items():
-    if isinstance(_v, str):
-        os.environ.setdefault(_k, _v)
+# On Northflank/Docker the secret group injects env vars directly — no secrets.toml needed.
+try:
+    for _k, _v in st.secrets.items():
+        if isinstance(_v, str):
+            os.environ.setdefault(_k, _v)
+except Exception:
+    pass
 
 st.set_page_config(page_title="Engine", layout="wide")
 

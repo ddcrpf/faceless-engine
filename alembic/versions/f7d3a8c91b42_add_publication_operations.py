@@ -140,6 +140,7 @@ def _create_attempts() -> None:
         "publication_attempts",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("publication_id", sa.Integer(), nullable=False),
+        sa.Column("operation_id", sa.String(), nullable=False),
         sa.Column("attempt_number", sa.Integer(), nullable=False),
         sa.Column("lease_token", sa.String(), nullable=False),
         sa.Column("kind", sa.String(), nullable=False),

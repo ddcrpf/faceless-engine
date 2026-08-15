@@ -350,6 +350,7 @@ publication_attempts = Table(
         nullable=False,
         index=True,
     ),
+    Column("operation_id", String, nullable=False),
     Column("attempt_number", Integer, nullable=False),
     Column("lease_token", String, nullable=False),
     Column("kind", String, nullable=False),

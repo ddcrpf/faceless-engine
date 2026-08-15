@@ -49,6 +49,7 @@ def test_publication_state_is_database_constrained():
 def test_attempts_and_operator_resolutions_have_required_audit_fields():
     assert {
         "publication_id",
+        "operation_id",
         "attempt_number",
         "lease_token",
         "kind",

@@ -18,6 +18,7 @@ from engine.credential_crypto import (
     load_cipher,
 )
 from engine.db import tx
+from engine.publication_sessions import rotate_active_sessions
 
 
 def _now() -> dt.datetime:
@@ -248,6 +249,7 @@ class CredentialService:
                     )
                 )
                 rotated += 1
+            rotated += rotate_active_sessions(conn, self.cipher)
         return rotated
 
     def create_youtube_attempt(

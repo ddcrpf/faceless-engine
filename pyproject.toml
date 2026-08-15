@@ -31,6 +31,9 @@ engine = "engine.cli:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 filterwarnings = ["error::DeprecationWarning"]
+markers = [
+    "postgres: requires TEST_POSTGRES_URL and validates PostgreSQL locking semantics",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

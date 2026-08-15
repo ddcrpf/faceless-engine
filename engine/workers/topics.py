@@ -67,7 +67,7 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
         ),
         recent_titles="\n".join(f"- {t}" for t in _recent_titles(channel_id, 40)) or "(none yet)",
     )
-    out = llm.complete(prompt, temperature=1.0)
+    out = llm.complete(prompt, temperature=1.0, max_tokens=8000)
     candidates = out.json()
     if isinstance(candidates, dict):
         candidates = candidates.get("topics", [])

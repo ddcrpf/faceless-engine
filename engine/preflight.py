@@ -22,6 +22,10 @@ from sqlalchemy import select
 
 from engine import niche as niche_mod
 from engine import schema, spend
+from engine.channel_platforms import (
+    PlatformConfigurationError,
+    validate_enabled_platforms,
+)
 from engine.db import tx, url
 
 
@@ -146,37 +150,11 @@ def check_channel(problems: list[Problem], channel_id: str) -> list[str]:
         problems.append(Problem("error", "niche", f"config will not load: {exc}"))
         return []
 
-    platforms = list(cfg.get("publish", {}).get("platforms", []))
-    if not platforms:
-        problems.append(Problem(
-            "warning", "niche", "publish.platforms is empty; nothing will be posted"
-        ))
-
-    if "instagram" in platforms:
-        accounts = row.platform_accounts or {}
-        ig = accounts.get("instagram")
-        if isinstance(ig, dict):
-            if not ig.get("ig_user_id"):
-                problems.append(Problem(
-                    "error", "instagram",
-                    "channels.platform_accounts['instagram']['ig_user_id'] is not set",
-                ))
-        elif ig:
-            # platform_accounts is free-form JSON with no enforced shape, so it
-            # can hold a bare string. publishing.py chains .get().get() on it and
-            # would raise AttributeError mid-publish -- after the YouTube upload.
-            problems.append(Problem(
-                "error", "instagram",
-                f"channels.platform_accounts['instagram'] is {type(ig).__name__} "
-                f"({ig!r}), expected an object like {{'ig_user_id': '...'}}",
-            ))
-        else:
-            problems.append(Problem(
-                "error", "instagram",
-                "channels.platform_accounts has no 'instagram' entry",
-            ))
-
-    return platforms
+    try:
+        return validate_enabled_platforms(cfg, list(row.enabled_platforms or []))
+    except PlatformConfigurationError as exc:
+        problems.append(Problem("error", "platforms", str(exc)))
+        return []
 
 
 def check_spend_switch(problems: list[Problem]) -> None:

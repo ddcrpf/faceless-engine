@@ -12,6 +12,10 @@ from sqlalchemy.exc import IntegrityError
 from api.deps import require_auth
 from engine import niche as niche_mod
 from engine import preflight, schema
+from engine.channel_platforms import (
+    PlatformConfigurationError,
+    validate_enabled_platforms,
+)
 from engine.credentials import CredentialService
 from engine.db import tx
 from engine.pipeline import clear_channel_holds
@@ -28,6 +32,7 @@ class ChannelCreate(BaseModel):
     weekly_target: int = Field(default=7, ge=1, le=100)
     cadence: dict = Field(default_factory=dict)
     monthly_budget_cents: int | None = Field(default=None, ge=0)
+    enabled_platforms: list[str] = Field(default_factory=lambda: ["youtube"])
 
 
 class ChannelUpdate(BaseModel):
@@ -37,6 +42,7 @@ class ChannelUpdate(BaseModel):
     weekly_target: int | None = Field(default=None, ge=1, le=100)
     cadence: dict | None = None
     monthly_budget_cents: int | None = Field(default=None, ge=0)
+    enabled_platforms: list[str] | None = None
 
 
 def _slug(value: str) -> str:
@@ -96,12 +102,19 @@ def create_channel(request: ChannelCreate):
         cfg = niche_mod.load(request.niche_key)
     except niche_mod.ConfigError as exc:
         raise HTTPException(422, f"invalid niche config: {exc}") from None
+    try:
+        enabled_platforms = validate_enabled_platforms(
+            cfg, request.enabled_platforms
+        )
+    except PlatformConfigurationError as exc:
+        raise HTTPException(422, str(exc)) from None
     values = {
         "id": channel_id, "display_name": request.display_name, "niche_key": cfg.key,
         "active": False, "status": "draft", "timezone": request.timezone,
         "weekly_target": request.weekly_target, "cadence": request.cadence,
         "monthly_budget_cents": request.monthly_budget_cents,
         "storage_prefix": f"channels/{channel_id}", "platform_accounts": {},
+        "enabled_platforms": enabled_platforms,
     }
     try:
         with tx() as conn:
@@ -130,9 +143,17 @@ def update_channel(channel_id: str, request: ChannelUpdate):
     values = request.model_dump(exclude_unset=True)
     if "timezone" in values:
         _timezone(values["timezone"])
-    values["updated_at"] = dt.datetime.now(dt.timezone.utc)
     with tx() as conn:
-        _channel_or_404(conn, channel_id)
+        current = _channel_or_404(conn, channel_id)
+        if "enabled_platforms" in values:
+            try:
+                cfg = niche_mod.load(current.niche_key)
+                values["enabled_platforms"] = validate_enabled_platforms(
+                    cfg, values["enabled_platforms"]
+                )
+            except (niche_mod.ConfigError, PlatformConfigurationError) as exc:
+                raise HTTPException(422, str(exc)) from None
+        values["updated_at"] = dt.datetime.now(dt.timezone.utc)
         conn.execute(
             schema.channels.update().where(schema.channels.c.id == channel_id).values(**values)
         )

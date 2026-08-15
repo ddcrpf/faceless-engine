@@ -1,39 +1,20 @@
-"""Publishing workers — YouTube + Instagram.
-
-SCHEDULED: immediate pass-through to PUBLISHING.
-PUBLISHING: upload render to YouTube (resumable upload) and Instagram (Reels
-via Graph API with presigned URL). One publications row per platform.
-
-YouTube credentials are encrypted and scoped by channel. Instagram still uses
-the workspace IG_ACCESS_TOKEN until its channel-scoped adapter is implemented.
-
-IG_USER_ID comes from channels.platform_accounts["instagram"]["ig_user_id"]
-because it is channel-specific (not a secret).
-
-Instagram long-lived tokens expire at 60 days. Refresh before expiry — the
-Ops tab shows PUBLISHING failures which is the signal.
-"""
+"""Publishing workers for channel-authorized platforms."""
 
 from __future__ import annotations
 
-import datetime as dt
-import logging
-import os
 import tempfile
-import time
-import uuid
 from pathlib import Path
 
-import requests
 from sqlalchemy import desc, select
 
 from engine import niche as niche_mod
-from engine import schema, spend, storage
+from engine import schema, storage
+from engine.channel_platforms import validate_enabled_platforms
+from engine.credential_crypto import load_cipher
 from engine.credentials import CredentialUnavailable
 from engine.db import tx
 from engine.pipeline import (
     ChannelHoldRequired,
-    LeaseLost,
     WorkClaim,
     renew_lease,
     transition,
@@ -45,17 +26,29 @@ from engine.platforms.youtube import (
     YouTubeCredentialError,
     YouTubeIdentityMismatch,
 )
+from engine.platforms.youtube_resumable import (
+    UploadDefinitelyRejected,
+    UploadOutcomeUnknown,
+    UploadSessionInterrupted,
+    UploadStillInProgress,
+    YouTubeAuthorizationFailed,
+)
+from engine.publication_attempts import (
+    begin_attempt,
+    mark_definite_failure,
+    mark_live,
+    mark_reconciling,
+)
+from engine.publication_progress import record_progress
+from engine.publication_sessions import load_session_uri, store_session_uri
+from engine.publications import PublicationState, RemotePublication, ensure_operation
+from engine.reconciliation import Resumable, Unresolved, reconcile_publication
 from engine.states import State
 
 
 def _renew(claim: WorkClaim) -> None:
     with tx() as conn:
         renew_lease(conn, claim)
-
-log = logging.getLogger(__name__)
-
-_IG_GRAPH = "https://graph.instagram.com/v21.0"
-
 
 # --------------------------------------------------------------------------
 # SCHEDULED — pass-through
@@ -73,74 +66,121 @@ def start_publishing(claim: WorkClaim) -> None:
 # --------------------------------------------------------------------------
 
 
-def _publication_states(conn, video_id: str) -> dict[str, str]:
-    """platform -> state, for rows that already exist."""
-    p = schema.publications
-    rows = conn.execute(
-        select(p.c.platform, p.c.state).where(p.c.video_id == video_id)
-    ).all()
-    return {r.platform: r.state for r in rows}
+def _youtube_client(channel_id: str) -> YouTubeClient:
+    try:
+        client = YouTubeClient.for_channel(channel_id)
+        client.verify_identity()
+        return client
+    except CredentialUnavailable as exc:
+        reason = "credential.revoked" if "revoked" in str(exc) else "credential.missing"
+        raise ChannelHoldRequired(channel_id, reason) from None
+    except YouTubeIdentityMismatch:
+        raise ChannelHoldRequired(channel_id, "credential.identity_mismatch") from None
+    except YouTubeCredentialError:
+        raise ChannelHoldRequired(channel_id, "credential.error") from None
 
 
-def _ensure_pending(
-    conn, channel_id: str, video_id: str, platforms: list[str]
-) -> None:
-    """Create a row per platform we intend to publish to, if absent.
-
-    Idempotent: re-running after a partial publish leaves live rows untouched.
-    uq_pub_platform (video_id, platform) makes the row the natural per-platform
-    record, so nothing else needs to track which half of a publish succeeded.
-    """
-    existing = set(_publication_states(conn, video_id))
-    for platform in platforms:
-        if platform in existing:
-            continue
-        operation_id = str(uuid.uuid4())
-        conn.execute(
-            schema.publications.insert().values(
-                channel_id=channel_id,
-                video_id=video_id,
-                platform=platform,
-                operation_id=operation_id,
-                operation_marker=f"faceless-engine-op:{operation_id}",
-                state="pending",
+def _progress_callback(claim, publication_id, attempt_id):
+    def progress(confirmed_bytes: int) -> None:
+        with tx() as conn:
+            renew_lease(conn, claim)
+            record_progress(
+                conn, claim, publication_id, attempt_id, confirmed_bytes
             )
+
+    return progress
+
+
+def _session_callback(claim, publication_id, attempt_id, cipher):
+    def session(uri: str) -> None:
+        with tx() as conn:
+            store_session_uri(
+                conn, claim, publication_id, attempt_id, uri, cipher
+            )
+
+    return session
+
+
+def _finish_upload_call(claim, operation, attempt, call):
+    try:
+        result = call()
+    except YouTubeAuthorizationFailed:
+        raise ChannelHoldRequired(operation.channel_id, "credential.error") from None
+    except UploadDefinitelyRejected as exc:
+        with tx() as conn:
+            mark_definite_failure(
+                conn, claim, operation.id, attempt.id, exc.code
+            )
+        raise RuntimeError(exc.code) from None
+    except (UploadSessionInterrupted, UploadOutcomeUnknown) as exc:
+        with tx() as conn:
+            mark_reconciling(conn, claim, operation.id, attempt.id, exc.code)
+        raise RuntimeError(exc.code) from None
+    if isinstance(result, UploadStillInProgress):
+        with tx() as conn:
+            mark_reconciling(
+                conn,
+                claim,
+                operation.id,
+                attempt.id,
+                "youtube.session_interrupted",
+            )
+        raise RuntimeError("youtube.session_interrupted")
+    with tx() as conn:
+        mark_live(
+            conn,
+            claim,
+            operation.id,
+            attempt.id,
+            RemotePublication(result.platform_video_id, result.url),
         )
 
 
-def _mark_live(
-    conn, video_id: str, platform: str, *,
-    platform_video_id: str, url: str, title: str, caption: str, ai_disclosure: bool,
-) -> None:
-    """Record a successful publish.
-
-    published_at is the column the Production Calendar and the metrics poller
-    both read. Nothing wrote it before, so the calendar rendered zero events
-    against real data while its tests passed on hand-seeded rows.
-    """
-    p = schema.publications
-    conn.execute(
-        p.update()
-        .where(p.c.video_id == video_id, p.c.platform == platform)
-        .values(
-            state="live",
-            platform_video_id=platform_video_id,
-            url=url,
-            title=title,
-            caption=caption,
-            ai_disclosure_set=ai_disclosure,
-            published_at=dt.datetime.now(dt.timezone.utc),
-            last_error=None,
-        )
+def _start_upload(claim, operation, client, render_path, metadata, cipher) -> None:
+    with tx() as conn:
+        attempt = begin_attempt(conn, claim, operation.id, "new_upload")
+    _finish_upload_call(
+        claim,
+        operation,
+        attempt,
+        lambda: client.start_upload(
+            render_path,
+            metadata,
+            operation.operation_marker,
+            _session_callback(claim, operation.id, attempt.id, cipher),
+            _progress_callback(claim, operation.id, attempt.id),
+        ),
     )
 
 
-def _mark_failed(conn, video_id: str, platform: str, error: str) -> None:
-    p = schema.publications
-    conn.execute(
-        p.update()
-        .where(p.c.video_id == video_id, p.c.platform == platform)
-        .values(state="failed", last_error=error[:2000])
+def _resume_upload(claim, operation, client, render_path, cipher) -> None:
+    with tx() as conn:
+        source_attempt_id = conn.execute(
+            select(schema.publication_attempts.c.id)
+            .where(
+                schema.publication_attempts.c.publication_id == operation.id,
+                schema.publication_attempts.c.operation_id == operation.operation_id,
+                schema.publication_attempts.c.session_ciphertext.is_not(None),
+            )
+            .order_by(desc(schema.publication_attempts.c.attempt_number))
+            .limit(1)
+        ).scalar_one()
+        session_uri = load_session_uri(
+            conn, operation.id, source_attempt_id, cipher
+        )
+        attempt = begin_attempt(conn, claim, operation.id, "resume")
+        store_session_uri(
+            conn, claim, operation.id, attempt.id, session_uri, cipher
+        )
+    _finish_upload_call(
+        claim,
+        operation,
+        attempt,
+        lambda: client.resume_upload(
+            session_uri,
+            render_path,
+            _progress_callback(claim, operation.id, attempt.id),
+        ),
     )
 
 
@@ -170,242 +210,64 @@ def publish(claim: WorkClaim) -> None:
             ).order_by(desc(schema.assets.c.created_at)).limit(1)
         ).one()
         channel_row = conn.execute(
-            select(schema.channels.c.platform_accounts, schema.channels.c.niche_key)
+            select(schema.channels.c.enabled_platforms, schema.channels.c.niche_key)
             .where(schema.channels.c.id == video_row.channel_id)
         ).one()
 
     cfg = niche_mod.for_channel(video_row.channel_id)
-    platforms = list(cfg["publish"].get("platforms", []))
+    platforms = validate_enabled_platforms(cfg, list(channel_row.enabled_platforms or []))
     ai_disclosure = bool(cfg["publish"].get("ai_disclosure", True))
     title = topic_row.title
     description = _build_description(topic_row.angle, script_row.body)
-
-    # One row per platform, up front. This is what makes a retry resumable:
-    # the row records that we intend to publish there, so a second attempt can
-    # tell "already live" from "never tried" instead of re-uploading blind.
     with tx() as conn:
-        _ensure_pending(conn, video_row.channel_id, video_id, platforms)
-        already = _publication_states(conn, video_id)
-
-    todo = [p for p in platforms if already.get(p) != "live"]
-    for p in platforms:
-        if already.get(p) == "live":
-            log.info("skipping %s for %s: already live", p, video_id)
-
-    errors: dict[str, str] = {}
-    youtube_client = None
-    if "youtube" in todo:
-        try:
-            youtube_client = YouTubeClient.for_channel(video_row.channel_id)
-            youtube_client.verify_identity()
-        except CredentialUnavailable as exc:
-            reason = "credential.revoked" if "revoked" in str(exc) else "credential.missing"
-            raise ChannelHoldRequired(video_row.channel_id, reason) from None
-        except YouTubeIdentityMismatch:
-            raise ChannelHoldRequired(
-                video_row.channel_id, "credential.identity_mismatch"
-            ) from None
-        except YouTubeCredentialError:
-            raise ChannelHoldRequired(video_row.channel_id, "credential.error") from None
-
-    if todo:
-        with tempfile.TemporaryDirectory() as tmp_str:
-            render_path = Path(tmp_str) / "render.mp4"
-            _renew(claim)
-            storage.download(render_asset.uri, render_path)
-            platform_accounts = channel_row.platform_accounts or {}
-
-            for platform in todo:
-                _renew(claim)
-                # Each platform is isolated: one failing must not prevent the
-                # others, and must not cost a re-upload on the next attempt.
-                try:
-                    if platform == "youtube":
-                        yt_cfg = cfg["publish"].get("youtube", {})
-                        pid, url = _publish_youtube(
-                            youtube_client,
-                            render_path,
-                            title=title,
-                            description=description,
-                            category_id=str(yt_cfg.get("category_id", "27")),
-                            made_for_kids=bool(yt_cfg.get("made_for_kids", False)),
-                            ai_disclosure=ai_disclosure,
-                            on_progress=lambda: _renew(claim),
-                        )
-                        caption = description
-                    elif platform == "instagram":
-                        ig_cfg = cfg["publish"].get("instagram", {})
-                        # platform_accounts is free-form JSON; a bare string
-                        # here used to raise AttributeError rather than the
-                        # intended error, after YouTube had already published.
-                        ig_account = platform_accounts.get("instagram")
-                        ig_user_id = (
-                            ig_account.get("ig_user_id", "")
-                            if isinstance(ig_account, dict)
-                            else ""
-                        )
-                        if not ig_user_id:
-                            raise ValueError(
-                                "channels.platform_accounts['instagram']['ig_user_id'] "
-                                "not set"
-                            )
-                        caption = _build_ig_caption(
-                            title, topic_row.angle, cfg["publish"].get("hashtags", [])
-                        )
-                        presigned = storage.presigned_url(render_asset.uri, expires_s=3600)
-                        pid, url = _publish_instagram(
-                            ig_user_id=ig_user_id,
-                            video_url=presigned,
-                            caption=caption,
-                            share_to_feed=bool(ig_cfg.get("share_to_feed", True)),
-                        )
-                    else:
-                        raise ValueError(f"unknown platform {platform!r}")
-                except LeaseLost:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - recorded per platform below
-                    errors[platform] = f"{type(exc).__name__}: {exc}"
-                    log.exception("publish to %s failed for %s", platform, video_id)
-                    with tx() as conn:
-                        _mark_failed(conn, video_id, platform, errors[platform])
-                    continue
-
-                with tx() as conn:
-                    _mark_live(
-                        conn, video_id, platform,
-                        platform_video_id=pid, url=url, title=title,
-                        caption=caption, ai_disclosure=ai_disclosure,
-                    )
-
-    if errors:
-        # Stay in PUBLISHING so the tick loop retries. Platforms already live
-        # are skipped above, so the retry only re-attempts what actually failed.
-        raise RuntimeError(
-            "publish incomplete: " + "; ".join(f"{p}: {e}" for p, e in errors.items())
+        operation = ensure_operation(conn, claim, platforms[0])
+    if operation.state is PublicationState.LIVE:
+        with tx() as conn:
+            transition(conn, claim, State.PUBLISHED)
+        return
+    if operation.state is PublicationState.RECONCILIATION_REQUIRED:
+        raise ChannelHoldRequired(
+            video_row.channel_id, "publication.reconciliation_required"
         )
+
+    client = _youtube_client(video_row.channel_id)
+    yt_cfg = cfg["publish"].get("youtube", {})
+    metadata = UploadMetadata(
+        title=title,
+        description=description,
+        category_id=str(yt_cfg.get("category_id", "27")),
+        made_for_kids=bool(yt_cfg.get("made_for_kids", False)),
+        ai_disclosure=ai_disclosure,
+    )
+    cipher = load_cipher()
+    with tempfile.TemporaryDirectory() as tmp_str:
+        render_path = Path(tmp_str) / "render.mp4"
+        _renew(claim)
+        storage.download(render_asset.uri, render_path)
+        if operation.state in (
+            PublicationState.UPLOADING,
+            PublicationState.RECONCILING,
+        ):
+            result = reconcile_publication(
+                operation.id,
+                claim=claim,
+                client=client,
+                cipher=cipher,
+                content_length=render_path.stat().st_size,
+            )
+            if isinstance(result, Unresolved):
+                raise ChannelHoldRequired(
+                    video_row.channel_id, "publication.reconciliation_required"
+                )
+            if isinstance(result, Resumable):
+                _resume_upload(claim, operation, client, render_path, cipher)
+        else:
+            _start_upload(claim, operation, client, render_path, metadata, cipher)
 
     with tx() as conn:
         transition(conn, claim, State.PUBLISHED)
 
 
-# --------------------------------------------------------------------------
-# YouTube upload
-# --------------------------------------------------------------------------
-
-
-def _publish_youtube(
-    client: YouTubeClient,
-    video_path: Path,
-    *,
-    title: str,
-    description: str,
-    category_id: str,
-    made_for_kids: bool,
-    ai_disclosure: bool,
-    on_progress=None,
-) -> tuple[str, str]:
-    result = client.upload(
-        video_path,
-        UploadMetadata(
-            title=title,
-            description=description,
-            category_id=category_id,
-            made_for_kids=made_for_kids,
-            ai_disclosure=ai_disclosure,
-        ),
-        on_progress=on_progress,
-    )
-    return result.platform_video_id, result.url
-
-
-# --------------------------------------------------------------------------
-# Instagram upload
-# --------------------------------------------------------------------------
-
-
-def _ig_token() -> str:
-    spend.assert_live("instagram")
-    return os.environ["IG_ACCESS_TOKEN"]
-
-
-def _publish_instagram(
-    *,
-    ig_user_id: str,
-    video_url: str,
-    caption: str,
-    share_to_feed: bool,
-) -> tuple[str, str]:
-    token = _ig_token()
-
-    # Step 1 — create media container
-    resp = requests.post(
-        f"{_IG_GRAPH}/{ig_user_id}/media",
-        params={
-            "media_type": "REELS",
-            "video_url": video_url,
-            "caption": caption,
-            "share_to_feed": str(share_to_feed).lower(),
-            "access_token": token,
-        },
-        timeout=60,
-    )
-    resp.raise_for_status()
-    creation_id = resp.json()["id"]
-
-    # Step 2 — poll until Instagram finishes processing
-    for _ in range(20):
-        time.sleep(10)
-        status_resp = requests.get(
-            f"{_IG_GRAPH}/{creation_id}",
-            params={"fields": "status_code", "access_token": token},
-            timeout=30,
-        )
-        status_resp.raise_for_status()
-        status_code = status_resp.json().get("status_code", "")
-        if status_code == "FINISHED":
-            break
-        if status_code == "ERROR":
-            raise RuntimeError(f"Instagram media processing failed: {status_resp.json()}")
-    else:
-        raise RuntimeError("Instagram media processing timed out after 200s")
-
-    # Step 3 — publish
-    pub_resp = requests.post(
-        f"{_IG_GRAPH}/{ig_user_id}/media_publish",
-        params={"creation_id": creation_id, "access_token": token},
-        timeout=30,
-    )
-    pub_resp.raise_for_status()
-    ig_media_id = pub_resp.json()["id"]
-
-    # Fetch permalink
-    permalink_resp = requests.get(
-        f"{_IG_GRAPH}/{ig_media_id}",
-        params={"fields": "permalink", "access_token": token},
-        timeout=30,
-    )
-    permalink = permalink_resp.json().get("permalink", "")
-    return ig_media_id, permalink
-
-
-# --------------------------------------------------------------------------
-# Caption helpers
-# --------------------------------------------------------------------------
-
-
 def _build_description(angle: str, script: str) -> str:
     first_line = script.split("\n")[0][:200]
     return f"{angle}\n\n{first_line}"
-
-
-def _build_ig_caption(title: str, angle: str, hashtags: list[str] | None = None) -> str:
-    """Caption for a Reel.
-
-    Hashtags come from the niche config. They used to be hardcoded to
-    "#history #shorts #facts" right here in a worker that is supposed to be
-    niche-agnostic -- so the science channel would have published Reels tagged
-    #history.
-    """
-    tags = " ".join(t if t.startswith("#") else f"#{t}" for t in (hashtags or []))
-    parts = [title, angle] + ([tags] if tags else [])
-    return "\n\n".join(parts)

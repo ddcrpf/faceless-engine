@@ -15,7 +15,6 @@ from engine import spend
 PAID_ACCESSORS = [
     ("elevenlabs", "engine.workers.voicing", "_api_key"),
     ("replicate", "engine.workers.visualizing", "_replicate_key"),
-    ("instagram", "engine.workers.publishing", "_ig_token"),
 ]
 
 

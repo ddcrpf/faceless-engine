@@ -49,8 +49,8 @@ class LeaseLost(RuntimeError):
 
 class ChannelHoldRequired(RuntimeError):
     def __init__(self, channel_id: str, reason_code: str):
-        if not reason_code.startswith("credential."):
-            raise ValueError("channel hold reason must be an allowlisted credential code")
+        if not reason_code.startswith(("credential.", "publication.")):
+            raise ValueError("channel hold reason must use an allowlisted prefix")
         self.channel_id = channel_id
         self.reason_code = reason_code
         super().__init__(f"channel {channel_id} requires hold: {reason_code}")

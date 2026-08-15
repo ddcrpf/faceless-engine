@@ -17,9 +17,9 @@ from engine.platforms.youtube_resumable import (
 from engine.publication_attempts import (
     begin_attempt,
     mark_live,
-    mark_resumable,
     require_reconciliation,
 )
+from engine.publication_progress import mark_resumable
 from engine.publication_sessions import load_session_uri
 from engine.publications import PublicationState, RemotePublication
 

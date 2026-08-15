@@ -53,6 +53,13 @@ _SAFE_ERROR_CODES = {
     "youtube.marker_not_found",
     "youtube.multiple_marker_matches",
     "youtube.malformed_response",
+    "youtube.response_lost",
+    "youtube.initiation_response_lost",
+    "youtube.missing_session_uri",
+    "youtube.invalid_confirmed_range",
+    "youtube.chunk_rejected",
+    "youtube.probe_rejected",
+    "youtube.incomplete_without_response",
 }
 
 
@@ -114,7 +121,7 @@ def begin_attempt(
     return PublicationAttempt(int(inserted.inserted_primary_key[0]), attempt_number)
 
 
-def _finish_attempt(
+def finish_attempt(
     conn, claim, publication_id, operation_id, attempt_id, **values
 ) -> None:
     result = conn.execute(
@@ -142,7 +149,7 @@ def mark_live(
 ) -> None:
     operation = fenced_operation(conn, claim, publication_id)
     now = _now()
-    _finish_attempt(
+    finish_attempt(
         conn,
         claim,
         publication_id,
@@ -191,7 +198,7 @@ def _finish_with_error(
         raise ValueError("invalid safe error code")
     operation = fenced_operation(conn, claim, publication_id)
     now = _now()
-    _finish_attempt(
+    finish_attempt(
         conn,
         claim,
         publication_id,
@@ -215,7 +222,11 @@ def _finish_with_error(
             upload_lease_token=None,
             ambiguity_code=(
                 code
-                if publication_state is PublicationState.RECONCILIATION_REQUIRED
+                if publication_state
+                in (
+                    PublicationState.RECONCILING,
+                    PublicationState.RECONCILIATION_REQUIRED,
+                )
                 else None
             ),
             last_error=code,
@@ -240,45 +251,22 @@ def mark_definite_failure(
     )
 
 
-def mark_resumable(
+def mark_reconciling(
     conn,
     claim: WorkClaim,
     publication_id: int,
     attempt_id: int,
-    confirmed_bytes: int,
+    code: str,
 ) -> None:
-    operation = fenced_operation(conn, claim, publication_id)
-    now = _now()
-    _finish_attempt(
+    _finish_with_error(
         conn,
         claim,
         publication_id,
-        operation.operation_id,
         attempt_id,
-        state="succeeded",
-        bytes_confirmed=confirmed_bytes,
-        completed_at=now,
-        updated_at=now,
+        code,
+        publication_state=PublicationState.RECONCILING,
+        attempt_state="ambiguous",
     )
-    result = conn.execute(
-        schema.publications.update()
-        .where(
-            schema.publications.c.id == publication_id,
-            schema.publications.c.operation_id == operation.operation_id,
-            schema.publications.c.upload_lease_token == claim.lease_token,
-            claim_is_current(claim),
-        )
-        .values(
-            state=PublicationState.UPLOADING.value,
-            upload_lease_token=None,
-            ambiguity_code=None,
-            reconciled_at=now,
-            last_error=None,
-            updated_at=now,
-        )
-    )
-    if result.rowcount != 1:
-        raise LeaseLost(f"lease lost for {claim.video_id}")
 
 
 def require_reconciliation(

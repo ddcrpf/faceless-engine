@@ -1,6 +1,6 @@
 # faceless-engine
 
-Semi-automated short-form video production with two real human gates.
+Semi-automated short-form video production with four human review gates.
 Read `DESIGN.md` first — it argues with the brief this was built from, and the
 arguments determine what's here.
 
@@ -16,14 +16,14 @@ arguments determine what's here.
 | ✅ | Gate 2 UI with the variety check and the fact-check checklist |
 | ✅ | Example-pool promotion (the half of the feedback loop that works) |
 | ✅ | Retries, backoff, ops view |
+| ✅ | Durable worker leases, stale-worker protection, partitioned tickers |
 | ✅ | `--dry-run` / `make demo` — full flow with zero API spend |
 | ✅ | Docker compose deploy, Streamlit UI tests that click real buttons |
-| 🔲 | Voice / visuals / render / publish — **deliberately manual for now** |
+| ✅ | Voice, visual generation, rendering, and YouTube/Instagram workers |
 | 🔲 | Metrics poller — build last, it's the least urgent thing in the brief |
 
-The unimplemented steps have no registered worker, so `tick` skips them and you
-drive them with `engine advance`. That's the point: automate them once you've
-felt them. See DESIGN.md §2.
+Worker states are partitioned into `fast`, `media`, and `publish` classes. Every claim persists a
+token and expiry in PostgreSQL; completion is accepted only from the owner of that token.
 
 ## Quick start — no API key, no spend
 
@@ -47,7 +47,7 @@ python -m engine.cli validate history-animation
 python -m engine.cli init --channel hist-en --niche history-animation
 python -m engine.cli propose --channel hist-en -n 10     # costs a few cents
 streamlit run ui/app.py
-python -m engine.cli tick                                 # or from cron
+python -m engine.cli tick                                 # process-scoped lease owner
 ```
 
 Every command takes `--dry-run` where it makes sense. Other useful ones:
@@ -56,18 +56,18 @@ Every command takes `--dry-run` where it makes sense. Other useful ones:
 python -m engine.cli board                  # kanban counts, gates flagged
 python -m engine.cli show <video_id>        # state + every script version
 python -m engine.cli gate <id> approve --note "tightened the hook"
-python -m engine.cli advance <id> voicing   # steps with no worker yet
+python -m engine.cli advance <id> voicing   # manual/operator transition
 python -m engine.cli retry <id>             # push a failed video back
-make test                                   # 27 tests, offline
+make test                                   # offline; paid providers are mocked
 ```
 
-Deployment (docker compose: Postgres + ticker + UI) is in [`deploy/`](deploy/).
+Deployment (Postgres + API/UI + three class-specific tickers) is in [`deploy/`](deploy/).
 `CLAUDE.md` carries the context Claude Code needs to work in here.
 
 ## Cron
 
 ```cron
-* * * * *  cd /srv/engine && .venv/bin/python -m engine.cli tick --limit 5
+* * * * *  cd /srv/engine && TICK_WORK_CLASS=fast .venv/bin/python -m engine.cli tick --limit 5
 0 9 * * 1  cd /srv/engine && .venv/bin/python -m engine.cli propose --channel hist-en -n 10
 ```
 
@@ -80,14 +80,14 @@ and no workflow engine, on purpose — see DESIGN.md Part 2.
 engine/
   states.py      state machine — the gates are states; the board is a GROUP BY
   schema.py      SQLAlchemy Core; runs on SQLite (dev) and Postgres (prod)
-  pipeline.py    transitions, claiming, retries, tick(). The whole orchestrator.
+  pipeline.py    lease-bearing claims, guarded transitions, retries, tick().
   niche.py       config load/validate/hash/snapshot + form rotation + few-shot sampling
   prompts.py     prompt versioning, so feedback is attributable
   llm.py         provider shim + FakeLLM for tests
-  workers/       topics, script, factcheck  (niche-agnostic; load config by channel_id)
+  workers/       all generation/distribution workers (niche-agnostic by channel_id)
   renderers/     Renderer ABC — the seam that lets niche #2 be infographics
   fixtures.py    canned responses behind --dry-run / make demo
-  ticker.py      foreground tick loop for containers (cron on a plain VPS)
+  ticker.py      strict fast/media/publish foreground loop for containers
 niches/
   history-animation/niche.yaml    prompts, forms, voice, visual, render, review
 ui/app.py        Streamlit: board, three gates, metrics, ops

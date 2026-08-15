@@ -16,3 +16,4 @@ frontend/dist/
 .playwright-mcp/
 secrets/
 .recovery/
+.worktrees/

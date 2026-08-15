@@ -1,10 +1,10 @@
-"""Visualizing worker — shot planning + FAL/Flux image generation.
+"""Visualizing worker — shot planning + Replicate/Flux image generation.
 
 Uses the approved voice asset's word timestamps to time the shots, calls the
 renderer's plan_shots() for visual descriptions, then generates one image per
-shot via FAL (Flux 1.1 Pro). Uploads each image, writes shots + asset rows.
+shot via Replicate (Flux 1.1 Pro). Uploads each image, writes shots + asset rows.
 
-FAL_KEY env var required. Images are generated at 1080×1920 (9:16 portrait).
+REPLICATE_API_KEY env var required. Images are generated at 1080×1920 (9:16 portrait).
 Cross-shot style consistency comes from the style_suffix in niche config +
 a fixed per-video seed derived from video_id.
 """
@@ -27,13 +27,13 @@ from engine.pipeline import transition, worker
 from engine.renderers.base import CaptionWord
 from engine.states import State
 
-_FAL_BASE = "https://fal.run"
-# Flux 1.1 Pro: ~$0.04 per image
-_FAL_COST_PER_IMAGE = 4.0
+_REPLICATE_MODEL = "https://api.replicate.com/v1/models/black-forest-labs/flux-1.1-pro/predictions"
+# Flux 1.1 Pro on Replicate: ~$0.055 per image
+_REPLICATE_COST_PER_IMAGE = 5.5
 
 
-def _fal_key() -> str:
-    return os.environ["FAL_KEY"]
+def _replicate_key() -> str:
+    return os.environ["REPLICATE_API_KEY"]
 
 
 def _video_seed(video_id: str) -> int:
@@ -42,25 +42,28 @@ def _video_seed(video_id: str) -> int:
 
 def _generate_image(prompt: str, negative: str, seed: int) -> bytes:
     resp = requests.post(
-        f"{_FAL_BASE}/fal-ai/flux-pro/v1.1",
+        _REPLICATE_MODEL,
         headers={
-            "Authorization": f"Key {_fal_key()}",
+            "Authorization": f"Bearer {_replicate_key()}",
             "Content-Type": "application/json",
+            "Prefer": "wait",  # synchronous — wait for result instead of polling
         },
         json={
-            "prompt": prompt,
-            "negative_prompt": negative,
-            "image_size": {"width": 1080, "height": 1920},
-            "num_images": 1,
-            "seed": seed,
-            "output_format": "jpeg",
+            "input": {
+                "prompt": prompt,
+                "width": 1080,
+                "height": 1920,
+                "seed": seed,
+                "output_format": "jpg",
+                "output_quality": 90,
+            },
         },
         timeout=120,
     )
     resp.raise_for_status()
     data = resp.json()
-    # FAL returns a list of image objects with url field
-    image_url = data["images"][0]["url"]
+    # Replicate returns output as a list of URLs
+    image_url = data["output"][0]
     img_resp = requests.get(image_url, timeout=60)
     img_resp.raise_for_status()
     return img_resp.content
@@ -148,11 +151,11 @@ def visualize(video_id: str) -> None:
                     video_id=video_id,
                     kind="image",
                     uri=uri,
-                    provider="fal",
+                    provider="replicate",
                     model_id=visual_cfg.get("model", "flux-1.1-pro"),
                     provider_ref=str(seed + shot.idx),
                     bytes=len(img_bytes),
-                    cost_cents=_FAL_COST_PER_IMAGE,
+                    cost_cents=_REPLICATE_COST_PER_IMAGE,
                     params={"shot_idx": shot.idx},
                 )
             )
@@ -165,7 +168,7 @@ def visualize(video_id: str) -> None:
                 )
                 .values(asset_id=asset_id)
             )
-        total_cost += _FAL_COST_PER_IMAGE
+        total_cost += _REPLICATE_COST_PER_IMAGE
 
     with tx() as conn:
         transition(conn, video_id, State.RENDERING)

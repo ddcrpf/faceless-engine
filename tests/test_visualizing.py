@@ -1,6 +1,6 @@
 """Tests for the visualizing worker.
 
-Mocks FAL HTTP and the LLM shot-plan call. Verifies shots rows + image assets
+Mocks Replicate HTTP and the LLM shot-plan call. Verifies shots rows + image assets
 are written and state advances to RENDERING.
 """
 
@@ -23,8 +23,8 @@ _SHOT_PLAN_JSON = json.dumps({"shots": [
      "visual_prompt": "a wooden shipwreck on a Mediterranean seabed, ink-wash style"},
 ]})
 
-_FAL_IMAGE_RESPONSE = {
-    "images": [{"url": "https://fal.example.com/img.jpg"}]
+_REPLICATE_IMAGE_RESPONSE = {
+    "output": ["https://replicate.delivery/img.jpg"]
 }
 
 
@@ -74,17 +74,17 @@ def test_visualizing_writes_shots_and_image_assets(
     with tmp_db.tx() as conn:
         conn.execute(v.update().where(v.c.id == vid_id).values(state="visualizing"))
 
-    # Patch LLM for shot plan + FAL for image generation
+    # Patch LLM for shot plan + Replicate for image generation
     fake_llm.responses["planning shots"] = _SHOT_PLAN_JSON
     fake_llm.responses["You are planning shots"] = _SHOT_PLAN_JSON
 
-    monkeypatch.setenv("FAL_KEY", "fake-fal-key")
+    monkeypatch.setenv("REPLICATE_API_KEY", "fake-replicate-key")
     with (
-        patch("engine.workers.visualizing.requests.post") as mock_fal,
+        patch("engine.workers.visualizing.requests.post") as mock_replicate,
         patch("engine.workers.visualizing.requests.get") as mock_dl,
     ):
-        mock_fal.return_value.json.return_value = _FAL_IMAGE_RESPONSE
-        mock_fal.return_value.raise_for_status = lambda: None
+        mock_replicate.return_value.json.return_value = _REPLICATE_IMAGE_RESPONSE
+        mock_replicate.return_value.raise_for_status = lambda: None
         mock_dl.return_value.content = b"fake-jpeg-bytes"
         mock_dl.return_value.raise_for_status = lambda: None
 

@@ -5,3 +5,7 @@ local.db
 *.db
 .env
 work/
+build/
+*.egg-info/
+.claude/
+client_secret_*.json

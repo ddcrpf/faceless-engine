@@ -15,7 +15,6 @@ prod = [
     "streamlit>=1.40",
     "boto3>=1.35",
     "elevenlabs>=1.0",
-    "fal-client>=0.5",
     "google-api-python-client>=2.157",
     "google-auth-oauthlib>=1.2",
 ]

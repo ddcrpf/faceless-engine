@@ -22,7 +22,7 @@ test: setup
 	$(PY) -m pytest -q
 
 lint: setup
-	$(VENV)/bin/ruff check .
+	$(VENV)/bin/ruff check --exclude build .
 
 ddl: setup
 	$(PY) scripts/dump_ddl.py

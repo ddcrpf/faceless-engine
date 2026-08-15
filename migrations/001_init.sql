@@ -116,9 +116,9 @@ CREATE TABLE videos (
 	FOREIGN KEY(experiment_id) REFERENCES experiments (id)
 );
 
-CREATE INDEX ix_videos_state ON videos (state);
-
 CREATE INDEX ix_videos_workqueue ON videos (state, next_attempt_at);
+
+CREATE INDEX ix_videos_state ON videos (state);
 
 CREATE TABLE script_versions (
 	id SERIAL NOT NULL, 

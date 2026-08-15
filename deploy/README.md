@@ -96,6 +96,34 @@ ORDER BY lease_expires_at;
 
 Do not enable ticker replicas until the PostgreSQL concurrency tests pass for the deployed image.
 
+### Encrypted channel credentials
+
+The API and publish ticker require these restricted secrets:
+
+```text
+CREDENTIAL_KEYS_JSON
+CREDENTIAL_ACTIVE_KEY_VERSION
+YOUTUBE_OAUTH_REDIRECT_URI
+```
+
+Use one 32-byte base64 key per version, for example
+`{"v1":"<base64-key>"}`. The API needs the keys for onboarding and the publish ticker needs them
+for uploads. Fast and media tickers must not receive these variables. The database stores only
+AES-GCM ciphertext, a nonce, and the key version.
+
+First-channel cutover:
+
+1. Pause the channel and deploy the migration plus credential-key configuration.
+2. Import the existing OAuth values once with `engine credentials-import-youtube`.
+3. Invoke the channel verify endpoint and confirm the returned YouTube account ID.
+4. Remove `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, and `YT_REFRESH_TOKEN` from Northflank.
+5. Run `engine preflight --channel <id>` and resolve every blocking result.
+6. Resume the channel from the Channels screen.
+
+Rollback by pausing the channel and restoring the previous application image. Never export or
+print decrypted credentials from the database. Keep the old key version configured until every
+credential row has been rotated successfully and the new image has been proven.
+
 - **Instagram long-lived tokens expire at 60 days.** Whatever refreshes them
   must alert on failure — the failure mode is silent until a post doesn't go up.
 - **YouTube Data API**: 10k units/day, upload costs 1600 → ~6 uploads/day.

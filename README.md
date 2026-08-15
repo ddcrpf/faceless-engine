@@ -17,6 +17,8 @@ arguments determine what's here.
 | ✅ | Example-pool promotion (the half of the feedback loop that works) |
 | ✅ | Retries, backoff, ops view |
 | ✅ | Durable worker leases, stale-worker protection, partitioned tickers |
+| ✅ | Encrypted per-channel YouTube credentials and identity-bound publishing |
+| ✅ | Draft/ready/paused/archived lifecycle with guided channel onboarding |
 | ✅ | `--dry-run` / `make demo` — full flow with zero API spend |
 | ✅ | Docker compose deploy, Streamlit UI tests that click real buttons |
 | ✅ | Voice, visual generation, rendering, and YouTube/Instagram workers |
@@ -24,6 +26,8 @@ arguments determine what's here.
 
 Worker states are partitioned into `fast`, `media`, and `publish` classes. Every claim persists a
 token and expiry in PostgreSQL; completion is accepted only from the owner of that token.
+Only `ready` channels are claimable. Credential failures hold that channel without spending a
+video retry, and verified activation clears only credential-related holds.
 
 ## Quick start — no API key, no spend
 
@@ -99,7 +103,8 @@ CLAUDE.md        context for Claude Code — read before changing architecture
 
 1. `niches/<key>/niche.yaml` — must define ≥3 structural forms (validated).
 2. If it needs a different look, subclass `Renderer` and set `render.renderer`.
-3. `engine init --channel <id> --niche <key>`.
+3. Create the channel in the Channels onboarding flow, connect its platform identity, pass
+   preflight, and activate it.
 
 No worker changes. If you find yourself editing a worker to add a niche, the
 seam has leaked — fix the seam.

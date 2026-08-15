@@ -43,9 +43,9 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
-    env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       TICK_WORK_CLASS: fast
       TICK_INTERVAL_S: "20"
       TICK_LIMIT: "5"
@@ -62,9 +62,15 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
-    env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      REPLICATE_API_KEY: ${REPLICATE_API_KEY:-}
+      STORAGE_ENDPOINT_URL: ${STORAGE_ENDPOINT_URL:-}
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-engine}
       TICK_WORK_CLASS: media
       TICK_INTERVAL_S: "20"
       TICK_LIMIT: "1"
@@ -81,9 +87,16 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
-    env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+      STORAGE_ENDPOINT_URL: ${STORAGE_ENDPOINT_URL:-}
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-engine}
+      STORAGE_PUBLIC_URL: ${STORAGE_PUBLIC_URL:-}
+      IG_ACCESS_TOKEN: ${IG_ACCESS_TOKEN:-}
+      CREDENTIAL_KEYS_JSON: ${CREDENTIAL_KEYS_JSON:?set CREDENTIAL_KEYS_JSON in .env}
+      CREDENTIAL_ACTIVE_KEY_VERSION: ${CREDENTIAL_ACTIVE_KEY_VERSION:-v1}
       TICK_WORK_CLASS: publish
       TICK_INTERVAL_S: "20"
       TICK_LIMIT: "2"

@@ -59,6 +59,13 @@ class GoogleYouTubeTransport:
         try:
             credentials.refresh(Request())
             self.youtube = build("youtube", "v3", credentials=credentials)
+            from engine.platforms.youtube_resumable import YouTubeResumableTransport
+
+            self.resumable = YouTubeResumableTransport(
+                access_token=str(credentials.token),
+                chunk_size=int(os.environ.get("YT_UPLOAD_CHUNK_BYTES", str(8 * 1024 * 1024))),
+                timeout_seconds=float(os.environ.get("YT_UPLOAD_TIMEOUT_S", "900")),
+            )
         except Exception:  # noqa: BLE001 - provider detail may contain request data
             raise YouTubeCredentialError("youtube credential refresh failed") from None
 
@@ -114,6 +121,31 @@ class GoogleYouTubeTransport:
             "id": video_id,
             "url": f"https://www.youtube.com/shorts/{video_id}",
         }
+
+    def start_upload(
+        self,
+        video_path: Path,
+        metadata: UploadMetadata,
+        operation_marker: str,
+        on_session,
+        on_progress,
+    ) -> UploadResult:
+        return self.resumable.start_upload(
+            video_path,
+            metadata,
+            operation_marker,
+            on_session,
+            on_progress,
+        )
+
+    def probe_upload(self, session_uri: str, content_length: int):
+        return self.resumable.probe_upload(session_uri, content_length)
+
+    def resume_upload(self, session_uri: str, video_path: Path, on_progress):
+        return self.resumable.resume_upload(session_uri, video_path, on_progress)
+
+    def find_upload_by_marker(self, operation_marker: str):
+        return self.resumable.find_upload_by_marker(operation_marker)
 
 
 class YouTubeClient:
@@ -174,3 +206,32 @@ class YouTubeClient:
         self.verify_identity()
         raw = self.transport.upload(video_path, metadata, on_progress=on_progress)
         return UploadResult(platform_video_id=str(raw["id"]), url=str(raw["url"]))
+
+    def start_upload(
+        self,
+        video_path: Path,
+        metadata: UploadMetadata,
+        operation_marker: str,
+        on_session,
+        on_progress,
+    ) -> UploadResult:
+        self.verify_identity()
+        return self.transport.start_upload(
+            video_path,
+            metadata,
+            operation_marker,
+            on_session,
+            on_progress,
+        )
+
+    def probe_upload(self, session_uri: str, content_length: int):
+        self.verify_identity()
+        return self.transport.probe_upload(session_uri, content_length)
+
+    def resume_upload(self, session_uri: str, video_path: Path, on_progress):
+        self.verify_identity()
+        return self.transport.resume_upload(session_uri, video_path, on_progress)
+
+    def find_upload_by_marker(self, operation_marker: str):
+        self.verify_identity()
+        return self.transport.find_upload_by_marker(operation_marker)

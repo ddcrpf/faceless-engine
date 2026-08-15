@@ -5,27 +5,8 @@ import StatusBadge from '../components/ui/StatusBadge'
 import AudioPlayer from '../components/ui/AudioPlayer'
 import VideoPlayer from '../components/ui/VideoPlayer'
 import PipelineProgress from '../components/ui/PipelineProgress'
+import PlatformIcon from '../components/ui/PlatformIcon'
 import { api, VideoSummary } from '../lib/api'
-
-const PLATFORM_COLORS: Record<string, string> = {
-  youtube: '#FF0000',
-  instagram: '#C13584',
-  tiktok: '#010101',
-}
-
-const PLATFORM_LABELS: Record<string, string> = {
-  youtube: 'YT',
-  instagram: 'IG',
-  tiktok: 'TT',
-}
-
-function platformLabel(platform: string): string {
-  return PLATFORM_LABELS[platform] ?? platform.slice(0, 2).toUpperCase()
-}
-
-function platformColor(platform: string): string {
-  return PLATFORM_COLORS[platform] ?? '#666'
-}
 
 async function tryAsset(videoId: string, kind: string): Promise<string | null> {
   try {
@@ -174,15 +155,9 @@ export default function Workspace() {
                 {platforms.length > 0 && (
                   <div>
                     <p className="text-xs text-on-surface-variant uppercase tracking-wide mb-1">Platforms</p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {platforms.map(platform => (
-                        <span
-                          key={platform}
-                          className="text-[10px] font-bold px-1.5 py-0.5 rounded"
-                          style={{ background: platformColor(platform), color: '#fff' }}
-                        >
-                          {platformLabel(platform)}
-                        </span>
+                        <PlatformIcon key={platform} platform={platform} size={16} />
                       ))}
                     </div>
                   </div>

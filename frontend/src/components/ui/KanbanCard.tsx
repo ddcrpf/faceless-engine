@@ -1,4 +1,5 @@
 import StatusBadge from './StatusBadge'
+import PlatformIcon from './PlatformIcon'
 
 interface KanbanCardProps {
   id: string
@@ -10,26 +11,6 @@ interface KanbanCardProps {
   updatedAt: string
   channelColor: string
   onClick?: () => void
-}
-
-const PLATFORM_COLORS: Record<string, string> = {
-  youtube: '#FF0000',
-  instagram: '#C13584',
-  tiktok: '#010101',
-}
-
-const PLATFORM_LABELS: Record<string, string> = {
-  youtube: 'YT',
-  instagram: 'IG',
-  tiktok: 'TT',
-}
-
-function platformLabel(platform: string): string {
-  return PLATFORM_LABELS[platform] ?? platform.slice(0, 2).toUpperCase()
-}
-
-function platformColor(platform: string): string {
-  return PLATFORM_COLORS[platform] ?? '#666'
 }
 
 export default function KanbanCard({
@@ -55,13 +36,7 @@ export default function KanbanCard({
         <StatusBadge state={state} />
         <span className="text-xs font-mono text-on-surface-variant/60">{formKey}</span>
         {platforms.map(platform => (
-          <span
-            key={platform}
-            className="text-[10px] font-bold px-1 py-0.5 rounded"
-            style={{ background: platformColor(platform), color: '#fff' }}
-          >
-            {platformLabel(platform)}
-          </span>
+          <PlatformIcon key={platform} platform={platform} size={14} />
         ))}
       </div>
     </div>

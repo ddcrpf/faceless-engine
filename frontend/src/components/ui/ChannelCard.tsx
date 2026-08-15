@@ -1,28 +1,9 @@
 import { useState } from 'react'
 import type { Channel } from '../../lib/api'
+import PlatformIcon from './PlatformIcon'
 
 interface ChannelCardProps {
   channel: Channel
-}
-
-const PLATFORM_COLORS: Record<string, string> = {
-  youtube: '#FF0000',
-  instagram: '#C13584',
-  tiktok: '#010101',
-}
-
-const PLATFORM_LABELS: Record<string, string> = {
-  youtube: 'YouTube',
-  instagram: 'Instagram',
-  tiktok: 'TikTok',
-}
-
-function platformLabel(platform: string): string {
-  return PLATFORM_LABELS[platform] ?? platform
-}
-
-function platformColor(platform: string): string {
-  return PLATFORM_COLORS[platform] ?? '#666'
 }
 
 export default function ChannelCard({ channel }: ChannelCardProps) {
@@ -83,15 +64,9 @@ export default function ChannelCard({ channel }: ChannelCardProps) {
 
       {/* Platform account badges */}
       {platforms.length > 0 && (
-        <div className="flex items-center gap-1.5 px-4 pb-3 flex-wrap">
+        <div className="flex items-center gap-2 px-4 pb-3 flex-wrap">
           {platforms.map(platform => (
-            <span
-              key={platform}
-              className="text-[10px] font-bold px-1.5 py-0.5 rounded"
-              style={{ background: platformColor(platform), color: '#fff' }}
-            >
-              {platformLabel(platform)}
-            </span>
+            <PlatformIcon key={platform} platform={platform} size={18} />
           ))}
         </div>
       )}
@@ -110,12 +85,7 @@ export default function ChannelCard({ channel }: ChannelCardProps) {
               <p className="font-label-caps text-label-caps text-on-surface-variant">Accounts</p>
               {platforms.map(platform => (
                 <div key={platform} className="flex items-center gap-2 text-sm">
-                  <span
-                    className="text-[10px] font-bold px-1.5 py-0.5 rounded"
-                    style={{ background: platformColor(platform), color: '#fff' }}
-                  >
-                    {platformLabel(platform)}
-                  </span>
+                  <PlatformIcon platform={platform} size={14} />
                   <span className="text-on-surface-variant font-mono text-xs truncate">
                     {channel.platform_accounts?.[platform] ?? ''}
                   </span>

@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { DndContext, DragEndEvent, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import TopNav from '../components/layout/TopNav'
-import KanbanColumn from '../components/ui/KanbanColumn'
-import KanbanCard from '../components/ui/KanbanCard'
+import DroppableColumn from '../components/ui/DroppableColumn'
+import DraggableCard from '../components/ui/DraggableCard'
 import { api, VideoSummary } from '../lib/api'
 
 const KANBAN_COLS = [
@@ -17,6 +18,19 @@ const KANBAN_COLS = [
 ]
 
 const GATE_STATES = new Set(['topic_proposed', 'script_review', 'voice_review', 'render_review'])
+
+// Only gate states that move to a different column on approve
+const GATE_DROP_TARGETS: Record<string, string> = {
+  topic_proposed: 'Writing',
+  script_review: 'Ready',
+  render_review: 'Published',
+}
+
+const GATE_NEXT_STATE: Record<string, string> = {
+  topic_proposed: 'topic_approved',
+  script_review: 'script_approved',
+  render_review: 'scheduled',
+}
 
 const PALETTE = ['#E53E3E', '#DD6B20', '#38A169', '#3182CE', '#805AD5', '#D69E2E', '#00B5D8', '#D53F8C']
 
@@ -38,6 +52,11 @@ export default function Kanban() {
   const [videos, setVideos] = useState<VideoSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [activeState, setActiveState] = useState<string | null>(null)
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
+  )
 
   const fetchData = useCallback(async () => {
     try {
@@ -50,6 +69,24 @@ export default function Kanban() {
       setLoading(false)
     }
   }, [])
+
+  async function handleDragEnd(event: DragEndEvent) {
+    const { active, over } = event
+    setActiveState(null)
+    if (!over) return
+    const { videoId, state } = active.data.current as { videoId: string; state: string }
+    const targetColumn = over.id as string
+    if (GATE_DROP_TARGETS[state] !== targetColumn) return
+
+    const nextState = GATE_NEXT_STATE[state]
+    setVideos(prev => prev.map(v => v.id === videoId ? { ...v, state: nextState } : v))
+    try {
+      await api.gateAction(videoId, { action: 'approve' })
+      fetchData()
+    } catch {
+      fetchData()
+    }
+  }
 
   useEffect(() => {
     fetchData()
@@ -130,34 +167,44 @@ export default function Kanban() {
         )}
 
         {/* Kanban board */}
-        <div className="flex gap-4 overflow-x-auto pb-4">
-          {KANBAN_COLS.map(col => {
-            const colVideos = col.states.flatMap(s => byState[s] ?? [])
-            return (
-              <KanbanColumn
-                key={col.name}
-                name={col.name}
-                count={colVideos.length}
-                hasGate={col.hasGate}
-              >
-                {colVideos.map(v => (
-                  <KanbanCard
-                    key={v.id}
-                    id={v.id}
-                    title={v.title}
-                    channelName={v.channel_name}
-                    state={v.state}
-                    formKey={v.form_key}
-                    platformAccounts={v.platform_accounts}
-                    updatedAt={v.updated_at}
-                    channelColor={channelColor(v.channel_id)}
-                    onClick={() => navigate(`/workspace/${v.id}`)}
-                  />
-                ))}
-              </KanbanColumn>
-            )
-          })}
-        </div>
+        <DndContext
+          sensors={sensors}
+          onDragStart={e => setActiveState((e.active.data.current as { state: string }).state)}
+          onDragEnd={handleDragEnd}
+          onDragCancel={() => setActiveState(null)}
+        >
+          <div className="flex gap-4 overflow-x-auto pb-4">
+            {KANBAN_COLS.map(col => {
+              const colVideos = col.states.flatMap(s => byState[s] ?? [])
+              const isValidTarget = activeState !== null && GATE_DROP_TARGETS[activeState] === col.name
+              return (
+                <DroppableColumn
+                  key={col.name}
+                  name={col.name}
+                  count={colVideos.length}
+                  hasGate={col.hasGate}
+                  isValidTarget={isValidTarget}
+                >
+                  {colVideos.map(v => (
+                    <DraggableCard
+                      key={v.id}
+                      id={v.id}
+                      title={v.title}
+                      channelName={v.channel_name}
+                      state={v.state}
+                      formKey={v.form_key}
+                      platformAccounts={v.platform_accounts}
+                      updatedAt={v.updated_at}
+                      channelColor={channelColor(v.channel_id)}
+                      isDraggable={v.state in GATE_DROP_TARGETS}
+                      onClick={() => navigate(`/workspace/${v.id}`)}
+                    />
+                  ))}
+                </DroppableColumn>
+              )
+            })}
+          </div>
+        </DndContext>
       </div>
     </div>
   )

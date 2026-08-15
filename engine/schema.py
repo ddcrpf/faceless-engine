@@ -154,6 +154,10 @@ videos = Table(
     Column("variant_key", String),
     Column("attempts", Integer, nullable=False, default=0),
     _ts("next_attempt_at"),
+    Column("lease_token", String),
+    Column("leased_by", String),
+    _ts("lease_expires_at"),
+    _ts("attempt_started_at"),
     Column("last_error", Text),
     Column("cost_cents", Float, nullable=False, default=0.0),
     _ts("created_at", nullable=False, default=_now),
@@ -161,7 +165,12 @@ videos = Table(
     _ts("published_at"),
 )
 
-Index("ix_videos_workqueue", videos.c.state, videos.c.next_attempt_at)
+Index(
+    "ix_videos_workqueue",
+    videos.c.state,
+    videos.c.next_attempt_at,
+    videos.c.lease_expires_at,
+)
 
 # Append-only. Never UPDATE. This table is the feedback-loop corpus.
 script_versions = Table(

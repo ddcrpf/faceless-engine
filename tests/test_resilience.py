@@ -61,6 +61,16 @@ def _elapse_backoff(tmp_db) -> None:
         conn.execute(schema.videos.update().values(next_attempt_at=None))
 
 
+def test_video_schema_has_durable_lease_columns():
+    names = set(schema.videos.c.keys())
+    assert {
+        "lease_token",
+        "leased_by",
+        "lease_expires_at",
+        "attempt_started_at",
+    } <= names
+
+
 # --------------------------------------------------------------------------
 # The registry invariant
 # --------------------------------------------------------------------------

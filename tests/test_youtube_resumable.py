@@ -260,3 +260,55 @@ def test_lost_initiation_response_is_unknown(tmp_path):
     assert captured.value.code == "youtube.initiation_response_lost"
     assert "token" not in str(captured.value)
 
+
+def test_find_by_id_requires_exact_account_and_marker():
+    marker = "faceless-engine-op:operation-verify"
+    session = FakeSession(
+        gets=[
+            FakeResponse(
+                200,
+                payload={
+                    "items": [
+                        {
+                            "id": "yt-verified",
+                            "snippet": {
+                                "channelId": "UC123",
+                                "tags": [marker],
+                            },
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+
+    result = _transport(session).find_upload_by_id(
+        "yt-verified", marker, "UC123"
+    )
+
+    assert result.platform_video_id == "yt-verified"
+
+
+@pytest.mark.parametrize(
+    "channel_id,tags",
+    [("OTHER", ["faceless-engine-op:operation-verify"]), ("UC123", ["wrong"])],
+)
+def test_find_by_id_rejects_wrong_account_or_marker(channel_id, tags):
+    marker = "faceless-engine-op:operation-verify"
+    session = FakeSession(
+        gets=[
+            FakeResponse(
+                200,
+                payload={
+                    "items": [
+                        {
+                            "id": "yt-wrong",
+                            "snippet": {"channelId": channel_id, "tags": tags},
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+
+    assert _transport(session).find_upload_by_id("yt-wrong", marker, "UC123") is None

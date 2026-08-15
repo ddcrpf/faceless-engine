@@ -290,3 +290,29 @@ class YouTubeResumableTransport:
             platform_video_id=matches[0],
             url=f"https://www.youtube.com/shorts/{matches[0]}",
         )
+
+    def find_upload_by_id(
+        self,
+        platform_video_id: str,
+        operation_marker: str,
+        expected_account_id: str,
+    ) -> UploadResult | None:
+        payload = self._get_json(
+            _VIDEOS_URL,
+            {"part": "snippet", "id": platform_video_id},
+        )
+        items = payload.get("items", [])
+        if len(items) != 1:
+            return None
+        item = items[0]
+        snippet = item.get("snippet") or {}
+        if (
+            item.get("id") != platform_video_id
+            or snippet.get("channelId") != expected_account_id
+            or operation_marker not in (snippet.get("tags") or [])
+        ):
+            return None
+        return UploadResult(
+            platform_video_id=platform_video_id,
+            url=f"https://www.youtube.com/shorts/{platform_video_id}",
+        )

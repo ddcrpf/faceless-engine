@@ -147,6 +147,13 @@ class GoogleYouTubeTransport:
     def find_upload_by_marker(self, operation_marker: str):
         return self.resumable.find_upload_by_marker(operation_marker)
 
+    def find_upload_by_id(
+        self, platform_video_id: str, operation_marker: str, expected_account_id: str
+    ):
+        return self.resumable.find_upload_by_id(
+            platform_video_id, operation_marker, expected_account_id
+        )
+
 
 class YouTubeClient:
     def __init__(
@@ -235,3 +242,9 @@ class YouTubeClient:
     def find_upload_by_marker(self, operation_marker: str):
         self.verify_identity()
         return self.transport.find_upload_by_marker(operation_marker)
+
+    def find_upload_by_id(self, platform_video_id: str, operation_marker: str):
+        identity = self.verify_identity()
+        return self.transport.find_upload_by_id(
+            platform_video_id, operation_marker, identity.account_id
+        )

@@ -38,6 +38,10 @@ class Transport:
         self.calls.append(("find", marker))
         return UploadResult("yt-found", "https://youtube.test/yt-found")
 
+    def find_upload_by_id(self, video_id, marker, account_id):
+        self.calls.append(("find_id", video_id, marker, account_id))
+        return UploadResult(video_id, f"https://youtube.test/{video_id}")
+
 
 def _client():
     credential = YouTubeCredential(
@@ -73,11 +77,22 @@ def test_client_exposes_resumable_operations_after_identity_verification(tmp_pat
         "https://upload.test/session", video, on_progress=progress.append
     )
     found = client.find_upload_by_marker("faceless-engine-op:operation-1")
+    supplied = client.find_upload_by_id(
+        "yt-supplied", "faceless-engine-op:operation-1"
+    )
 
     assert started.platform_video_id == "yt-started"
     assert probed == UploadStillInProgress(4)
     assert resumed.platform_video_id == "yt-resumed"
     assert found.platform_video_id == "yt-found"
+    assert supplied.platform_video_id == "yt-supplied"
     assert sessions == ["https://upload.test/session"]
     assert progress == [4]
-    assert [call[0] for call in transport.calls] == ["start", "probe", "resume", "find"]
+    assert [call[0] for call in transport.calls] == [
+        "start",
+        "probe",
+        "resume",
+        "find",
+        "find_id",
+    ]
+    assert transport.calls[-1][-1] == "UC123"

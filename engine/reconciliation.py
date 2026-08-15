@@ -62,7 +62,10 @@ def _existing_result(row):
 
 
 def _prepare(
-    publication_id: int, claim: WorkClaim, cipher: CredentialCipher
+    publication_id: int,
+    claim: WorkClaim,
+    cipher: CredentialCipher,
+    attempt_kind: str,
 ) -> _PreparedReconciliation | Found | Unresolved:
     with tx() as conn:
         publication = conn.execute(
@@ -71,7 +74,9 @@ def _prepare(
             )
         ).one()
         existing = _existing_result(publication)
-        if existing:
+        if isinstance(existing, Found) or (
+            isinstance(existing, Unresolved) and attempt_kind != "operator_reconcile"
+        ):
             return existing
         session_attempt_id = conn.execute(
             select(schema.publication_attempts.c.id)
@@ -84,9 +89,7 @@ def _prepare(
             .order_by(desc(schema.publication_attempts.c.attempt_number))
             .limit(1)
         ).scalar()
-        attempt = begin_attempt(
-            conn, claim, publication_id, "automatic_reconcile"
-        )
+        attempt = begin_attempt(conn, claim, publication_id, attempt_kind)
         session_uri = (
             load_session_uri(conn, publication_id, session_attempt_id, cipher)
             if session_attempt_id is not None
@@ -127,8 +130,9 @@ def reconcile_publication(
     client,
     cipher: CredentialCipher,
     content_length: int,
+    attempt_kind: str = "automatic_reconcile",
 ) -> Found | Resumable | DefinitelyAbsent | Unresolved:
-    prepared = _prepare(publication_id, claim, cipher)
+    prepared = _prepare(publication_id, claim, cipher, attempt_kind)
     if isinstance(prepared, (Found, Unresolved)):
         return prepared
 

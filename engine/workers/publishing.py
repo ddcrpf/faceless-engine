@@ -30,7 +30,7 @@ from sqlalchemy import desc, select
 from engine import niche as niche_mod
 from engine import schema, spend, storage
 from engine.db import tx
-from engine.pipeline import WorkClaim, renew_lease, transition, worker
+from engine.pipeline import LeaseLost, WorkClaim, renew_lease, transition, worker
 from engine.states import State
 
 
@@ -228,6 +228,8 @@ def publish(claim: WorkClaim) -> None:
                         )
                     else:
                         raise ValueError(f"unknown platform {platform!r}")
+                except LeaseLost:
+                    raise
                 except Exception as exc:  # noqa: BLE001 - recorded per platform below
                     errors[platform] = f"{type(exc).__name__}: {exc}"
                     log.exception("publish to %s failed for %s", platform, video_id)

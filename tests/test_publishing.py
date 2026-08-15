@@ -114,6 +114,40 @@ def test_publishing_writes_publication_rows(
     assert len({claim.lease_token for claim in renewed}) == 1
 
 
+def test_lease_loss_during_youtube_chunk_aborts_before_instagram(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path
+):
+    _video_ready_to_publish(tmp_db, channel, fake_storage, tmp_path)
+    renewals = 0
+    instagram_calls = []
+
+    def lose_on_chunk(conn, claim):
+        nonlocal renewals
+        renewals += 1
+        if renewals == 3:
+            raise pipeline.LeaseLost("simulated takeover")
+
+    def youtube_calls_progress(*args, **kwargs):
+        kwargs["on_progress"]()
+        return "never", "never"
+
+    with (
+        patch(
+            "engine.workers.publishing._publish_youtube",
+            side_effect=youtube_calls_progress,
+        ),
+        patch(
+            "engine.workers.publishing._publish_instagram",
+            side_effect=lambda *args, **kwargs: instagram_calls.append(1),
+        ),
+        patch("engine.workers.publishing.renew_lease", side_effect=lose_on_chunk),
+    ):
+        assert pipeline.tick(limit=1) == 0
+
+    assert renewals == 3
+    assert instagram_calls == []
+
+
 # --------------------------------------------------------------------------
 # Partial-failure idempotency
 # --------------------------------------------------------------------------

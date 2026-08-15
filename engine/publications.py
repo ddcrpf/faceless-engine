@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from sqlalchemy import exists, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from engine import schema
 from engine.pipeline import LeaseLost, WorkClaim
@@ -94,18 +96,31 @@ def ensure_operation(
         return _operation(existing)
 
     operation_id = str(uuid.uuid4())
-    result = conn.execute(
-        table.insert().values(
-            channel_id=channel_id,
-            video_id=claim.video_id,
-            platform=platform,
-            operation_id=operation_id,
-            operation_marker=f"faceless-engine-op:{operation_id}",
-            state=PublicationState.PENDING.value,
+    values = {
+        "channel_id": channel_id,
+        "video_id": claim.video_id,
+        "platform": platform,
+        "operation_id": operation_id,
+        "operation_marker": f"faceless-engine-op:{operation_id}",
+        "state": PublicationState.PENDING.value,
+    }
+    if conn.dialect.name == "postgresql":
+        statement = postgresql_insert(table).values(**values).on_conflict_do_nothing(
+            index_elements=[table.c.video_id, table.c.platform]
         )
-    )
+    elif conn.dialect.name == "sqlite":
+        statement = sqlite_insert(table).values(**values).on_conflict_do_nothing(
+            index_elements=[table.c.video_id, table.c.platform]
+        )
+    else:
+        statement = table.insert().values(**values)
+    conn.execute(statement)
     row = conn.execute(
-        select(table).where(table.c.id == result.inserted_primary_key[0])
+        select(table).where(
+            table.c.channel_id == channel_id,
+            table.c.video_id == claim.video_id,
+            table.c.platform == platform,
+        )
     ).one()
     return _operation(row)
 

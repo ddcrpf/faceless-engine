@@ -18,10 +18,12 @@ arguments determine what's here.
 | ✅ | Retries, backoff, ops view |
 | ✅ | Durable worker leases, stale-worker protection, partitioned tickers |
 | ✅ | Encrypted per-channel YouTube credentials and identity-bound publishing |
+| ✅ | Crash-safe YouTube publication operations, resumable sessions, and reconciliation queue |
 | ✅ | Draft/ready/paused/archived lifecycle with guided channel onboarding |
 | ✅ | `--dry-run` / `make demo` — full flow with zero API spend |
 | ✅ | Docker compose deploy, Streamlit UI tests that click real buttons |
-| ✅ | Voice, visual generation, rendering, and YouTube/Instagram workers |
+| ✅ | Voice, visual generation, rendering, and YouTube publishing workers |
+| 🔲 | Instagram publishing — disabled until channel-scoped credentials and safe reconciliation exist |
 | 🔲 | Metrics poller — build last, it's the least urgent thing in the brief |
 
 Worker states are partitioned into `fast`, `media`, and `publish` classes. Every claim persists a
@@ -63,10 +65,13 @@ python -m engine.cli gate <id> approve --note "tightened the hook"
 python -m engine.cli advance <id> voicing   # manual/operator transition
 python -m engine.cli retry <id>             # push a failed video back
 make test                                   # offline; paid providers are mocked
+TEST_POSTGRES_URL=postgresql+psycopg://... make test  # includes concurrency proofs
 ```
 
 Deployment (Postgres + API/UI + three class-specific tickers) is in [`deploy/`](deploy/).
 `CLAUDE.md` carries the context Claude Code needs to work in here.
+Publication incidents and guarded operator actions are documented in
+[`docs/runbooks/publication-reconciliation.md`](docs/runbooks/publication-reconciliation.md).
 
 ## Cron
 

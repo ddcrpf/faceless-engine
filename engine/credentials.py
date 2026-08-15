@@ -1,0 +1,244 @@
+"""Channel-scoped credential lifecycle without plaintext persistence."""
+
+from __future__ import annotations
+
+import datetime as dt
+from contextlib import nullcontext
+from dataclasses import dataclass
+
+from sqlalchemy import select
+
+from engine import schema
+from engine.credential_crypto import (
+    CredentialCipher,
+    EncryptedPayload,
+    load_cipher,
+)
+from engine.db import tx
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+@dataclass(frozen=True)
+class YouTubeCredential:
+    client_id: str
+    client_secret: str
+    refresh_token: str
+    project_id: str
+    account_id: str
+    account_handle: str
+    scopes: tuple[str, ...]
+
+
+class CredentialUnavailable(RuntimeError):
+    pass
+
+
+class CredentialService:
+    def __init__(self, cipher: CredentialCipher | None = None):
+        self.cipher = cipher or load_cipher()
+
+    def put_youtube(
+        self,
+        *,
+        channel_id: str,
+        client_id: str,
+        client_secret: str,
+        refresh_token: str,
+        project_id: str,
+        account_id: str,
+        account_handle: str = "",
+        scopes: list[str] | None = None,
+        conn=None,
+    ) -> None:
+        scopes = list(scopes or [])
+        encrypted = self.cipher.encrypt(
+            channel_id,
+            "youtube",
+            {
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+            },
+        )
+        metadata = {
+            "project_id": project_id,
+            "account_id": account_id,
+            "account_handle": account_handle,
+        }
+        context = nullcontext(conn) if conn is not None else tx()
+        with context as connection:
+            existing = connection.execute(
+                select(schema.channel_credentials.c.id).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == "youtube",
+                )
+            ).first()
+            values = {
+                "ciphertext": encrypted.ciphertext,
+                "nonce": encrypted.nonce,
+                "key_version": encrypted.key_version,
+                "metadata": metadata,
+                "status": "connected",
+                "scopes": scopes,
+                "last_error": None,
+                "revoked_at": None,
+                "updated_at": _now(),
+            }
+            if existing:
+                connection.execute(
+                    schema.channel_credentials.update()
+                    .where(schema.channel_credentials.c.id == existing.id)
+                    .values(**values)
+                )
+            else:
+                connection.execute(
+                    schema.channel_credentials.insert().values(
+                        channel_id=channel_id,
+                        platform="youtube",
+                        created_at=_now(),
+                        **values,
+                    )
+                )
+
+    @staticmethod
+    def _payload(row) -> EncryptedPayload:
+        return EncryptedPayload(row.ciphertext, row.nonce, row.key_version)
+
+    def get_youtube(self, channel_id: str) -> YouTubeCredential:
+        with tx() as conn:
+            row = conn.execute(
+                select(schema.channel_credentials).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == "youtube",
+                )
+            ).first()
+        if row is None:
+            raise CredentialUnavailable("youtube credential is missing")
+        if row.status != "connected":
+            raise CredentialUnavailable(f"youtube credential is {row.status}")
+        payload = self.cipher.decrypt(channel_id, "youtube", self._payload(row))
+        metadata = row._mapping["metadata"] or {}
+        try:
+            return YouTubeCredential(
+                client_id=payload["client_id"],
+                client_secret=payload["client_secret"],
+                refresh_token=payload["refresh_token"],
+                project_id=metadata["project_id"],
+                account_id=metadata["account_id"],
+                account_handle=metadata.get("account_handle", ""),
+                scopes=tuple(row.scopes or []),
+            )
+        except (KeyError, TypeError) as exc:
+            raise CredentialUnavailable("youtube credential payload is invalid") from exc
+
+    def credential_status(self, channel_id: str, platform: str) -> dict | None:
+        with tx() as conn:
+            row = conn.execute(
+                select(schema.channel_credentials).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == platform,
+                )
+            ).first()
+        if row is None:
+            return None
+        metadata = row._mapping["metadata"] or {}
+        return {
+            "platform": platform,
+            "status": row.status,
+            "project_id": metadata.get("project_id"),
+            "account_id": metadata.get("account_id"),
+            "account_handle": metadata.get("account_handle"),
+            "scopes": list(row.scopes or []),
+            "verified_at": _iso(row.verified_at),
+            "refreshed_at": _iso(row.refreshed_at),
+            "expires_at": _iso(row.expires_at),
+            "revoked_at": _iso(row.revoked_at),
+            "last_error": row.last_error,
+            "created_at": _iso(row.created_at),
+            "updated_at": _iso(row.updated_at),
+        }
+
+    def mark_verified(
+        self,
+        channel_id: str,
+        platform: str,
+        *,
+        account_id: str,
+        account_handle: str,
+        scopes: list[str],
+    ) -> None:
+        with tx() as conn:
+            row = conn.execute(
+                select(schema.channel_credentials).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == platform,
+                )
+            ).one()
+            metadata = dict(row._mapping["metadata"] or {})
+            metadata |= {"account_id": account_id, "account_handle": account_handle}
+            conn.execute(
+                schema.channel_credentials.update()
+                .where(schema.channel_credentials.c.id == row.id)
+                .values(
+                    metadata=metadata,
+                    scopes=list(scopes),
+                    status="connected",
+                    verified_at=_now(),
+                    last_error=None,
+                    updated_at=_now(),
+                )
+            )
+
+    def mark_error(self, channel_id: str, platform: str, error: str) -> None:
+        with tx() as conn:
+            conn.execute(
+                schema.channel_credentials.update()
+                .where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == platform,
+                )
+                .values(status="error", last_error=error[:500], updated_at=_now())
+            )
+
+    def revoke(self, channel_id: str, platform: str) -> None:
+        with tx() as conn:
+            result = conn.execute(
+                schema.channel_credentials.update()
+                .where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == platform,
+                )
+                .values(status="revoked", revoked_at=_now(), updated_at=_now())
+            )
+            if result.rowcount != 1:
+                raise CredentialUnavailable(f"{platform} credential is missing")
+
+    def rotate_all(self) -> int:
+        rotated = 0
+        with tx() as conn:
+            rows = conn.execute(select(schema.channel_credentials)).all()
+            for row in rows:
+                if row.key_version == self.cipher.active_version:
+                    continue
+                encrypted = self.cipher.reencrypt(
+                    row.channel_id, row.platform, self._payload(row)
+                )
+                conn.execute(
+                    schema.channel_credentials.update()
+                    .where(schema.channel_credentials.c.id == row.id)
+                    .values(
+                        ciphertext=encrypted.ciphertext,
+                        nonce=encrypted.nonce,
+                        key_version=encrypted.key_version,
+                        updated_at=_now(),
+                    )
+                )
+                rotated += 1
+        return rotated

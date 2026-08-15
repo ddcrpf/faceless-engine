@@ -237,6 +237,42 @@ def cmd_preflight(args) -> int:
     return 0
 
 
+def cmd_credentials_import_youtube(args) -> int:
+    from engine.credentials import CredentialService
+
+    names = ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN")
+    if any(not os.environ.get(name) for name in names):
+        print("youtube credential environment is incomplete", file=sys.stderr)
+        return 1
+    CredentialService().put_youtube(
+        channel_id=args.channel,
+        client_id=os.environ["YT_CLIENT_ID"],
+        client_secret=os.environ["YT_CLIENT_SECRET"],
+        refresh_token=os.environ["YT_REFRESH_TOKEN"],
+        project_id=args.project_id,
+        account_id=args.account_id,
+        account_handle=args.account_handle,
+        scopes=[
+            "https://www.googleapis.com/auth/youtube.upload",
+            "https://www.googleapis.com/auth/youtube.readonly",
+        ],
+    )
+    print(
+        f"stored youtube credential for channel={args.channel} "
+        f"project={args.project_id} account={args.account_id}"
+    )
+    return 0
+
+
+def cmd_credentials_rotate(args) -> int:
+    from engine.credentials import CredentialService
+
+    service = CredentialService()
+    count = service.rotate_all()
+    print(f"rotated {count} credential row(s) to {service.cipher.active_version}")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -300,6 +336,19 @@ def main(argv=None) -> int:
     s = sub.add_parser("validate", help="check a niche config")
     s.add_argument("niche")
     s.set_defaults(fn=cmd_validate)
+
+    s = sub.add_parser(
+        "credentials-import-youtube",
+        help="import one channel's YouTube OAuth credential from environment",
+    )
+    s.add_argument("--channel", required=True)
+    s.add_argument("--project-id", required=True)
+    s.add_argument("--account-id", required=True)
+    s.add_argument("--account-handle", default="")
+    s.set_defaults(fn=cmd_credentials_import_youtube)
+
+    s = sub.add_parser("credentials-rotate", help="reencrypt credentials with active key")
+    s.set_defaults(fn=cmd_credentials_rotate)
 
     args = p.parse_args(argv)
     return args.fn(args)

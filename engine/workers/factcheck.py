@@ -16,14 +16,15 @@ from engine import cost, prompts, schema
 from engine import llm as llm_mod
 from engine import niche as niche_mod
 from engine.db import tx
-from engine.pipeline import transition, worker
+from engine.pipeline import WorkClaim, transition, worker
 from engine.states import State
 
 BLOCKING_VERDICTS = {"unsupported", "disputed"}
 
 
 @worker(State.FACT_CHECKING)
-def check(video_id: str, *, llm=None) -> None:
+def check(claim: WorkClaim, *, llm=None) -> None:
+    video_id = claim.video_id
     llm = llm or llm_mod.default()
     sv, v = schema.script_versions, schema.videos
     with tx() as conn:
@@ -63,7 +64,7 @@ def check(video_id: str, *, llm=None) -> None:
             detail=out.model,
         )
         # Always lands at Gate 2 -- the checker advises, you decide.
-        transition(conn, video_id, State.SCRIPT_REVIEW)
+        transition(conn, claim, State.SCRIPT_REVIEW)
 
 
 def summary(script_version_id: int) -> dict[str, int]:

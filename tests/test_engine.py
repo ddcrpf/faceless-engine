@@ -5,7 +5,16 @@ from sqlalchemy import select
 
 from engine import niche as niche_mod
 from engine import pipeline, schema
-from engine.states import GATES, TERMINAL, IllegalTransition, State, can, reachable_from
+from engine.states import (
+    GATES,
+    TERMINAL,
+    WORK_CLASS_STATES,
+    WORKER_STATES,
+    IllegalTransition,
+    State,
+    can,
+    reachable_from,
+)
 from engine.workers import factcheck, topics
 from engine.workers import script as script_worker
 
@@ -43,8 +52,13 @@ def test_illegal_transitions_rejected():
 
 
 def test_gate_states_are_not_worker_states():
-    from engine.states import WORKER_STATES
     assert not (set(GATES) & WORKER_STATES)
+
+
+def test_worker_classes_partition_every_worker_state_once():
+    assigned = [state for states in WORK_CLASS_STATES.values() for state in states]
+    assert set(assigned) == set(WORKER_STATES)
+    assert len(assigned) == len(set(assigned))
 
 
 # --------------------------------------------------------------------------
@@ -259,21 +273,30 @@ def test_deactivating_a_channel_stops_it_being_claimed(tmp_db, channel, fake_llm
             pipeline.transition(conn, vid, State.TOPIC_APPROVED)
 
     with tmp_db.tx() as conn:
-        assert pipeline.claim(conn, limit=10), "active channel should yield work"
+        claims = pipeline.claim(
+            conn, limit=10, leased_by="test"
+        )
+        assert claims, "active channel should yield work"
+        for claim in claims:
+            pipeline.refund_claim(conn, claim)
 
     with tmp_db.tx() as conn:
         conn.execute(
             schema.channels.update().where(schema.channels.c.id == ch).values(active=False)
         )
     with tmp_db.tx() as conn:
-        assert pipeline.claim(conn, limit=10) == [], "inactive channel must yield nothing"
+        assert pipeline.claim(
+            conn, limit=10, leased_by="test"
+        ) == [], "inactive channel must yield nothing"
 
     with tmp_db.tx() as conn:
         conn.execute(
             schema.channels.update().where(schema.channels.c.id == ch).values(active=True)
         )
     with tmp_db.tx() as conn:
-        assert pipeline.claim(conn, limit=10), "reactivating must resume work"
+        assert pipeline.claim(
+            conn, limit=10, leased_by="test"
+        ), "reactivating must resume work"
 
 
 # --------------------------------------------------------------------------

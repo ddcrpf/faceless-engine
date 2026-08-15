@@ -23,7 +23,7 @@ from engine import cost, schema, spend, storage
 from engine import niche as niche_mod
 from engine import renderers as renderer_mod
 from engine.db import tx
-from engine.pipeline import transition, worker
+from engine.pipeline import WorkClaim, transition, worker
 from engine.renderers.base import CaptionWord
 from engine.states import State
 
@@ -71,7 +71,8 @@ def _generate_image(prompt: str, negative: str, seed: int) -> bytes:
 
 
 @worker(State.VISUALIZING)
-def visualize(video_id: str) -> None:
+def visualize(claim: WorkClaim) -> None:
+    video_id = claim.video_id
     v, sv = schema.videos, schema.script_versions
     with tx() as conn:
         row = conn.execute(select(v.c.channel_id).where(v.c.id == video_id)).one()
@@ -184,4 +185,4 @@ def visualize(video_id: str) -> None:
             )
 
     with tx() as conn:
-        transition(conn, video_id, State.RENDERING)
+        transition(conn, claim, State.RENDERING)

@@ -7,11 +7,13 @@ infrastructure blip in the log, not like a stuck video.
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from sqlalchemy import select
 
 from engine import pipeline, schema, spend
-from engine.states import UNAUTOMATED_STATES, WORKER_STATES, State
+from engine.states import UNAUTOMATED_STATES, WORKER_STATES, State, WorkClass
 
 
 @pytest.fixture()
@@ -71,6 +73,168 @@ def test_video_schema_has_durable_lease_columns():
     } <= names
 
 
+def test_claim_persists_a_unique_lease(tmp_db, channel):
+    vid = _seed(tmp_db, channel, State.VOICING)[0]
+    with tmp_db.tx() as conn:
+        claims = pipeline.claim(conn, limit=5, leased_by="ticker-a")
+
+    assert len(claims) == 1
+    claim = claims[0]
+    assert claim.video_id == vid
+    assert claim.state is State.VOICING
+    assert claim.lease_token
+    assert claim.leased_by == "ticker-a"
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(
+            select(
+                schema.videos.c.lease_token,
+                schema.videos.c.leased_by,
+                schema.videos.c.lease_expires_at,
+                schema.videos.c.attempt_started_at,
+            ).where(schema.videos.c.id == vid)
+        ).one()
+    assert row.lease_token == claim.lease_token
+    assert row.leased_by == "ticker-a"
+    assert row.lease_expires_at is not None
+    assert row.attempt_started_at is not None
+
+
+def test_active_lease_is_not_claimed_twice(tmp_db, channel):
+    _seed(tmp_db, channel, State.VOICING)
+    with tmp_db.tx() as conn:
+        first = pipeline.claim(conn, limit=5, leased_by="ticker-a")
+    with tmp_db.tx() as conn:
+        second = pipeline.claim(conn, limit=5, leased_by="ticker-b")
+    assert len(first) == 1
+    assert second == []
+
+
+def test_claim_filters_by_work_class(tmp_db, channel):
+    fast = _seed(tmp_db, channel, State.SCRIPTING)[0]
+    _seed(tmp_db, channel, State.RENDERING)
+    with tmp_db.tx() as conn:
+        claims = pipeline.claim(
+            conn,
+            limit=5,
+            leased_by="fast-1",
+            work_class=WorkClass.FAST,
+        )
+    assert [claim.video_id for claim in claims] == [fast]
+
+
+def _claim_one(tmp_db, vid: str, owner: str = "ticker-a") -> pipeline.WorkClaim:
+    with tmp_db.tx() as conn:
+        claims = pipeline.claim(conn, limit=10, leased_by=owner)
+    return next(claim for claim in claims if claim.video_id == vid)
+
+
+def test_claim_transition_requires_matching_lease(tmp_db, channel):
+    vid = _seed(tmp_db, channel, State.TOPIC_APPROVED)[0]
+    claim = _claim_one(tmp_db, vid)
+    stale = pipeline.WorkClaim(vid, claim.state, "wrong-token", "ticker-b")
+
+    with pytest.raises(pipeline.LeaseLost):
+        with tmp_db.tx() as conn:
+            pipeline.transition(conn, stale, State.SCRIPTING)
+
+    with tmp_db.tx() as conn:
+        pipeline.transition(conn, claim, State.SCRIPTING)
+    assert _state_of(tmp_db, vid) == State.SCRIPTING.value
+
+
+def test_successful_transition_clears_lease_and_attempt_metadata(tmp_db, channel):
+    vid = _seed(tmp_db, channel, State.TOPIC_APPROVED)[0]
+    claim = _claim_one(tmp_db, vid)
+    with tmp_db.tx() as conn:
+        pipeline.transition(conn, claim, State.SCRIPTING)
+        row = conn.execute(select(schema.videos).where(schema.videos.c.id == vid)).one()
+    assert row.attempts == 0
+    assert row.lease_token is None
+    assert row.leased_by is None
+    assert row.lease_expires_at is None
+    assert row.attempt_started_at is None
+
+
+def test_stale_worker_cannot_fail_or_refund_new_owner(tmp_db, channel):
+    vid = _seed(tmp_db, channel, State.VOICING)[0]
+    first = _claim_one(tmp_db, vid, "ticker-a")
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == vid)
+            .values(lease_expires_at=pipeline._now() - dt.timedelta(seconds=1))
+        )
+    second = _claim_one(tmp_db, vid, "ticker-b")
+
+    with pytest.raises(pipeline.LeaseLost):
+        with tmp_db.tx() as conn:
+            pipeline.fail(conn, first, "late failure")
+    with pytest.raises(pipeline.LeaseLost):
+        with tmp_db.tx() as conn:
+            pipeline.refund_claim(conn, first)
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.videos).where(schema.videos.c.id == vid)).one()
+    assert row.lease_token == second.lease_token
+    assert row.attempts == 2
+
+
+def test_renew_lease_rejects_stale_token(tmp_db, channel):
+    vid = _seed(tmp_db, channel, State.RENDERING)[0]
+    claim = _claim_one(tmp_db, vid)
+    stale = pipeline.WorkClaim(vid, claim.state, "wrong-token", "ticker-b")
+    with pytest.raises(pipeline.LeaseLost):
+        with tmp_db.tx() as conn:
+            pipeline.renew_lease(conn, stale)
+
+
+def test_manual_transition_cannot_overwrite_active_worker(tmp_db, channel):
+    vid = _seed(tmp_db, channel, State.TOPIC_APPROVED)[0]
+    _claim_one(tmp_db, vid)
+    with pytest.raises(pipeline.LeaseLost):
+        with tmp_db.tx() as conn:
+            pipeline.transition(conn, vid, State.SCRIPTING)
+
+
+def test_tick_passes_claim_to_worker(tmp_db, channel, registry_guard):
+    vid = _seed(tmp_db, channel, State.TOPIC_APPROVED)[0]
+    seen = []
+
+    def worker_fn(claim):
+        seen.append(claim)
+        with tmp_db.tx() as conn:
+            pipeline.transition(conn, claim, State.SCRIPTING)
+
+    registry_guard[State.TOPIC_APPROVED] = worker_fn
+    assert pipeline.tick(limit=5, ticker_id="ticker-a") == 1
+    assert len(seen) == 1
+    assert seen[0].video_id == vid
+    assert seen[0].leased_by == "ticker-a"
+
+
+def test_late_worker_completion_does_not_damage_new_claim(
+    tmp_db, channel, registry_guard
+):
+    vid = _seed(tmp_db, channel, State.TOPIC_APPROVED)[0]
+    first = _claim_one(tmp_db, vid, "ticker-a")
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == vid)
+            .values(lease_expires_at=pipeline._now() - dt.timedelta(seconds=1))
+        )
+    second = _claim_one(tmp_db, vid, "ticker-b")
+
+    with pytest.raises(pipeline.LeaseLost):
+        with tmp_db.tx() as conn:
+            pipeline.transition(conn, first, State.SCRIPTING)
+
+    with tmp_db.tx() as conn:
+        pipeline.transition(conn, second, State.SCRIPTING)
+    assert _state_of(tmp_db, vid) == State.SCRIPTING.value
+
+
 # --------------------------------------------------------------------------
 # The registry invariant
 # --------------------------------------------------------------------------
@@ -122,7 +286,7 @@ def test_pass_through_states_can_fail_without_wedging(
     """
     vid = _seed(tmp_db, channel, state)[0]
 
-    def boom(video_id):
+    def boom(claim):
         raise RuntimeError("worker exploded")
 
     registry_guard[state] = boom
@@ -146,10 +310,10 @@ def test_a_failing_video_does_not_block_the_rest_of_the_pass(
 
     advanced = []
 
-    def ok(video_id):
-        advanced.append(video_id)
+    def ok(claim):
+        advanced.append(claim.video_id)
         with tmp_db.tx() as conn:
-            pipeline.transition(conn, video_id, State.SCRIPTING)
+            pipeline.transition(conn, claim, State.SCRIPTING)
 
     registry_guard[State.SCHEDULED] = boom
     registry_guard[State.TOPIC_APPROVED] = ok
@@ -176,8 +340,8 @@ def test_attempts_increments_at_claim_not_at_failure(tmp_db, channel):
     assert _attempts_of(tmp_db, vid) == 0
 
     with tmp_db.tx() as conn:
-        claimed = pipeline.claim(conn, limit=5)
-    assert vid in [c[0] for c in claimed]
+        claimed = pipeline.claim(conn, limit=5, leased_by="test")
+    assert vid in [claim.video_id for claim in claimed]
     # Simulate SIGKILL here: nothing else runs, no fail(), no transition.
     assert _attempts_of(tmp_db, vid) == 1, "crash must still cost an attempt"
 
@@ -188,10 +352,18 @@ def test_crash_looping_video_is_eventually_retired(tmp_db, channel):
 
     for _ in range(pipeline.MAX_ATTEMPTS):
         with tmp_db.tx() as conn:
-            pipeline.claim(conn, limit=5)  # each one "crashes"
+            pipeline.claim(conn, limit=5, leased_by="test")  # each one "crashes"
+            conn.execute(
+                schema.videos.update()
+                .where(schema.videos.c.id == vid)
+                .values(lease_expires_at=pipeline._now())
+            )
 
     with tmp_db.tx() as conn:
-        still_claimable = [c[0] for c in pipeline.claim(conn, limit=5)]
+        still_claimable = [
+            claim.video_id
+            for claim in pipeline.claim(conn, limit=5, leased_by="test")
+        ]
 
     assert vid not in still_claimable
     assert _state_of(tmp_db, vid) == State.FAILED.value
@@ -205,12 +377,17 @@ def test_attempts_resets_on_progress(tmp_db, channel):
     """
     vid = _seed(tmp_db, channel, State.TOPIC_APPROVED)[0]
     with tmp_db.tx() as conn:
-        pipeline.claim(conn, limit=5)
-        pipeline.claim(conn, limit=5)
+        first = pipeline.claim(conn, limit=5, leased_by="test")[0]
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == first.video_id)
+            .values(lease_expires_at=pipeline._now())
+        )
+        second = pipeline.claim(conn, limit=5, leased_by="test")[0]
     assert _attempts_of(tmp_db, vid) == 2
 
     with tmp_db.tx() as conn:
-        pipeline.transition(conn, vid, State.SCRIPTING)
+        pipeline.transition(conn, second, State.SCRIPTING)
     assert _attempts_of(tmp_db, vid) == 0, "reaching a new state resets the budget"
 
 

@@ -22,7 +22,7 @@ from sqlalchemy import desc, select
 from engine import cost, schema, spend, storage
 from engine import niche as niche_mod
 from engine.db import tx
-from engine.pipeline import transition, worker
+from engine.pipeline import WorkClaim, transition, worker
 from engine.states import State
 
 _EL_BASE = "https://api.elevenlabs.io/v1"
@@ -67,7 +67,8 @@ def _chars_to_words(
 
 
 @worker(State.VOICING)
-def voice(video_id: str) -> None:
+def voice(claim: WorkClaim) -> None:
+    video_id = claim.video_id
     v, sv = schema.videos, schema.script_versions
     with tx() as conn:
         row = conn.execute(select(v.c.channel_id).where(v.c.id == video_id)).one()
@@ -140,4 +141,4 @@ def voice(video_id: str) -> None:
             conn, channel_id=row.channel_id, video_id=video_id,
             kind="voice", provider="elevenlabs", cents=cost_cents, detail=model_id,
         )
-        transition(conn, video_id, State.VOICE_REVIEW)
+        transition(conn, claim, State.VOICE_REVIEW)

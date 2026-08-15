@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from sqlalchemy import desc, select
@@ -85,7 +86,7 @@ def cmd_propose(args) -> int:
 
 def cmd_tick(args) -> int:
     dry = _maybe_dry_run(args)
-    n = pipeline.tick(limit=args.limit)
+    n = pipeline.tick(limit=args.limit, ticker_id=f"cli-{os.getpid()}")
     print(f"advanced {n}" + ("  [dry-run]" if dry else ""))
     return 0
 
@@ -133,7 +134,7 @@ def cmd_demo(args) -> int:
     for vid in ids:                      # push two through Gate 1 automatically
         pipeline.gate_action(vid, "approve", seconds=8, note="[demo]")
     for _ in range(6):
-        if pipeline.tick(limit=10) == 0:
+        if pipeline.tick(limit=10, ticker_id=f"cli-{os.getpid()}") == 0:
             break
 
     print()

@@ -82,6 +82,30 @@ WORKER_STATES: frozenset[State] = frozenset(
     }
 )
 
+
+class WorkClass(str, Enum):
+    FAST = "fast"
+    MEDIA = "media"
+    PUBLISH = "publish"
+
+
+WORK_CLASS_STATES: dict[WorkClass, frozenset[State]] = {
+    WorkClass.FAST: frozenset(
+        {
+            State.TOPIC_APPROVED,
+            State.SCRIPTING,
+            State.FACT_CHECKING,
+            State.SCRIPT_REVISING,
+            State.SCRIPT_APPROVED,
+            State.SCHEDULED,
+        }
+    ),
+    WorkClass.MEDIA: frozenset(
+        {State.VOICING, State.VISUALIZING, State.RENDERING}
+    ),
+    WorkClass.PUBLISH: frozenset({State.PUBLISHING}),
+}
+
 #: Reachable states the tick loop deliberately does not drive. A video here
 #: waits for a human until the corresponding worker is written. DESIGN.md
 #: argues for the takedown path; only the schema and the state exist so far,

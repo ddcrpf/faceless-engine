@@ -16,13 +16,14 @@ from engine import cost, schema, storage
 from engine import niche as niche_mod
 from engine import renderers as renderer_mod
 from engine.db import tx
-from engine.pipeline import transition, worker
+from engine.pipeline import WorkClaim, transition, worker
 from engine.renderers.base import CaptionWord, RenderRequest, Shot
 from engine.states import State
 
 
 @worker(State.RENDERING)
-def render(video_id: str) -> None:
+def render(claim: WorkClaim) -> None:
+    video_id = claim.video_id
     with tx() as conn:
         row = conn.execute(
             select(schema.videos.c.channel_id).where(schema.videos.c.id == video_id)
@@ -116,4 +117,4 @@ def render(video_id: str) -> None:
             conn, channel_id=row.channel_id, video_id=video_id,
             kind="render", provider="ffmpeg", cents=result.cost_cents,
         )
-        transition(conn, video_id, dst)
+        transition(conn, claim, dst)

@@ -15,6 +15,7 @@ from engine import llm as llm_mod
 from engine import niche as niche_mod
 from engine.db import tx
 from engine.pipeline import (
+    WorkClaim,
     append_script_version,
     latest_revision_note,
     transition,
@@ -34,13 +35,14 @@ def _video(conn, video_id: str):
 
 
 @worker(State.TOPIC_APPROVED)
-def start_scripting(video_id: str) -> None:
+def start_scripting(claim: WorkClaim) -> None:
     with tx() as conn:
-        transition(conn, video_id, State.SCRIPTING)
+        transition(conn, claim, State.SCRIPTING)
 
 
 @worker(State.SCRIPTING)
-def draft(video_id: str, *, llm=None) -> None:
+def draft(claim: WorkClaim, *, llm=None) -> None:
+    video_id = claim.video_id
     llm = llm or llm_mod.default()
     with tx() as conn:
         row = _video(conn, video_id)
@@ -77,11 +79,12 @@ def draft(video_id: str, *, llm=None) -> None:
             kind="script", provider="anthropic", cents=out.cost_cents,
             detail=out.model,
         )
-        transition(conn, video_id, State.FACT_CHECKING)
+        transition(conn, claim, State.FACT_CHECKING)
 
 
 @worker(State.SCRIPT_REVISING)
-def revise(video_id: str, *, llm=None) -> None:
+def revise(claim: WorkClaim, *, llm=None) -> None:
+    video_id = claim.video_id
     """Apply your Gate 2 markup. Goes back through fact-checking, because a
     revision can introduce new claims."""
     llm = llm or llm_mod.default()
@@ -119,13 +122,13 @@ def revise(video_id: str, *, llm=None) -> None:
             kind="script", provider="anthropic", cents=out.cost_cents,
             detail=f"revision ({out.model})",
         )
-        transition(conn, video_id, State.FACT_CHECKING)
+        transition(conn, claim, State.FACT_CHECKING)
 
 
 @worker(State.SCRIPT_APPROVED)
-def start_production(video_id: str) -> None:
+def start_production(claim: WorkClaim) -> None:
     with tx() as conn:
-        transition(conn, video_id, State.VOICING)
+        transition(conn, claim, State.VOICING)
 
 
 # --------------------------------------------------------------------------

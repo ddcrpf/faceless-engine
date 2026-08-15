@@ -11,13 +11,23 @@ import datetime as dt
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import uuid4
 
-from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy import case, desc, func, or_, select
 
 from engine import schema
 from engine.db import is_postgres, tx
 from engine.spend import DryRunViolation
-from engine.states import GATES, TERMINAL, WORKER_STATES, State, assert_can
+from engine.states import (
+    GATES,
+    TERMINAL,
+    WORK_CLASS_STATES,
+    WORKER_STATES,
+    State,
+    WorkClass,
+    assert_can,
+)
 
 log = logging.getLogger(__name__)
 
@@ -25,8 +35,38 @@ MAX_ATTEMPTS = 4
 BACKOFF_S = [60, 300, 1800, 7200]
 
 
+@dataclass(frozen=True)
+class WorkClaim:
+    video_id: str
+    state: State
+    lease_token: str
+    leased_by: str
+
+
+class LeaseLost(RuntimeError):
+    pass
+
+
+LEASE_TTL_S: dict[WorkClass, int] = {
+    WorkClass.FAST: 300,
+    WorkClass.MEDIA: 3600,
+    WorkClass.PUBLISH: 1800,
+}
+
+
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
+
+
+def work_class_for(state: State) -> WorkClass:
+    for work_class, states in WORK_CLASS_STATES.items():
+        if state in states:
+            return work_class
+    raise ValueError(f"no work class for {state.value}")
+
+
+def lease_ttl_for(state: State) -> dt.timedelta:
+    return dt.timedelta(seconds=LEASE_TTL_S[work_class_for(state)])
 
 
 # --------------------------------------------------------------------------
@@ -34,17 +74,25 @@ def _now() -> dt.datetime:
 # --------------------------------------------------------------------------
 
 
-def transition(conn, video_id: str, dst: State, **fields) -> None:
+def transition(conn, subject: str | WorkClaim, dst: State, **fields) -> None:
     """Move a video to `dst`, enforcing the state machine.
 
     Guarded by a compare-and-set on the source state so two concurrent workers
     cannot both advance the same video.
     """
     v = schema.videos
-    row = conn.execute(select(v.c.state).where(v.c.id == video_id)).first()
+    claim = subject if isinstance(subject, WorkClaim) else None
+    video_id = claim.video_id if claim else subject
+    row = conn.execute(
+        select(v.c.state, v.c.lease_token).where(v.c.id == video_id)
+    ).first()
     if row is None:
         raise LookupError(f"no video {video_id!r}")
-    src = State(row[0])
+    src = State(row.state)
+    if claim and src is not claim.state:
+        raise LeaseLost(f"lease lost for {video_id}")
+    if not claim and row.lease_token is not None:
+        raise LeaseLost(f"active lease prevents manual transition for {video_id}")
     assert_can(src, dst)
 
     values = {"state": dst.value, "updated_at": _now(), **fields}
@@ -61,15 +109,27 @@ def transition(conn, video_id: str, dst: State, **fields) -> None:
     if dst is not State.FAILED:
         values.setdefault("attempts", 0)
         values.setdefault("next_attempt_at", None)
+    if claim or dst is not State.FAILED:
+        values |= {
+            "lease_token": None,
+            "leased_by": None,
+            "lease_expires_at": None,
+            "attempt_started_at": None,
+        }
 
-    res = conn.execute(
-        v.update().where(and_(v.c.id == video_id, v.c.state == src.value)).values(**values)
-    )
+    predicates = [v.c.id == video_id, v.c.state == src.value]
+    if claim:
+        predicates.append(v.c.lease_token == claim.lease_token)
+    else:
+        predicates.append(v.c.lease_token.is_(None))
+    res = conn.execute(v.update().where(*predicates).values(**values))
     if res.rowcount != 1:
+        if claim or row.lease_token is not None:
+            raise LeaseLost(f"lease lost for {video_id}")
         raise RuntimeError(f"lost race transitioning {video_id} from {src.value}")
 
 
-def fail(conn, video_id: str, error: str) -> None:
+def fail(conn, claim: WorkClaim, error: str) -> None:
     """Record a worker failure. Must never raise.
 
     This runs inside tick()'s except handler. An exception escaping here takes
@@ -81,34 +141,45 @@ def fail(conn, video_id: str, error: str) -> None:
     video was picked up, so a worker killed mid-flight still counts.
     """
     v = schema.videos
-    row = conn.execute(select(v.c.attempts, v.c.state).where(v.c.id == video_id)).first()
+    video_id = claim.video_id
+    row = conn.execute(
+        select(v.c.attempts, v.c.state).where(
+            v.c.id == video_id,
+            v.c.state == claim.state.value,
+            v.c.lease_token == claim.lease_token,
+        )
+    ).first()
     if row is None:
-        log.error("fail() called for unknown video %s", video_id)
-        return
+        raise LeaseLost(f"lease lost for {video_id}")
     attempts = int(row.attempts or 0)
 
     if attempts >= MAX_ATTEMPTS:
-        try:
-            transition(conn, video_id, State.FAILED, attempts=attempts, last_error=error)
-            return
-        except Exception:
-            # A state with no FAILED edge, or a lost race. Fall through to the
-            # backoff write so the row still moves and cannot spin.
-            log.exception("could not move %s to FAILED from %s", video_id, row.state)
+        transition(conn, claim, State.FAILED, attempts=attempts, last_error=error)
+        return
 
     delay = BACKOFF_S[min(max(attempts - 1, 0), len(BACKOFF_S) - 1)]
     # Stay in place, retry later. FAILED is reserved for exhausted retries so the
     # ops view shows only things that actually need a human.
-    conn.execute(
+    result = conn.execute(
         v.update()
-        .where(v.c.id == video_id)
+        .where(
+            v.c.id == video_id,
+            v.c.state == claim.state.value,
+            v.c.lease_token == claim.lease_token,
+        )
         .values(
             attempts=attempts,
             last_error=error,
             next_attempt_at=_now() + dt.timedelta(seconds=delay),
+            lease_token=None,
+            leased_by=None,
+            lease_expires_at=None,
+            attempt_started_at=None,
             updated_at=_now(),
         )
     )
+    if result.rowcount != 1:
+        raise LeaseLost(f"lease lost for {video_id}")
 
 
 def retry(conn, video_id: str) -> None:
@@ -249,7 +320,7 @@ def append_script_version(conn, video_id: str, *, body: str, source: str, **fiel
 # Work claiming + tick
 # --------------------------------------------------------------------------
 
-Worker = Callable[[str], None]
+Worker = Callable[[WorkClaim], None]
 _REGISTRY: dict[State, Worker] = {}
 
 
@@ -261,14 +332,42 @@ def worker(state: State):
     return deco
 
 
-def _refund_attempt(conn, video_id: str) -> None:
-    """Undo claim()'s increment when no work was actually attempted."""
+def refund_claim(conn, claim: WorkClaim) -> None:
+    """Undo this claim when no work was actually attempted."""
     v = schema.videos
-    conn.execute(
+    result = conn.execute(
         v.update()
-        .where(v.c.id == video_id, v.c.attempts > 0)
-        .values(attempts=v.c.attempts - 1)
+        .where(
+            v.c.id == claim.video_id,
+            v.c.state == claim.state.value,
+            v.c.lease_token == claim.lease_token,
+        )
+        .values(
+            attempts=case((v.c.attempts > 0, v.c.attempts - 1), else_=0),
+            lease_token=None,
+            leased_by=None,
+            lease_expires_at=None,
+            attempt_started_at=None,
+        )
     )
+    if result.rowcount != 1:
+        raise LeaseLost(f"lease lost for {claim.video_id}")
+
+
+def renew_lease(conn, claim: WorkClaim) -> dt.datetime:
+    expires_at = _now() + lease_ttl_for(claim.state)
+    result = conn.execute(
+        schema.videos.update()
+        .where(
+            schema.videos.c.id == claim.video_id,
+            schema.videos.c.state == claim.state.value,
+            schema.videos.c.lease_token == claim.lease_token,
+        )
+        .values(lease_expires_at=expires_at)
+    )
+    if result.rowcount != 1:
+        raise LeaseLost(f"lease lost for {claim.video_id}")
+    return expires_at
 
 
 def _sweep_exhausted(conn) -> int:
@@ -281,15 +380,22 @@ def _sweep_exhausted(conn) -> int:
     """
     v = schema.videos
     stuck = conn.execute(
-        select(v.c.id).where(
+        select(v.c.id, v.c.state, v.c.lease_token, v.c.leased_by).where(
             v.c.state.in_([s.value for s in WORKER_STATES]),
             v.c.attempts >= MAX_ATTEMPTS,
+            or_(v.c.lease_expires_at.is_(None), v.c.lease_expires_at <= _now()),
         )
     ).all()
-    for (video_id,) in stuck:
+    for row in stuck:
+        video_id = row.id
         try:
+            subject = (
+                WorkClaim(video_id, State(row.state), row.lease_token, row.leased_by or "")
+                if row.lease_token
+                else video_id
+            )
             transition(
-                conn, video_id, State.FAILED,
+                conn, subject, State.FAILED,
                 last_error=f"gave up after {MAX_ATTEMPTS} attempts (worker did not complete)",
             )
         except Exception:
@@ -297,7 +403,13 @@ def _sweep_exhausted(conn) -> int:
     return len(stuck)
 
 
-def claim(conn, limit: int = 5) -> list[tuple[str, State]]:
+def claim(
+    conn,
+    limit: int = 5,
+    *,
+    leased_by: str,
+    work_class: WorkClass | None = None,
+) -> list[WorkClaim]:
     """Claimable work: worker states whose backoff has elapsed, on live channels.
 
     Increments `attempts` on everything it hands out. That is the whole point:
@@ -311,12 +423,15 @@ def claim(conn, limit: int = 5) -> list[tuple[str, State]]:
     _sweep_exhausted(conn)
 
     v, c = schema.videos, schema.channels
+    claimable_states = WORK_CLASS_STATES[work_class] if work_class else WORKER_STATES
+    claimed_at = _now()
     stmt = (
         select(v.c.id, v.c.state)
         .select_from(v.join(c, v.c.channel_id == c.c.id))
         .where(
-            v.c.state.in_([s.value for s in WORKER_STATES]),
-            or_(v.c.next_attempt_at.is_(None), v.c.next_attempt_at <= _now()),
+            v.c.state.in_([s.value for s in claimable_states]),
+            or_(v.c.next_attempt_at.is_(None), v.c.next_attempt_at <= claimed_at),
+            or_(v.c.lease_expires_at.is_(None), v.c.lease_expires_at <= claimed_at),
             v.c.attempts < MAX_ATTEMPTS,
             c.c.active.is_(True),
         )
@@ -325,24 +440,46 @@ def claim(conn, limit: int = 5) -> list[tuple[str, State]]:
     )
     if is_postgres():
         stmt = stmt.with_for_update(skip_locked=True)
-    rows = [(r.id, State(r.state)) for r in conn.execute(stmt).all()]
-
-    if rows:
-        conn.execute(
+    claims: list[WorkClaim] = []
+    for row in conn.execute(stmt).all():
+        state = State(row.state)
+        token = uuid4().hex
+        result = conn.execute(
             v.update()
-            .where(v.c.id.in_([r[0] for r in rows]))
-            .values(attempts=v.c.attempts + 1)
+            .where(
+                v.c.id == row.id,
+                v.c.state == row.state,
+                or_(
+                    v.c.lease_expires_at.is_(None),
+                    v.c.lease_expires_at <= claimed_at,
+                ),
+            )
+            .values(
+                attempts=v.c.attempts + 1,
+                lease_token=token,
+                leased_by=leased_by,
+                lease_expires_at=claimed_at + lease_ttl_for(state),
+                attempt_started_at=claimed_at,
+            )
         )
-    return rows
+        if result.rowcount == 1:
+            claims.append(WorkClaim(row.id, state, token, leased_by))
+    return claims
 
 
-def tick(limit: int = 5) -> int:
+def tick(
+    limit: int = 5,
+    *,
+    ticker_id: str = "inline",
+    work_class: WorkClass | None = None,
+) -> int:
     """One pass. Call from cron. Returns how many videos were advanced."""
     with tx() as conn:
-        work = claim(conn, limit)
+        work = claim(conn, limit, leased_by=ticker_id, work_class=work_class)
 
     done = 0
-    for video_id, state in work:
+    for work_claim in work:
+        video_id, state = work_claim.video_id, work_claim.state
         fn = _REGISTRY.get(state)
         if fn is None:
             # WORKER_STATES membership is asserted against the registry in the
@@ -350,12 +487,12 @@ def tick(limit: int = 5) -> int:
             # than letting an unhandled state burn through its budget.
             log.error("no worker registered for %s (video %s)", state.value, video_id)
             with tx() as conn:
-                _refund_attempt(conn, video_id)
+                refund_claim(conn, work_claim)
             continue
         t0 = time.monotonic()
         ok, err = True, None
         try:
-            fn(video_id)
+            fn(work_claim)
             done += 1
         except DryRunViolation as exc:
             # Not a failure of this video -- the process simply is not
@@ -364,12 +501,15 @@ def tick(limit: int = 5) -> int:
             ok, err = False, f"{type(exc).__name__}: {exc}"
             log.warning("skipping %s on %s: %s", state.value, video_id, exc)
             with tx() as conn:
-                _refund_attempt(conn, video_id)
+                refund_claim(conn, work_claim)
+        except LeaseLost as exc:
+            ok, err = False, f"{type(exc).__name__}: {exc}"
+            log.warning("stale %s result on %s: %s", state.value, video_id, exc)
         except Exception as exc:  # noqa: BLE001 - workers call flaky external APIs
             ok, err = False, f"{type(exc).__name__}: {exc}"
             log.exception("worker %s failed on %s", state.value, video_id)
             with tx() as conn:
-                fail(conn, video_id, err)
+                fail(conn, work_claim, err)
         finally:
             with tx() as conn:
                 conn.execute(

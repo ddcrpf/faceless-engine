@@ -30,7 +30,7 @@ from sqlalchemy import desc, select
 from engine import niche as niche_mod
 from engine import schema, spend, storage
 from engine.db import tx
-from engine.pipeline import transition, worker
+from engine.pipeline import WorkClaim, transition, worker
 from engine.states import State
 
 log = logging.getLogger(__name__)
@@ -48,9 +48,9 @@ _YT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 
 @worker(State.SCHEDULED)
-def start_publishing(video_id: str) -> None:
+def start_publishing(claim: WorkClaim) -> None:
     with tx() as conn:
-        transition(conn, video_id, State.PUBLISHING)
+        transition(conn, claim, State.PUBLISHING)
 
 
 # --------------------------------------------------------------------------
@@ -122,7 +122,8 @@ def _mark_failed(conn, video_id: str, platform: str, error: str) -> None:
 
 
 @worker(State.PUBLISHING)
-def publish(video_id: str) -> None:
+def publish(claim: WorkClaim) -> None:
+    video_id = claim.video_id
     with tx() as conn:
         video_row = conn.execute(
             select(schema.videos.c.channel_id).where(schema.videos.c.id == video_id)
@@ -241,7 +242,7 @@ def publish(video_id: str) -> None:
         )
 
     with tx() as conn:
-        transition(conn, video_id, State.PUBLISHED)
+        transition(conn, claim, State.PUBLISHED)
 
 
 # --------------------------------------------------------------------------

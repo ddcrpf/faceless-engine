@@ -1,0 +1,244 @@
+niche_key: science-discovery
+display_name: Science, Discovered
+
+# ---------------------------------------------------------------------------
+# Structural forms. The anti-template mechanism — see history-animation for
+# the rationale. Science content has distinct narrative shapes that map
+# naturally to how real discoveries happened. Use them.
+#
+# Write these AFTER hand-making 5 videos. These are placeholders.
+# ---------------------------------------------------------------------------
+forms:
+  - key: mechanism
+    weight: 1.0
+    description: >
+      One physical or biological mechanism, explained from first principles.
+      Open with the effect (visible, surprising), trace backward to the cause,
+      close with the consequence no one thought to check.
+    constraints:
+      - "Name the effect in the first 10 words."
+      - "No analogies until the mechanism is stated plainly."
+
+  - key: wrong_for_centuries
+    weight: 1.0
+    description: >
+      A scientific consensus that was confidently wrong for a long time.
+      Establish what everyone believed, show the single crack that appeared,
+      follow the crack to collapse.
+    constraints:
+      - "The old consensus must have had real evidence behind it — not just stubbornness."
+      - "Do not mock the people who were wrong."
+
+  - key: unexpected_number
+    weight: 1.0
+    description: >
+      A quantity that is orders of magnitude off from what intuition suggests.
+      State the number cold, let it sit, then build the framework that explains it.
+    constraints:
+      - "Open with the number. No setup."
+      - "The explanation must be the mechanism, not a metaphor."
+
+  - key: one_experiment
+    weight: 0.9
+    description: >
+      A single experiment — who ran it, what they expected, what they got,
+      what it broke. The experiment is the protagonist, not the scientist.
+    constraints:
+      - "The unexpected result must be stated before the explanation."
+      - "Keep the scientist in the background unless their reaction is the point."
+
+  - key: cascade
+    weight: 0.8
+    description: >
+      A discovery that made three other things possible, each of which made
+      something else possible. Chain the links in order; end at the present.
+    constraints:
+      - "At least three causal links."
+      - "Each link must be verifiable, not speculative."
+
+  - key: scale_inversion
+    weight: 0.8
+    description: >
+      Something that behaves completely differently at a different scale —
+      quantum vs. classical, cellular vs. organ, molecular vs. material.
+      Establish the familiar scale first, then invert it.
+    constraints:
+      - "The inversion must be a real physical or biological fact, not a metaphor."
+      - "Do not say 'at the quantum level' without specifying what actually changes."
+
+# ---------------------------------------------------------------------------
+prompts:
+  target_words: 130          # ~50s at 2.6 words/s
+  temperature: 0.9
+  example_k: 3
+  example_pool_cap: 12
+
+  topic: |
+    You are a researcher for a short-form science channel. Propose {n} topic
+    candidates about real scientific discoveries, mechanisms, and experiments.
+
+    Available structural forms (assign each topic the form that best fits it):
+    {forms}
+
+    Topics already covered or proposed — do not repeat or paraphrase these:
+    {recent_titles}
+
+    Requirements:
+    - Specific and verifiable. "How gravity works" is not a topic; "why GPS
+      satellites must correct for relativistic time dilation or navigation
+      drifts by 11km/day" is.
+    - The angle must contain a fact most educated adults do not know.
+    - No listicles, no "top 5", no "you won't believe".
+    - Avoid topics that require adjudicating live scientific disputes — use
+      settled science. Edge cases are fine; live debates are not.
+    - Spread across disciplines: physics, biology, chemistry, astronomy,
+      earth science, neuroscience. If more than a third of your candidates
+      are from the same field, start over.
+
+    Return JSON: {"topics": [{"title": str, "angle": str, "why_now": str|null,
+    "form_key": str, "score": float}]}
+
+  script: |
+    Write a narration script for a short-form science video.
+
+    Topic: {title}
+    Angle: {angle}
+    Context: {why_now}
+
+    Required structural form: {form_key}
+    {form_description}
+    Constraints for this form:
+    {form_constraints}
+
+    Target length: {target_words} words of narration. This is spoken aloud by a
+    single narrator over illustrated stills. No host, no dialogue, no
+    sound effects carrying meaning.
+
+    Hard rules:
+    - Every number, name, date, and claim must be accurate. If you are not
+      confident, write around it rather than guessing. A fact-checker reads
+      this next and wrong numbers cost a revision.
+    - No rhetorical questions in the first sentence.
+    - No "scientists discovered", "researchers found" — name them or drop them.
+    - No "amazingly", "surprisingly", "incredibly".
+    - Do not explain why this matters. Show the mechanism; let it land.
+    - The last line must not restate the first.
+
+    Reference scripts (match the register and rhythm, not the subject matter):
+    {examples}
+
+    Return JSON: {"hook": str, "beats": [str], "script": str}
+
+  revise: |
+    Revise this narration script according to the editor's notes.
+
+    Topic: {title}
+    Angle: {angle}
+    Form: {form_key} - {form_description}
+    Target length: {target_words} words.
+
+    Current script:
+    {current_script}
+
+    Editor's notes:
+    {notes}
+
+    Change what the notes ask for and as little else as possible. Preserve any
+    phrasing the editor did not object to — they chose it.
+
+    Return JSON: {"hook": str, "beats": [str], "script": str}
+
+  factcheck: |
+    You are fact-checking a science narration script. You did not write it and
+    have no stake in it.
+
+    Extract every checkable factual claim: numbers, dates, names, causal
+    assertions, quantities, superlatives ("first", "only", "largest").
+    Ignore stylistic and rhetorical content.
+
+    For each claim, search for corroboration and assign a verdict:
+      supported    - multiple reliable sources agree (peer-reviewed preferred)
+      disputed     - reliable sources disagree
+      unsupported  - you cannot find corroboration
+      unverifiable - not the kind of claim that can be checked
+
+    Be especially strict on specific numbers and "first" claims — these are the
+    most common failure mode in science content. Check order of magnitude.
+
+    Script:
+    {script}
+
+    Return JSON: {"claims": [{"claim": str, "verdict": str, "confidence": float,
+    "evidence": str, "sources": [str]}]}
+
+  shot_plan: |
+    You are planning shots for a short-form science video.
+    The narration below will be spoken aloud. Divide it into {n_shots} shots.
+    Each shot is a single illustrated still image shown for 3-6 seconds.
+
+    Narration:
+    {narration}
+
+    Style: {style_suffix}
+
+    Rules:
+    - Each shot must be visually distinct from the previous.
+    - Describe only what should be visible. No text overlays, no UI elements.
+    - Be specific and visual: "a neuron firing — bright electrical pulse
+      traveling down a dark axon" not "a brain doing something".
+    - Diagrams and cross-sections are encouraged for mechanism shots.
+    - Match the clean technical illustration style throughout.
+
+    Return JSON: {"shots": [{"intent": "str", "visual_prompt": "str"}]}
+
+# ---------------------------------------------------------------------------
+voice:
+  provider: elevenlabs
+  voice_id: REPLACE_ME            # pick a clear, precise narrator voice
+  model_id: eleven_multilingual_v2
+  settings:
+    stability: 0.5
+    similarity_boost: 0.75
+    speed: 1.0
+  use_provider_timestamps: true
+
+visual:
+  provider: replicate
+  model: flux-1.1-pro
+  style_suffix: >
+    clean technical illustration, bold saturated colors on near-black background,
+    precise linework, cross-section cutaway view, no text, no labels, no UI,
+    scientific diagram aesthetic, crisp edges, subtle glow on key elements
+  seed_strategy: fixed_per_video
+  negative: "text, watermark, labels, UI elements, photorealism, blurry, dark, muddy"
+  shots_per_minute: 11
+
+render:
+  renderer: ken_burns
+  width: 1080
+  height: 1920
+  fps: 30
+  captions:
+    style: word_pop
+    font: Inter-Black
+    size_px: 84
+    max_words_visible: 3
+    safe_area_bottom_pct: 22
+  music:
+    enabled: true
+    gain_db: -22
+
+review:
+  gate3_required: false
+  form_cooldown: 4
+  topic_batch_size: 10
+  fact_check_blocks_approval: false
+
+publish:
+  platforms: [youtube, instagram]
+  ai_disclosure: true
+  youtube:
+    category_id: "27"             # Education
+    made_for_kids: false
+  instagram:
+    share_to_feed: true

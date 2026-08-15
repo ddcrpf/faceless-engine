@@ -2,17 +2,19 @@
 
 Run:  streamlit run ui/app.py
 
-The one non-obvious design choice is in the Gate 2 view: it shows the script
-being reviewed ALONGSIDE the skeletons of the last five approved scripts.
-Template-ness is only visible across scripts, never within one -- you can
-approve fifteen individually-excellent scripts that are all the same shape and
-be exactly the channel YouTube's inauthentic-content policy describes.
+Board tab is a Kanban view across all channels — columns are pipeline stages,
+cards are individual videos labeled with their channel.
+
+Gate 2 shows the script being reviewed alongside the last five approved
+skeletons. Template-ness is only visible across scripts, never within one.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
+from collections import defaultdict
 
 import streamlit as st
 from sqlalchemy import desc, select
@@ -51,12 +53,85 @@ if _password:
     if not _check_password():
         st.stop()
 
-BOARD_ORDER = [
-    State.TOPIC_PROPOSED, State.SCRIPTING, State.FACT_CHECKING,
-    State.SCRIPT_REVIEW, State.SCRIPT_REVISING, State.SCRIPT_APPROVED,
-    State.VOICING, State.VOICE_REVIEW, State.VISUALIZING, State.RENDERING,
-    State.RENDER_REVIEW, State.SCHEDULED, State.PUBLISHED, State.FAILED,
+
+# ── Kanban board layout ───────────────────────────────────────────────────────
+
+# Each entry: (display_name, [State, ...], has_gate_in_col)
+KANBAN_COLS = [
+    ("Topics",        [State.TOPIC_PROPOSED],                                           True),
+    ("Writing",       [State.TOPIC_APPROVED, State.SCRIPTING, State.FACT_CHECKING],     False),
+    ("Script Review", [State.SCRIPT_REVIEW, State.SCRIPT_REVISING],                     True),
+    ("Ready",         [State.SCRIPT_APPROVED],                                          False),
+    ("Production",    [State.VOICING, State.VOICE_REVIEW,
+                       State.VISUALIZING, State.RENDERING],                             True),
+    ("Render Review", [State.RENDER_REVIEW],                                            True),
+    ("Published",     [State.SCHEDULED, State.PUBLISHING, State.PUBLISHED,
+                       State.TAKEDOWN_REQUESTED, State.TAKEN_DOWN],                     False),
+    ("Failed",        [State.FAILED],                                                   False),
 ]
+
+_GATE_STATE_VALUES = {s.value for s in GATES}
+
+# ── Channel color assignment ──────────────────────────────────────────────────
+
+_PALETTE = [
+    "#E53E3E", "#DD6B20", "#38A169", "#3182CE",
+    "#805AD5", "#D69E2E", "#00B5D8", "#D53F8C",
+]
+
+_PLATFORM_META = {
+    "youtube":   ("YT", "#FF0000"),
+    "instagram": ("IG", "#C13584"),
+    "tiktok":    ("TT", "#010101"),
+}
+
+
+def _channel_color(channel_id: str) -> str:
+    return _PALETTE[int(hashlib.md5(channel_id.encode()).hexdigest(), 16) % len(_PALETTE)]
+
+
+def _platform_tags_html(platform_accounts: dict | None) -> str:
+    if not platform_accounts:
+        return ""
+    parts = []
+    for platform in platform_accounts:
+        tag, color = _PLATFORM_META.get(platform, (platform[:2].upper(), "#666"))
+        parts.append(
+            f'<span style="background:{color};color:#fff;border-radius:3px;'
+            f'padding:1px 5px;font-size:10px;font-weight:700;margin-right:2px">{tag}</span>'
+        )
+    return "".join(parts)
+
+
+# ── Data loading ──────────────────────────────────────────────────────────────
+
+def _load_channels() -> dict[str, dict]:
+    c = schema.channels
+    with tx() as conn:
+        rows = conn.execute(select(c)).all()
+    return {r.id: dict(r._mapping) for r in rows}
+
+
+def _all_active_videos() -> list:
+    """All non-terminal videos with topic + channel joined in."""
+    v, t, c = schema.videos, schema.topics, schema.channels
+    skip = {State.TOPIC_REJECTED.value, State.KILLED.value}
+    with tx() as conn:
+        return conn.execute(
+            select(
+                v.c.id, v.c.state, v.c.form_key, v.c.channel_id,
+                v.c.updated_at,
+                t.c.title,
+                c.c.display_name.label("channel_name"),
+                c.c.platform_accounts,
+            )
+            .select_from(
+                v.join(t, v.c.topic_id == t.c.id)
+                 .join(c, v.c.channel_id == c.c.id)
+            )
+            .where(v.c.state.notin_(skip))
+            .order_by(v.c.updated_at.desc())
+        ).all()
 
 
 def _videos_in(state: State):
@@ -104,23 +179,85 @@ def _recent_approved_skeletons(limit: int = 5):
     return out
 
 
-# --------------------------------------------------------------------------
+# ── Tabs ──────────────────────────────────────────────────────────────────────
+
 tab_board, tab_g1, tab_g2, tab_g25, tab_g3, tab_metrics, tab_ops = st.tabs(
     ["Board", "Gate 1 · Topics", "Gate 2 · Scripts", "Gate 2.5 · Voice",
      "Gate 3 · Renders", "Metrics", "Ops"]
 )
 
+# ── Board (Kanban) ────────────────────────────────────────────────────────────
+
 with tab_board:
-    counts = pipeline.board()
-    cols = st.columns(len(BOARD_ORDER))
-    for col, state in zip(cols, BOARD_ORDER, strict=True):
-        n = counts[state.value]
-        label = state.value.replace("_", " ")
-        if state in GATES and n:
-            col.metric(f"⚑ {label}", n)
-        else:
-            col.metric(label, n)
-    st.caption("Gate columns marked ⚑ are waiting on you.")
+    channels_data = _load_channels()
+
+    # Channel legend at the top
+    if channels_data:
+        st.markdown("**Channels**")
+        legend_cols = st.columns(max(len(channels_data), 1))
+        for col, (cid, ch) in zip(legend_cols, channels_data.items(), strict=False):
+            color = _channel_color(cid)
+            platforms = " · ".join((ch.get("platform_accounts") or {}).keys()) or "—"
+            col.markdown(
+                f'<div style="border-left:4px solid {color};padding:4px 10px;'
+                f'border-radius:4px;margin-bottom:4px">'
+                f'<strong>{ch["display_name"]}</strong><br>'
+                f'<small style="opacity:.65">{ch["niche_key"]}&nbsp;·&nbsp;{platforms}</small>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+        st.markdown("---")
+
+    all_videos = _all_active_videos()
+    by_state: dict[str, list] = defaultdict(list)
+    for row in all_videos:
+        by_state[row.state].append(row)
+
+    total = len(all_videos)
+    pending_gates = sum(len(by_state.get(s.value, [])) for s in GATES)
+    st.caption(
+        f"{total} active video{'s' if total != 1 else ''} across pipeline"
+        + (f" · **{pending_gates} awaiting your review**" if pending_gates else "")
+    )
+
+    board_cols = st.columns(len(KANBAN_COLS))
+    for col, (col_name, states, _col_has_gate) in zip(board_cols, KANBAN_COLS, strict=False):
+        videos_here = []
+        for s in states:
+            videos_here.extend(by_state.get(s.value, []))
+
+        count = len(videos_here)
+        waiting = sum(1 for v in videos_here if v.state in _GATE_STATE_VALUES)
+
+        header = f"⚑ {col_name}" if waiting else col_name
+        col.markdown(f"**{header}**")
+        col.caption(
+            f"{count} video{'s' if count != 1 else ''}"
+            + (f" · {waiting} waiting" if waiting else "")
+        )
+
+        for v in videos_here:
+            color = _channel_color(v.channel_id)
+            plat_html = _platform_tags_html(v.platform_accounts)
+            title = v.title[:48] + "…" if len(v.title) > 48 else v.title
+            state_label = v.state.replace("_", " ")
+            gate_prefix = '<b style="font-size:11px">⚑</b>&nbsp;'
+            gate_html = gate_prefix if v.state in _GATE_STATE_VALUES else ""
+
+            col.markdown(
+                f'<div style="border-left:4px solid {color};padding:6px 8px;'
+                f'border-radius:0 4px 4px 0;margin-bottom:6px">'
+                f'{gate_html}'
+                f'<span style="font-size:12px;font-weight:600;line-height:1.3">{title}</span><br>'
+                f'<span style="font-size:11px;opacity:.75">{v.channel_name}</span>'
+                f'&nbsp;{plat_html}<br>'
+                f'<code style="font-size:10px">{v.form_key}</code>'
+                f'&nbsp;<span style="font-size:10px;opacity:.5">{state_label}</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+# ── Gate 1: Topics ────────────────────────────────────────────────────────────
 
 with tab_g1:
     rows = _videos_in(State.TOPIC_PROPOSED)
@@ -144,6 +281,8 @@ with tab_g1:
             if c2.button("Reject", key=f"r{r.id}"):
                 pipeline.gate_action(r.id, "reject")
                 st.rerun()
+
+# ── Gate 2: Scripts ───────────────────────────────────────────────────────────
 
 with tab_g2:
     rows = _videos_in(State.SCRIPT_REVIEW)
@@ -224,6 +363,8 @@ with tab_g2:
                 pipeline.gate_action(r.id, "kill", note=note)
                 st.rerun()
 
+# ── Gate 2.5: Voice ───────────────────────────────────────────────────────────
+
 with tab_g25:
     rows = _videos_in(State.VOICE_REVIEW)
     st.write(f"**{len(rows)} recordings awaiting review** — listen before image costs")
@@ -251,6 +392,8 @@ with tab_g25:
             if c2.button("Re-voice", key=f"vr{r.id}"):
                 pipeline.gate_action(r.id, "re_voice")
                 st.rerun()
+
+# ── Gate 3: Renders ───────────────────────────────────────────────────────────
 
 with tab_g3:
     rows = _videos_in(State.RENDER_REVIEW)
@@ -289,6 +432,8 @@ with tab_g3:
                 pipeline.gate_action(r.id, "revise")
                 st.rerun()
 
+# ── Metrics ───────────────────────────────────────────────────────────────────
+
 with tab_metrics:
     st.caption(
         "Deliberately a table, not a significance test. At ~7 videos/week, "
@@ -313,6 +458,8 @@ with tab_metrics:
         st.dataframe([dict(r._mapping) for r in rows], width='stretch')
     else:
         st.caption("No metrics yet.")
+
+# ── Ops ───────────────────────────────────────────────────────────────────────
 
 with tab_ops:
     v = schema.videos

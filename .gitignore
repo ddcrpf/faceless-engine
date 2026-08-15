@@ -4,8 +4,12 @@ __pycache__/
 local.db
 *.db
 .env
+.env.example
 work/
 build/
 *.egg-info/
 .claude/
+.vscode/
 client_secret_*.json
+CLAUDE.md
+DESIGN.md

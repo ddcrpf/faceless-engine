@@ -528,7 +528,12 @@ def tick(
             with tx() as conn:
                 conn.execute(
                     schema.worker_runs.insert().values(
-                        worker=state.value, video_id=video_id, ok=ok,
+                        worker=state.value,
+                        video_id=video_id,
+                        state=state.value,
+                        lease_token=work_claim.lease_token,
+                        leased_by=work_claim.leased_by,
+                        ok=ok,
                         duration_ms=int((time.monotonic() - t0) * 1000), error=err,
                     )
                 )

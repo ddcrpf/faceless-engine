@@ -78,6 +78,10 @@ def test_video_schema_has_durable_lease_columns():
     } <= names
 
 
+def test_worker_run_schema_records_lease_identity():
+    assert {"state", "lease_token", "leased_by"} <= set(schema.worker_runs.c.keys())
+
+
 def test_claim_persists_a_unique_lease(tmp_db, channel):
     vid = _seed(tmp_db, channel, State.VOICING)[0]
     with tmp_db.tx() as conn:
@@ -216,6 +220,13 @@ def test_tick_passes_claim_to_worker(tmp_db, channel, registry_guard):
     assert len(seen) == 1
     assert seen[0].video_id == vid
     assert seen[0].leased_by == "ticker-a"
+    with tmp_db.tx() as conn:
+        run = conn.execute(
+            select(schema.worker_runs).where(schema.worker_runs.c.video_id == vid)
+        ).one()
+    assert run.state == State.TOPIC_APPROVED.value
+    assert run.lease_token == seen[0].lease_token
+    assert run.leased_by == "ticker-a"
 
 
 def test_late_worker_completion_does_not_damage_new_claim(

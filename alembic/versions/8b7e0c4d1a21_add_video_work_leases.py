@@ -33,9 +33,17 @@ def upgrade() -> None:
             ["state", "next_attempt_at", "lease_expires_at"],
             unique=False,
         )
+    with op.batch_alter_table("worker_runs") as batch_op:
+        batch_op.add_column(sa.Column("state", sa.String(), nullable=True))
+        batch_op.add_column(sa.Column("lease_token", sa.String(), nullable=True))
+        batch_op.add_column(sa.Column("leased_by", sa.String(), nullable=True))
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("worker_runs") as batch_op:
+        batch_op.drop_column("leased_by")
+        batch_op.drop_column("lease_token")
+        batch_op.drop_column("state")
     with op.batch_alter_table("videos") as batch_op:
         batch_op.drop_index("ix_videos_workqueue")
         batch_op.drop_column("attempt_started_at")

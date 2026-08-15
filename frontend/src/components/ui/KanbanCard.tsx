@@ -9,6 +9,7 @@ interface KanbanCardProps {
   platformAccounts: Record<string, string> | null
   updatedAt: string
   channelColor: string
+  onClick?: () => void
 }
 
 const PLATFORM_COLORS: Record<string, string> = {
@@ -38,13 +39,15 @@ export default function KanbanCard({
   formKey,
   platformAccounts,
   channelColor,
+  onClick,
 }: KanbanCardProps) {
   const platforms = platformAccounts ? Object.keys(platformAccounts) : []
 
   return (
     <div
-      className="border-l-4 bg-surface rounded-r-lg p-3 mb-2 pencil-border hover:bg-surface-container-low transition-colors"
+      className="border-l-4 bg-surface rounded-r-lg p-3 mb-2 pencil-border hover:bg-surface-container-low transition-colors cursor-pointer"
       style={{ borderLeftColor: channelColor }}
+      onClick={onClick}
     >
       <p className="text-sm font-medium text-ink line-clamp-2">{title}</p>
       <p className="text-xs text-on-surface-variant mt-1">{channelName}</p>

@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
 import TopNav from '../components/layout/TopNav'
 import KanbanColumn from '../components/ui/KanbanColumn'
 import KanbanCard from '../components/ui/KanbanCard'
@@ -33,6 +34,7 @@ interface ChannelInfo {
 }
 
 export default function Kanban() {
+  const navigate = useNavigate()
   const [videos, setVideos] = useState<VideoSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -149,6 +151,7 @@ export default function Kanban() {
                     platformAccounts={v.platform_accounts}
                     updatedAt={v.updated_at}
                     channelColor={channelColor(v.channel_id)}
+                    onClick={() => navigate(`/workspace/${v.id}`)}
                   />
                 ))}
               </KanbanColumn>

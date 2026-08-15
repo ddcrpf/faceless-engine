@@ -30,8 +30,13 @@ from sqlalchemy import desc, select
 from engine import niche as niche_mod
 from engine import schema, spend, storage
 from engine.db import tx
-from engine.pipeline import WorkClaim, transition, worker
+from engine.pipeline import WorkClaim, renew_lease, transition, worker
 from engine.states import State
+
+
+def _renew(claim: WorkClaim) -> None:
+    with tx() as conn:
+        renew_lease(conn, claim)
 
 log = logging.getLogger(__name__)
 
@@ -174,10 +179,12 @@ def publish(claim: WorkClaim) -> None:
     if todo:
         with tempfile.TemporaryDirectory() as tmp_str:
             render_path = Path(tmp_str) / "render.mp4"
+            _renew(claim)
             storage.download(render_asset.uri, render_path)
             platform_accounts = channel_row.platform_accounts or {}
 
             for platform in todo:
+                _renew(claim)
                 # Each platform is isolated: one failing must not prevent the
                 # others, and must not cost a re-upload on the next attempt.
                 try:
@@ -190,6 +197,7 @@ def publish(claim: WorkClaim) -> None:
                             category_id=str(yt_cfg.get("category_id", "27")),
                             made_for_kids=bool(yt_cfg.get("made_for_kids", False)),
                             ai_disclosure=ai_disclosure,
+                            on_progress=lambda: _renew(claim),
                         )
                         caption = description
                     elif platform == "instagram":
@@ -274,6 +282,7 @@ def _publish_youtube(
     category_id: str,
     made_for_kids: bool,
     ai_disclosure: bool,
+    on_progress=None,
 ) -> tuple[str, str]:
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
@@ -305,6 +314,8 @@ def _publish_youtube(
             raise TimeoutError(
                 f"YouTube upload exceeded {_YT_UPLOAD_TIMEOUT_S}s; abandoning this attempt"
             )
+        if on_progress:
+            on_progress()
         _, response = request.next_chunk()
 
     vid_id = response["id"]

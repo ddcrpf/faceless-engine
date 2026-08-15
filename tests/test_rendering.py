@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import select
@@ -117,7 +118,13 @@ def test_rendering_worker_produces_render_asset(
         ))
         conn.execute(v.update().where(v.c.id == vid_id).values(state="rendering"))
 
-    n = pipeline.tick(limit=1)
+    renewed = []
+    with patch(
+        "engine.workers.rendering.renew_lease",
+        side_effect=lambda conn, claim: renewed.append(claim),
+        create=True,
+    ):
+        n = pipeline.tick(limit=1)
     assert n == 1
 
     with tmp_db.tx() as conn:
@@ -131,3 +138,5 @@ def test_rendering_worker_produces_render_asset(
     # gate3_required=false -> goes to SCHEDULED
     assert state == State.SCHEDULED.value
     assert render is not None
+    assert len(renewed) >= 2
+    assert len({claim.lease_token for claim in renewed}) == 1

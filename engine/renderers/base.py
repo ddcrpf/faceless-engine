@@ -15,6 +15,7 @@ Cost of this abstraction today: this file.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,7 @@ class RenderRequest:
     width: int = 1080
     height: int = 1920
     fps: int = 30
+    on_progress: Callable[[], None] | None = None
 
 
 @dataclass

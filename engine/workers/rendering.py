@@ -16,9 +16,14 @@ from engine import cost, schema, storage
 from engine import niche as niche_mod
 from engine import renderers as renderer_mod
 from engine.db import tx
-from engine.pipeline import WorkClaim, transition, worker
+from engine.pipeline import WorkClaim, renew_lease, transition, worker
 from engine.renderers.base import CaptionWord, RenderRequest, Shot
 from engine.states import State
+
+
+def _renew(claim: WorkClaim) -> None:
+    with tx() as conn:
+        renew_lease(conn, claim)
 
 
 @worker(State.RENDERING)
@@ -90,6 +95,7 @@ def render(claim: WorkClaim) -> None:
             width=int(render_cfg.get("width", 1080)),
             height=int(render_cfg.get("height", 1920)),
             fps=int(render_cfg.get("fps", 30)),
+            on_progress=lambda: _renew(claim),
         )
         result = renderer.render(req)
 

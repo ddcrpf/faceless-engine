@@ -23,13 +23,18 @@ from engine import cost, schema, spend, storage
 from engine import niche as niche_mod
 from engine import renderers as renderer_mod
 from engine.db import tx
-from engine.pipeline import WorkClaim, transition, worker
+from engine.pipeline import WorkClaim, renew_lease, transition, worker
 from engine.renderers.base import CaptionWord
 from engine.states import State
 
 _REPLICATE_MODEL = "https://api.replicate.com/v1/models/black-forest-labs/flux-1.1-pro/predictions"
 # Flux 1.1 Pro on Replicate: ~$0.055 per image
 _REPLICATE_COST_PER_IMAGE = 5.5
+
+
+def _renew(claim: WorkClaim) -> None:
+    with tx() as conn:
+        renew_lease(conn, claim)
 
 
 def _replicate_key() -> str:
@@ -107,6 +112,7 @@ def visualize(claim: WorkClaim) -> None:
         "video_seed": seed,
     }
 
+    _renew(claim)
     plan = renderer.plan_shots(script_row.body, captions, style_cfg)
     shots = plan.shots
 
@@ -141,6 +147,7 @@ def visualize(claim: WorkClaim) -> None:
 
     # Generate images outside the transaction (slow network calls)
     for shot in shots:
+        _renew(claim)
         prompt = f"{shot.visual_prompt}. {style_suffix}".strip()
         img_bytes = _generate_image(prompt, negative, seed=seed + shot.idx)
 

@@ -85,9 +85,15 @@ def test_publishing_writes_publication_rows(
 
     yt_rv = ("yt_video_123", yt_url)
     ig_rv = ("ig_media_789", ig_url)
+    renewed = []
     with (
         patch("engine.workers.publishing._publish_youtube", return_value=yt_rv),
         patch("engine.workers.publishing._publish_instagram", return_value=ig_rv),
+        patch(
+            "engine.workers.publishing.renew_lease",
+            side_effect=lambda conn, claim: renewed.append(claim),
+            create=True,
+        ),
     ):
         n = pipeline.tick(limit=1)
 
@@ -104,6 +110,8 @@ def test_publishing_writes_publication_rows(
     platforms = {p.platform for p in pubs}
     assert "youtube" in platforms
     assert "instagram" in platforms
+    assert len(renewed) >= 3
+    assert len({claim.lease_token for claim in renewed}) == 1
 
 
 # --------------------------------------------------------------------------

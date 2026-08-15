@@ -161,6 +161,8 @@ class KenBurnsRenderer(Renderer):
 
             # Download voice
             voice_path = tmp / "voice.mp3"
+            if req.on_progress:
+                req.on_progress()
             storage.download(req.voice_uri, voice_path)
 
             # Download shot images
@@ -168,6 +170,8 @@ class KenBurnsRenderer(Renderer):
             for shot in req.shots:
                 ext = Path(shot.asset_uri or "shot.jpg").suffix or ".jpg"
                 p = tmp / f"shot_{shot.idx:02d}{ext}"
+                if req.on_progress:
+                    req.on_progress()
                 storage.download(shot.asset_uri, p)
                 img_paths.append(p)
 
@@ -203,6 +207,8 @@ class KenBurnsRenderer(Renderer):
                     f"zoompan=z={scale_expr}:x={x_expr}:y={y_expr}"
                     f":d={n_frames}:s={req.width}x{req.height}:fps={req.fps}"
                 )
+                if req.on_progress:
+                    req.on_progress()
                 _run([
                     "ffmpeg", "-y",
                     "-loop", "1", "-i", str(img_path),
@@ -219,6 +225,8 @@ class KenBurnsRenderer(Renderer):
                 "".join(f"file '{p.name}'\n" for p in shot_clips)
             )
             concat_path = tmp / "concat.mp4"
+            if req.on_progress:
+                req.on_progress()
             _run([
                 "ffmpeg", "-y",
                 "-f", "concat", "-safe", "0", "-i", str(concat_list),
@@ -242,6 +250,8 @@ class KenBurnsRenderer(Renderer):
 
             if music_cfg.get("enabled") and music_path and Path(music_path).exists():
                 gain_db = float(music_cfg.get("gain_db", -22))
+                if req.on_progress:
+                    req.on_progress()
                 _run([
                     "ffmpeg", "-y",
                     "-i", str(concat_path),
@@ -257,6 +267,8 @@ class KenBurnsRenderer(Renderer):
                     str(out_path),
                 ])
             else:
+                if req.on_progress:
+                    req.on_progress()
                 _run([
                     "ffmpeg", "-y",
                     "-i", str(concat_path),

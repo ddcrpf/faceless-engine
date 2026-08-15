@@ -81,9 +81,15 @@ def test_visualizing_writes_shots_and_image_assets(
     monkeypatch.setenv("REPLICATE_API_KEY", "fake-replicate-key")
     # Live code path with a mocked transport -- must satisfy the spend guard.
     monkeypatch.setenv("ENGINE_LIVE", "1")
+    renewed = []
     with (
         patch("engine.workers.visualizing.requests.post") as mock_replicate,
         patch("engine.workers.visualizing.requests.get") as mock_dl,
+        patch(
+            "engine.workers.visualizing.renew_lease",
+            side_effect=lambda conn, claim: renewed.append(claim),
+            create=True,
+        ),
     ):
         mock_replicate.return_value.json.return_value = _REPLICATE_IMAGE_RESPONSE
         mock_replicate.return_value.raise_for_status = lambda: None
@@ -105,3 +111,5 @@ def test_visualizing_writes_shots_and_image_assets(
 
     assert state == State.RENDERING.value
     assert len(img_assets) >= 1
+    assert len(renewed) == len(img_assets) + 1
+    assert len({claim.lease_token for claim in renewed}) == 1

@@ -16,6 +16,7 @@ import datetime as dt
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Float,
@@ -61,6 +62,7 @@ channels = Table(
     Column("monthly_budget_cents", Integer),
     Column("storage_prefix", String),
     Column("platform_accounts", JSON, nullable=False, default=dict),
+    Column("enabled_platforms", JSON, nullable=False, default=lambda: ["youtube"]),
     _ts("created_at", nullable=False, default=_now),
     _ts("updated_at", nullable=False, default=_now, onupdate=_now),
 )
@@ -298,9 +300,20 @@ publications = Table(
     "publications",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("channel_id", String, ForeignKey("channels.id"), nullable=False, index=True),
     Column("video_id", String, ForeignKey("videos.id"), nullable=False, index=True),
     Column("platform", String, nullable=False),       # youtube|instagram
-    Column("state", String, nullable=False),          # pending|live|failed|removed
+    Column("operation_id", String, nullable=False, unique=True),
+    Column("operation_marker", String, nullable=False, unique=True),
+    Column("state", String, nullable=False),
+    Column("attempt_count", Integer, nullable=False, default=0),
+    Column("quota_units_estimated", Integer, nullable=False, default=0),
+    _ts("upload_started_at"),
+    _ts("last_attempt_at"),
+    _ts("reconciled_at"),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    Column("ambiguity_code", String),
+    Column("upload_lease_token", String),
     Column("platform_video_id", String),
     Column("url", String),
     Column("title", Text),
@@ -314,7 +327,84 @@ publications = Table(
     _ts("scheduled_for"),
     _ts("published_at"),
     Column("last_error", Text),
+    CheckConstraint(
+        "state IN ('pending', 'uploading', 'reconciling', 'live', 'failed', "
+        "'reconciliation_required', 'removed')",
+        name="ck_publication_state",
+    ),
+    CheckConstraint("attempt_count >= 0", name="ck_publication_attempt_count"),
+    CheckConstraint(
+        "quota_units_estimated >= 0", name="ck_publication_quota_units"
+    ),
     UniqueConstraint("video_id", "platform", name="uq_pub_platform"),
+)
+
+publication_attempts = Table(
+    "publication_attempts",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "publication_id",
+        Integer,
+        ForeignKey("publications.id"),
+        nullable=False,
+        index=True,
+    ),
+    Column("attempt_number", Integer, nullable=False),
+    Column("lease_token", String, nullable=False),
+    Column("kind", String, nullable=False),
+    Column("state", String, nullable=False),
+    Column("bytes_confirmed", Integer),
+    Column("session_ciphertext", LargeBinary),
+    Column("session_nonce", LargeBinary),
+    Column("session_key_version", String),
+    Column("provider_request_id", String),
+    Column("platform_video_id", String),
+    Column("quota_units_estimated", Integer, nullable=False, default=0),
+    Column("safe_error_code", String),
+    _ts("started_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    _ts("completed_at"),
+    CheckConstraint("attempt_number > 0", name="ck_publication_attempt_number"),
+    CheckConstraint(
+        "bytes_confirmed IS NULL OR bytes_confirmed >= 0",
+        name="ck_publication_attempt_bytes",
+    ),
+    CheckConstraint(
+        "quota_units_estimated >= 0", name="ck_publication_attempt_quota_units"
+    ),
+    CheckConstraint(
+        "kind IN ('new_upload', 'resume', 'automatic_reconcile', "
+        "'operator_reconcile')",
+        name="ck_publication_attempt_kind",
+    ),
+    CheckConstraint(
+        "state IN ('started', 'progress', 'succeeded', 'definite_failure', "
+        "'ambiguous', 'superseded')",
+        name="ck_publication_attempt_state",
+    ),
+    UniqueConstraint(
+        "publication_id", "attempt_number", name="uq_publication_attempt_number"
+    ),
+)
+
+publication_resolution_events = Table(
+    "publication_resolution_events",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "publication_id",
+        Integer,
+        ForeignKey("publications.id"),
+        nullable=False,
+        index=True,
+    ),
+    Column("prior_operation_id", String, nullable=False),
+    Column("replacement_operation_id", String),
+    Column("action", String, nullable=False),
+    Column("note", Text, nullable=False),
+    Column("confirmed_account_id", String, nullable=False),
+    _ts("created_at", nullable=False, default=_now),
 )
 
 metric_snapshots = Table(

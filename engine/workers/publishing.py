@@ -21,6 +21,7 @@ import logging
 import os
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import requests
@@ -81,7 +82,9 @@ def _publication_states(conn, video_id: str) -> dict[str, str]:
     return {r.platform: r.state for r in rows}
 
 
-def _ensure_pending(conn, video_id: str, platforms: list[str]) -> None:
+def _ensure_pending(
+    conn, channel_id: str, video_id: str, platforms: list[str]
+) -> None:
     """Create a row per platform we intend to publish to, if absent.
 
     Idempotent: re-running after a partial publish leaves live rows untouched.
@@ -92,9 +95,15 @@ def _ensure_pending(conn, video_id: str, platforms: list[str]) -> None:
     for platform in platforms:
         if platform in existing:
             continue
+        operation_id = str(uuid.uuid4())
         conn.execute(
             schema.publications.insert().values(
-                video_id=video_id, platform=platform, state="pending",
+                channel_id=channel_id,
+                video_id=video_id,
+                platform=platform,
+                operation_id=operation_id,
+                operation_marker=f"faceless-engine-op:{operation_id}",
+                state="pending",
             )
         )
 
@@ -175,7 +184,7 @@ def publish(claim: WorkClaim) -> None:
     # the row records that we intend to publish there, so a second attempt can
     # tell "already live" from "never tried" instead of re-uploading blind.
     with tx() as conn:
-        _ensure_pending(conn, video_id, platforms)
+        _ensure_pending(conn, video_row.channel_id, video_id, platforms)
         already = _publication_states(conn, video_id)
 
     todo = [p for p in platforms if already.get(p) != "live"]

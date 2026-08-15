@@ -460,6 +460,8 @@ def test_login_sets_cookie(tmp_path, monkeypatch):
 
 def _seed_publication(platform, *, scheduled_for=None, published_at=None, suffix=""):
     """Insert channel/topic/video/publication so the calendar join has something to find."""
+    import uuid
+
     from engine.db import tx
     with tx() as conn:
         conn.execute(schema.channels.insert().values(
@@ -474,10 +476,19 @@ def _seed_publication(platform, *, scheduled_for=None, published_at=None, suffix
             id=f"v{suffix}", channel_id="ch1", topic_id=f"t{suffix}",
             state=State.PUBLISHED.value, form_key="f1",
         ))
-        conn.execute(schema.publications.insert().values(
-            video_id=f"v{suffix}", platform=platform, state="live",
-            scheduled_for=scheduled_for, published_at=published_at,
-        ))
+        operation_id = str(uuid.uuid4())
+        conn.execute(
+            schema.publications.insert().values(
+                channel_id="ch1",
+                video_id=f"v{suffix}",
+                platform=platform,
+                operation_id=operation_id,
+                operation_marker=f"faceless-engine-op:{operation_id}",
+                state="live",
+                scheduled_for=scheduled_for,
+                published_at=published_at,
+            )
+        )
 
 
 def test_calendar_returns_scheduled_and_published_events(client):

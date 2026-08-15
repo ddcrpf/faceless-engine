@@ -1,0 +1,1 @@
+"""Channel-scoped platform adapters."""

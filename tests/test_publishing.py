@@ -8,11 +8,29 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
 from sqlalchemy import select
 
 from engine import pipeline, schema
+from engine.credentials import CredentialUnavailable
 from engine.states import State
 from engine.workers import publishing  # noqa: F401  — registers workers
+
+
+@pytest.fixture(autouse=True)
+def channel_bound_youtube(monkeypatch):
+    requested_channel_ids = []
+
+    class Client:
+        def verify_identity(self):
+            return None
+
+    def for_channel(channel_id):
+        requested_channel_ids.append(channel_id)
+        return Client()
+
+    monkeypatch.setattr(publishing.YouTubeClient, "for_channel", for_channel, raising=False)
+    return requested_channel_ids
 
 
 def _seed_video_at_scheduled(tmp_db, vid_id: str, render_uri: str) -> None:
@@ -47,7 +65,7 @@ def test_scheduled_advances_to_publishing(tmp_db, channel, fake_llm, fake_storag
 
 
 def test_publishing_writes_publication_rows(
-    tmp_db, channel, fake_llm, fake_storage, tmp_path
+    tmp_db, channel, fake_llm, fake_storage, tmp_path, channel_bound_youtube
 ):
 
     ch_id, cfg, _ = channel
@@ -112,6 +130,7 @@ def test_publishing_writes_publication_rows(
     assert "instagram" in platforms
     assert len(renewed) >= 3
     assert len({claim.lease_token for claim in renewed}) == 1
+    assert channel_bound_youtube == ["ch1"]
 
 
 def test_lease_loss_during_youtube_chunk_aborts_before_instagram(
@@ -146,6 +165,39 @@ def test_lease_loss_during_youtube_chunk_aborts_before_instagram(
 
     assert renewals == 3
     assert instagram_calls == []
+
+
+def test_missing_channel_credential_holds_without_download_or_attempt_loss(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path, monkeypatch
+):
+    video_id = _video_ready_to_publish(tmp_db, channel, fake_storage, tmp_path)
+    downloads = []
+    monkeypatch.setattr(
+        publishing.YouTubeClient,
+        "for_channel",
+        lambda channel_id: (_ for _ in ()).throw(
+            CredentialUnavailable("youtube credential is missing")
+        ),
+    )
+    monkeypatch.setattr(
+        publishing.storage,
+        "download",
+        lambda *args, **kwargs: downloads.append(1),
+    )
+
+    assert pipeline.tick(limit=1, ticker_id="publish-1") == 0
+    with tmp_db.tx() as conn:
+        row = conn.execute(
+            select(
+                schema.videos.c.attempts,
+                schema.videos.c.hold_reason,
+                schema.videos.c.lease_token,
+            ).where(schema.videos.c.id == video_id)
+        ).one()
+    assert row.attempts == 0
+    assert row.hold_reason == "credential.missing"
+    assert row.lease_token is None
+    assert downloads == []
 
 
 # --------------------------------------------------------------------------

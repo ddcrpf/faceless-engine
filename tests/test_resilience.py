@@ -448,3 +448,23 @@ def test_dry_run_violation_does_not_burn_attempts(
 
     assert _attempts_of(tmp_db, vid) == 0
     assert _state_of(tmp_db, vid) == State.VOICING.value, "must stay put, not fail"
+
+
+def test_channel_hold_does_not_consume_retry_attempt_or_leave_lease(
+    tmp_db, channel, registry_guard
+):
+    vid = _seed(tmp_db, channel, State.PUBLISHING)[0]
+
+    def needs_credentials(claim):
+        raise pipeline.ChannelHoldRequired("ch1", "credential.identity_mismatch")
+
+    registry_guard[State.PUBLISHING] = needs_credentials
+    assert pipeline.tick(limit=1, ticker_id="publish-1") == 0
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.videos).where(schema.videos.c.id == vid)).one()
+        assert pipeline.claim(conn, limit=1, leased_by="publish-2") == []
+    assert row.attempts == 0
+    assert row.hold_reason == "credential.identity_mismatch"
+    assert row.held_at is not None
+    assert row.lease_token is None

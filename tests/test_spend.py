@@ -15,7 +15,6 @@ from engine import spend
 PAID_ACCESSORS = [
     ("elevenlabs", "engine.workers.voicing", "_api_key"),
     ("replicate", "engine.workers.visualizing", "_replicate_key"),
-    ("youtube", "engine.workers.publishing", "_yt_credentials"),
     ("instagram", "engine.workers.publishing", "_ig_token"),
 ]
 
@@ -38,6 +37,25 @@ def test_accessor_refuses_without_engine_live(provider, module, attr, monkeypatc
     with pytest.raises(spend.DryRunViolation) as exc:
         getattr(mod, attr)()
     assert provider in str(exc.value)
+
+
+def test_youtube_transport_refuses_without_engine_live():
+    """The channel-bound adapter must retain the same no-spend boundary."""
+    from engine.credentials import YouTubeCredential
+    from engine.platforms.youtube import GoogleYouTubeTransport
+
+    credential = YouTubeCredential(
+        client_id="set-but-must-not-be-used",
+        client_secret="set-but-must-not-be-used",
+        refresh_token="set-but-must-not-be-used",
+        project_id="project",
+        account_id="account",
+        account_handle="",
+        scopes=(),
+    )
+    with pytest.raises(spend.DryRunViolation) as exc:
+        GoogleYouTubeTransport(credential)
+    assert "youtube" in str(exc.value)
 
 
 def test_llm_refuses_without_engine_live(monkeypatch):

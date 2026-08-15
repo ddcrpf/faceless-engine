@@ -4,9 +4,8 @@ SCHEDULED: immediate pass-through to PUBLISHING.
 PUBLISHING: upload render to YouTube (resumable upload) and Instagram (Reels
 via Graph API with presigned URL). One publications row per platform.
 
-Credentials from env (never stored in DB):
-  YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN
-  IG_ACCESS_TOKEN
+YouTube credentials are encrypted and scoped by channel. Instagram still uses
+the workspace IG_ACCESS_TOKEN until its channel-scoped adapter is implemented.
 
 IG_USER_ID comes from channels.platform_accounts["instagram"]["ig_user_id"]
 because it is channel-specific (not a secret).
@@ -29,8 +28,22 @@ from sqlalchemy import desc, select
 
 from engine import niche as niche_mod
 from engine import schema, spend, storage
+from engine.credentials import CredentialUnavailable
 from engine.db import tx
-from engine.pipeline import LeaseLost, WorkClaim, renew_lease, transition, worker
+from engine.pipeline import (
+    ChannelHoldRequired,
+    LeaseLost,
+    WorkClaim,
+    renew_lease,
+    transition,
+    worker,
+)
+from engine.platforms.youtube import (
+    UploadMetadata,
+    YouTubeClient,
+    YouTubeCredentialError,
+    YouTubeIdentityMismatch,
+)
 from engine.states import State
 
 
@@ -40,11 +53,7 @@ def _renew(claim: WorkClaim) -> None:
 
 log = logging.getLogger(__name__)
 
-# Wall-clock ceiling for one resumable upload attempt.
-_YT_UPLOAD_TIMEOUT_S = float(os.environ.get("YT_UPLOAD_TIMEOUT_S", "900"))
-
 _IG_GRAPH = "https://graph.instagram.com/v21.0"
-_YT_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 
 # --------------------------------------------------------------------------
@@ -175,6 +184,20 @@ def publish(claim: WorkClaim) -> None:
             log.info("skipping %s for %s: already live", p, video_id)
 
     errors: dict[str, str] = {}
+    youtube_client = None
+    if "youtube" in todo:
+        try:
+            youtube_client = YouTubeClient.for_channel(video_row.channel_id)
+            youtube_client.verify_identity()
+        except CredentialUnavailable as exc:
+            reason = "credential.revoked" if "revoked" in str(exc) else "credential.missing"
+            raise ChannelHoldRequired(video_row.channel_id, reason) from None
+        except YouTubeIdentityMismatch:
+            raise ChannelHoldRequired(
+                video_row.channel_id, "credential.identity_mismatch"
+            ) from None
+        except YouTubeCredentialError:
+            raise ChannelHoldRequired(video_row.channel_id, "credential.error") from None
 
     if todo:
         with tempfile.TemporaryDirectory() as tmp_str:
@@ -191,6 +214,7 @@ def publish(claim: WorkClaim) -> None:
                     if platform == "youtube":
                         yt_cfg = cfg["publish"].get("youtube", {})
                         pid, url = _publish_youtube(
+                            youtube_client,
                             render_path,
                             title=title,
                             description=description,
@@ -260,23 +284,8 @@ def publish(claim: WorkClaim) -> None:
 # --------------------------------------------------------------------------
 
 
-def _yt_credentials():
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
-
-    spend.assert_live("youtube")
-    creds = Credentials(
-        token=None,
-        refresh_token=os.environ["YT_REFRESH_TOKEN"],
-        token_uri=_YT_TOKEN_URI,
-        client_id=os.environ["YT_CLIENT_ID"],
-        client_secret=os.environ["YT_CLIENT_SECRET"],
-    )
-    creds.refresh(Request())
-    return creds
-
-
 def _publish_youtube(
+    client: YouTubeClient,
     video_path: Path,
     *,
     title: str,
@@ -286,43 +295,18 @@ def _publish_youtube(
     ai_disclosure: bool,
     on_progress=None,
 ) -> tuple[str, str]:
-    from googleapiclient.discovery import build
-    from googleapiclient.http import MediaFileUpload
-
-    creds = _yt_credentials()
-    youtube = build("youtube", "v3", credentials=creds)
-
-    body = {
-        "snippet": {
-            "title": title[:100],
-            "description": description[:5000],
-            "categoryId": category_id,
-        },
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": made_for_kids,
-            "containsSyntheticMedia": ai_disclosure,
-        },
-    }
-    media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True)
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-
-    # A stalled chunk used to hang the tick loop indefinitely -- single-threaded,
-    # so one wedged upload stopped every other video too. Bound it.
-    deadline = time.monotonic() + _YT_UPLOAD_TIMEOUT_S
-    response = None
-    while response is None:
-        if time.monotonic() > deadline:
-            raise TimeoutError(
-                f"YouTube upload exceeded {_YT_UPLOAD_TIMEOUT_S}s; abandoning this attempt"
-            )
-        if on_progress:
-            on_progress()
-        _, response = request.next_chunk()
-
-    vid_id = response["id"]
-    url = f"https://www.youtube.com/shorts/{vid_id}"
-    return vid_id, url
+    result = client.upload(
+        video_path,
+        UploadMetadata(
+            title=title,
+            description=description,
+            category_id=category_id,
+            made_for_kids=made_for_kids,
+            ai_disclosure=ai_disclosure,
+        ),
+        on_progress=on_progress,
+    )
+    return result.platform_video_id, result.url
 
 
 # --------------------------------------------------------------------------

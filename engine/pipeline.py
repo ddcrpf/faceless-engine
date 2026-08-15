@@ -47,6 +47,15 @@ class LeaseLost(RuntimeError):
     pass
 
 
+class ChannelHoldRequired(RuntimeError):
+    def __init__(self, channel_id: str, reason_code: str):
+        if not reason_code.startswith("credential."):
+            raise ValueError("channel hold reason must be an allowlisted credential code")
+        self.channel_id = channel_id
+        self.reason_code = reason_code
+        super().__init__(f"channel {channel_id} requires hold: {reason_code}")
+
+
 LEASE_TTL_S: dict[WorkClass, int] = {
     WorkClass.FAST: 300,
     WorkClass.MEDIA: 3600,
@@ -368,6 +377,33 @@ def refund_claim(conn, claim: WorkClaim) -> None:
         raise LeaseLost(f"lease lost for {claim.video_id}")
 
 
+def hold_claim(
+    conn, claim: WorkClaim, *, channel_id: str, reason_code: str
+) -> None:
+    v = schema.videos
+    result = conn.execute(
+        v.update()
+        .where(
+            v.c.id == claim.video_id,
+            v.c.channel_id == channel_id,
+            v.c.state == claim.state.value,
+            v.c.lease_token == claim.lease_token,
+        )
+        .values(
+            attempts=case((v.c.attempts > 0, v.c.attempts - 1), else_=0),
+            lease_token=None,
+            leased_by=None,
+            lease_expires_at=None,
+            attempt_started_at=None,
+            hold_reason=reason_code,
+            held_at=_now(),
+            updated_at=_now(),
+        )
+    )
+    if result.rowcount != 1:
+        raise LeaseLost(f"lease lost for {claim.video_id}")
+
+
 def renew_lease(conn, claim: WorkClaim) -> dt.datetime:
     expires_at = _now() + lease_ttl_for(claim.state)
     result = conn.execute(
@@ -446,6 +482,7 @@ def claim(
             v.c.state.in_([s.value for s in claimable_states]),
             or_(v.c.next_attempt_at.is_(None), v.c.next_attempt_at <= claimed_at),
             or_(v.c.lease_expires_at.is_(None), v.c.lease_expires_at <= claimed_at),
+            v.c.hold_reason.is_(None),
             v.c.attempts < MAX_ATTEMPTS,
             c.c.active.is_(True),
         )
@@ -516,6 +553,25 @@ def tick(
             log.warning("skipping %s on %s: %s", state.value, video_id, exc)
             with tx() as conn:
                 refund_claim(conn, work_claim)
+        except ChannelHoldRequired as exc:
+            ok, err = False, exc.reason_code
+            log.warning(
+                "holding %s on %s for %s",
+                state.value,
+                video_id,
+                exc.reason_code,
+            )
+            try:
+                with tx() as conn:
+                    hold_claim(
+                        conn,
+                        work_claim,
+                        channel_id=exc.channel_id,
+                        reason_code=exc.reason_code,
+                    )
+            except LeaseLost as stale:
+                err = f"{type(stale).__name__}: {stale}"
+                log.warning("stale hold result on %s: %s", video_id, stale)
         except LeaseLost as exc:
             ok, err = False, f"{type(exc).__name__}: {exc}"
             log.warning("stale %s result on %s: %s", state.value, video_id, exc)

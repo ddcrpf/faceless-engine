@@ -14,6 +14,11 @@ from engine.credentials import (
     CredentialService,
     CredentialUnavailable,
 )
+from engine.platforms.youtube import (
+    UploadMetadata,
+    YouTubeClient,
+    YouTubeIdentityMismatch,
+)
 
 
 def _key(byte: int) -> str:
@@ -236,3 +241,63 @@ def test_rotate_cli_reports_count_not_plaintext(tmp_db, channel, monkeypatch, ca
     assert "v2" in output
     assert "client-secret" not in output
     assert "refresh-token" not in output
+
+
+class FakeYouTubeTransport:
+    def __init__(self, identity):
+        self.identity = identity
+        self.upload_calls = []
+
+    def mine_identity(self):
+        return self.identity
+
+    def upload(self, video_path, metadata, on_progress=None):
+        self.upload_calls.append((video_path, metadata))
+        return {"id": "video-1", "url": "https://youtube.test/video-1"}
+
+
+def test_youtube_client_uses_requested_channel_credential(tmp_db, channel, cipher):
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.channels.insert().values(
+                id="ch2",
+                display_name="Second",
+                niche_key="science-infographics",
+                platform_accounts={},
+                status="ready",
+            )
+        )
+    service = CredentialService(cipher)
+    for channel_id, account_id, token in (
+        ("ch1", "UC111", "refresh-one"),
+        ("ch2", "UC222", "refresh-two"),
+    ):
+        service.put_youtube(
+            channel_id=channel_id,
+            client_id=f"client-{channel_id}",
+            client_secret=f"secret-{channel_id}",
+            refresh_token=token,
+            project_id=f"project-{channel_id}",
+            account_id=account_id,
+        )
+    first = YouTubeClient.for_channel(
+        "ch1", service=service, transport=FakeYouTubeTransport({"id": "UC111"})
+    )
+    second = YouTubeClient.for_channel(
+        "ch2", service=service, transport=FakeYouTubeTransport({"id": "UC222"})
+    )
+    assert first.credential.account_id == "UC111"
+    assert first.credential.refresh_token == "refresh-one"
+    assert second.credential.account_id == "UC222"
+    assert second.credential.refresh_token == "refresh-two"
+
+
+def test_identity_mismatch_stops_before_upload(tmp_db, channel, cipher, tmp_path):
+    service = _seed_youtube_credential(cipher)
+    transport = FakeYouTubeTransport({"id": "UC-WRONG", "handle": "@wrong"})
+    client = YouTubeClient.for_channel("ch1", service=service, transport=transport)
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"video")
+    with pytest.raises(YouTubeIdentityMismatch, match="registered account"):
+        client.upload(video, UploadMetadata(title="Title", description="Description"))
+    assert transport.upload_calls == []

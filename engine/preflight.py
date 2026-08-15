@@ -89,10 +89,36 @@ def check_providers(problems: list[Problem]) -> None:
          hint="note the exact casing; REPLICATE_API_KEY, not Replicate_API_KEY")
 
 
-def check_publishing(problems: list[Problem], platforms: list[str]) -> None:
+def check_publishing(
+    problems: list[Problem], channel_id: str, platforms: list[str]
+) -> None:
     if "youtube" in platforms:
-        for var in ("YT_REFRESH_TOKEN", "YT_CLIENT_ID", "YT_CLIENT_SECRET"):
-            _env(problems, var, where="youtube")
+        with tx() as conn:
+            credential = conn.execute(
+                select(
+                    schema.channel_credentials.c.status,
+                    schema.channel_credentials.c.verified_at,
+                ).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == "youtube",
+                )
+            ).first()
+        if credential is None:
+            problems.append(
+                Problem("error", "youtube", "channel has no connected YouTube credential")
+            )
+        elif credential.status != "connected":
+            problems.append(
+                Problem(
+                    "error",
+                    "youtube",
+                    f"channel YouTube credential status is {credential.status}",
+                )
+            )
+        elif credential.verified_at is None:
+            problems.append(
+                Problem("error", "youtube", "channel YouTube identity is not verified")
+            )
     if "instagram" in platforms:
         _env(problems, "IG_ACCESS_TOKEN", where="instagram")
 
@@ -168,7 +194,7 @@ def run(channel_id: str) -> list[Problem]:
     platforms = check_channel(problems, channel_id)
     check_providers(problems)
     check_storage(problems)
-    check_publishing(problems, platforms)
+    check_publishing(problems, channel_id, platforms)
     check_spend_switch(problems)
     return problems
 

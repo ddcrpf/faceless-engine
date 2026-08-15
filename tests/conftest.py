@@ -24,6 +24,7 @@ def channel(tmp_db):
     with tmp_db.tx() as conn:
         conn.execute(schema.channels.insert().values(
             id="ch1", display_name="Test", niche_key=cfg.key, platform_accounts={},
+            status="ready",
         ))
     return "ch1", cfg, vid
 

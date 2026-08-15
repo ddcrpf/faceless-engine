@@ -37,5 +37,15 @@ app.include_router(ops.router, prefix="/api")
 # Serve the built React frontend in production.
 _dist = os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")
 if os.path.isdir(_dist):
+    from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
-    app.mount("/", StaticFiles(directory=_dist, html=True), name="frontend")
+
+    # Serve JS/CSS/image chunks under /assets (Vite output dir)
+    _assets = os.path.join(_dist, "assets")
+    if os.path.isdir(_assets):
+        app.mount("/assets", StaticFiles(directory=_assets), name="assets")
+
+    # Catch-all: any non-/api path gets the SPA shell so React Router takes over
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str) -> FileResponse:
+        return FileResponse(os.path.join(_dist, "index.html"))

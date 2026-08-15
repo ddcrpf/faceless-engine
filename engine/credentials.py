@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import secrets
+import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass
 
@@ -37,6 +40,10 @@ class YouTubeCredential:
 
 
 class CredentialUnavailable(RuntimeError):
+    pass
+
+
+class OAuthAttemptUnavailable(RuntimeError):
     pass
 
 
@@ -242,3 +249,46 @@ class CredentialService:
                 )
                 rotated += 1
         return rotated
+
+    def create_youtube_attempt(
+        self, channel_id: str, configuration: dict, *, ttl_minutes: int = 10
+    ) -> tuple[str, str]:
+        raw_state = secrets.token_urlsafe(32)
+        state_hash = hashlib.sha256(raw_state.encode()).hexdigest()
+        attempt_id = uuid.uuid4().hex
+        encrypted = self.cipher.encrypt(
+            channel_id, "youtube-oauth-attempt", configuration
+        )
+        with tx() as conn:
+            conn.execute(schema.channel_connection_attempts.insert().values(
+                id=attempt_id, channel_id=channel_id, platform="youtube",
+                state_hash=state_hash, ciphertext=encrypted.ciphertext,
+                nonce=encrypted.nonce, key_version=encrypted.key_version,
+                expires_at=_now() + dt.timedelta(minutes=ttl_minutes),
+                created_at=_now(),
+            ))
+        return attempt_id, raw_state
+
+    def consume_youtube_attempt(self, channel_id: str, raw_state: str) -> dict:
+        state_hash = hashlib.sha256(raw_state.encode()).hexdigest()
+        table = schema.channel_connection_attempts
+        now = _now()
+        with tx() as conn:
+            result = conn.execute(
+                table.update().where(
+                    table.c.channel_id == channel_id,
+                    table.c.platform == "youtube",
+                    table.c.state_hash == state_hash,
+                    table.c.consumed_at.is_(None),
+                    table.c.expires_at > now,
+                ).values(consumed_at=now)
+            )
+            if result.rowcount != 1:
+                raise OAuthAttemptUnavailable("OAuth connection attempt is unavailable")
+            row = conn.execute(select(table).where(
+                table.c.channel_id == channel_id,
+                table.c.state_hash == state_hash,
+            )).one()
+        return self.cipher.decrypt(
+            channel_id, "youtube-oauth-attempt", self._payload(row)
+        )

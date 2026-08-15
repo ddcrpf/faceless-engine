@@ -13,6 +13,7 @@ from engine.credential_crypto import (
 from engine.credentials import (
     CredentialService,
     CredentialUnavailable,
+    OAuthAttemptUnavailable,
 )
 from engine.platforms.youtube import (
     UploadMetadata,
@@ -174,6 +175,28 @@ def test_rotate_all_reencrypts_old_versions(tmp_db, channel):
     assert new_service.get_youtube("ch1").refresh_token == "refresh-token"
     with tmp_db.tx() as conn:
         assert conn.execute(select(schema.channel_credentials.c.key_version)).scalar_one() == "v2"
+
+
+def test_oauth_attempt_rejects_expired_unknown_and_consumed_state(tmp_db, channel, cipher):
+    import datetime as dt
+
+    service = CredentialService(cipher)
+    _, state = service.create_youtube_attempt(
+        "ch1", {"client_id": "id", "client_secret": "secret"}
+    )
+    assert service.consume_youtube_attempt("ch1", state)["client_id"] == "id"
+    with pytest.raises(OAuthAttemptUnavailable):
+        service.consume_youtube_attempt("ch1", state)
+    with pytest.raises(OAuthAttemptUnavailable):
+        service.consume_youtube_attempt("ch1", "unknown")
+
+    _, expired = service.create_youtube_attempt("ch1", {"client_id": "id"})
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channel_connection_attempts.update().where(
+            schema.channel_connection_attempts.c.consumed_at.is_(None)
+        ).values(expires_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)))
+    with pytest.raises(OAuthAttemptUnavailable):
+        service.consume_youtube_attempt("ch1", expired)
 
 
 def test_import_cli_never_prints_youtube_secrets(

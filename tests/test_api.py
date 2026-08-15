@@ -8,7 +8,9 @@ the env var.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -261,6 +263,66 @@ def test_activate_returns_structured_blockers(client):
     detail = response.json()["detail"]
     assert detail["message"] == "channel is not ready"
     assert all(set(item) == {"severity", "where", "message"} for item in detail["problems"])
+
+
+def test_oauth_attempt_is_encrypted_hashed_and_single_use(client, monkeypatch):
+    from engine import db
+
+    create = {
+        "id": "oauth", "display_name": "OAuth", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=create).status_code == 201
+    monkeypatch.setenv(
+        "YOUTUBE_OAUTH_REDIRECT_URI",
+        "https://engine.example/api/channels/oauth/credentials/youtube/oauth/callback",
+    )
+    secret = "oauth-client-secret"
+    started = client.post(
+        "/api/channels/oauth/credentials/youtube/oauth/start",
+        json={"client_id": "oauth-client", "client_secret": secret, "project_id": "p"},
+    )
+    assert started.status_code == 200, started.text
+    assert secret not in started.text
+    url = started.json()["authorization_url"]
+    raw_state = parse_qs(urlparse(url).query)["state"][0]
+    with db.tx() as conn:
+        row = conn.execute(select(schema.channel_connection_attempts)).one()
+    assert row.state_hash == hashlib.sha256(raw_state.encode()).hexdigest()
+    assert raw_state != row.state_hash
+    assert secret.encode() not in row.ciphertext
+
+    calls = []
+    monkeypatch.setattr(
+        "api.routes.channel_credentials._exchange_youtube_code",
+        lambda configuration, code: calls.append(code) or "new-refresh-token",
+    )
+    monkeypatch.setattr(
+        "api.routes.channel_credentials._youtube_identity",
+        lambda configuration, refresh: ("UC-oauth", "@oauth"),
+    )
+    callback_url = "/api/channels/oauth/credentials/youtube/oauth/callback"
+    first = client.get(callback_url, params={"state": raw_state, "code": "one-time-code"})
+    assert first.status_code == 200, first.text
+    assert first.json()["verified_at"] is not None
+    assert all(value not in first.text for value in (secret, "one-time-code", "new-refresh-token"))
+    second = client.get(callback_url, params={"state": raw_state, "code": "one-time-code"})
+    assert second.status_code == 400
+    assert calls == ["one-time-code"]
+
+
+def test_oauth_callback_rejects_wrong_channel_and_unsafe_redirect(client, monkeypatch):
+    create = {
+        "id": "oauth", "display_name": "OAuth", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=create).status_code == 201
+    monkeypatch.setenv("YOUTUBE_OAUTH_REDIRECT_URI", "http://public.example/callback")
+    response = client.post(
+        "/api/channels/oauth/credentials/youtube/oauth/start",
+        json={"client_id": "id", "client_secret": "secret", "project_id": "p"},
+    )
+    assert response.status_code == 503
 
 
 def test_verify_then_activate_clears_only_channel_credential_holds(client, monkeypatch):

@@ -17,6 +17,10 @@ prod = [
     "elevenlabs>=1.0",
     "google-api-python-client>=2.157",
     "google-auth-oauthlib>=1.2",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "itsdangerous>=2.2",
 ]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
@@ -29,7 +33,7 @@ filterwarnings = ["error::DeprecationWarning"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["engine*", "ui*"]
+include = ["engine*", "ui*", "api*"]
 
 [tool.ruff]
 line-length = 100

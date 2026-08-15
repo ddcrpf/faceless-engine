@@ -180,6 +180,9 @@ def test_unauth_401(tmp_path, monkeypatch):
 def test_login_sets_cookie(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 't.db'}")
     monkeypatch.setenv("DASHBOARD_PASSWORD", "secret")
+    # Required now: signing with the published default is refused, because
+    # anyone reading this repo could forge a session cookie.
+    monkeypatch.setenv("SECRET_KEY", "test-secret-not-the-default")
 
     from engine import db
     db.reset_engine()
@@ -195,3 +198,71 @@ def test_login_sets_cookie(tmp_path, monkeypatch):
     finally:
         db.reset_engine()
         monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+
+
+# ---------------------------------------------------------------------------
+# Production calendar
+# ---------------------------------------------------------------------------
+
+def _seed_publication(platform, *, scheduled_for=None, published_at=None, suffix=""):
+    """Insert channel/topic/video/publication so the calendar join has something to find."""
+    from engine.db import tx
+    with tx() as conn:
+        conn.execute(schema.channels.insert().values(
+            id="ch1", display_name="Test Channel", niche_key="history-animation",
+            platform_accounts={},
+        ).prefix_with("OR IGNORE"))
+        conn.execute(schema.topics.insert().values(
+            id=f"t{suffix}", channel_id="ch1", batch_id="b1",
+            title=f"Antikythera Gears{suffix}", angle="a", form_key="f1",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id=f"v{suffix}", channel_id="ch1", topic_id=f"t{suffix}",
+            state=State.PUBLISHED.value, form_key="f1",
+        ))
+        conn.execute(schema.publications.insert().values(
+            video_id=f"v{suffix}", platform=platform, state="live",
+            scheduled_for=scheduled_for, published_at=published_at,
+        ))
+
+
+def test_calendar_returns_scheduled_and_published_events(client):
+    import datetime as dt
+    _seed_publication("youtube", scheduled_for=dt.datetime(2026, 3, 4, 9, 0), suffix="1")
+    _seed_publication("instagram", published_at=dt.datetime(2026, 3, 11, 18, 30), suffix="2")
+
+    body = client.get("/api/calendar?month=2026-03").json()
+
+    assert body["month"] == "2026-03"
+    assert [(e["date"], e["kind"], e["platform"]) for e in body["events"]] == [
+        ("2026-03-04", "scheduled", "youtube"),
+        ("2026-03-11", "published", "instagram"),
+    ]
+    assert body["events"][0]["channel_name"] == "Test Channel"
+    assert body["events"][0]["title"].startswith("Antikythera Gears")
+
+
+def test_calendar_excludes_other_months(client):
+    import datetime as dt
+    _seed_publication("youtube", scheduled_for=dt.datetime(2026, 3, 4), suffix="1")
+
+    assert client.get("/api/calendar?month=2026-04").json()["events"] == []
+    assert client.get("/api/calendar?month=2026-02").json()["events"] == []
+
+
+def test_calendar_published_wins_over_scheduled(client):
+    """A publication that slipped shows the day it actually went out."""
+    import datetime as dt
+    _seed_publication(
+        "youtube",
+        scheduled_for=dt.datetime(2026, 3, 4),
+        published_at=dt.datetime(2026, 3, 6),
+        suffix="1",
+    )
+
+    events = client.get("/api/calendar?month=2026-03").json()["events"]
+    assert [(e["date"], e["kind"]) for e in events] == [("2026-03-06", "published")]
+
+
+def test_calendar_rejects_malformed_month(client):
+    assert client.get("/api/calendar?month=nonsense").status_code == 422

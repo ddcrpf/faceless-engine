@@ -104,3 +104,151 @@ def test_publishing_writes_publication_rows(
     platforms = {p.platform for p in pubs}
     assert "youtube" in platforms
     assert "instagram" in platforms
+
+
+# --------------------------------------------------------------------------
+# Partial-failure idempotency
+# --------------------------------------------------------------------------
+
+
+def _video_ready_to_publish(tmp_db, channel, fake_storage, tmp_path) -> str:
+    """A video parked in PUBLISHING with everything it needs to go out."""
+    ch_id, _, _ = channel
+    from engine.workers import topics as topics_worker
+
+    topics_worker.propose_batch(ch_id, n=1)
+    v = schema.videos
+    with tmp_db.tx() as conn:
+        vid_id = conn.execute(select(v.c.id).limit(1)).scalar_one()
+        conn.execute(schema.script_versions.insert().values(
+            video_id=vid_id, n=1, source="ai_draft", body="A hook. word word.",
+            word_count=5, est_duration_s=2.0,
+        ))
+        conn.execute(
+            schema.channels.update().where(schema.channels.c.id == ch_id)
+            .values(platform_accounts={"instagram": {"ig_user_id": "12345"}})
+        )
+
+    render_path = tmp_path / "render.mp4"
+    render_path.write_bytes(b"fake-video-bytes")
+    uri = fake_storage.upload(render_path, f"videos/{vid_id}/render.mp4")
+    with tmp_db.tx() as conn:
+        conn.execute(schema.assets.insert().values(
+            video_id=vid_id, kind="render", uri=uri,
+            provider="ffmpeg", duration_s=50.0, cost_cents=0.0,
+        ))
+        conn.execute(v.update().where(v.c.id == vid_id).values(state="publishing"))
+    return vid_id
+
+
+def _pubs(tmp_db, vid_id: str) -> dict[str, tuple[str, object]]:
+    p = schema.publications
+    with tmp_db.tx() as conn:
+        rows = conn.execute(
+            select(p.c.platform, p.c.state, p.c.published_at).where(p.c.video_id == vid_id)
+        ).all()
+    return {r.platform: (r.state, r.published_at) for r in rows}
+
+
+def test_instagram_failure_does_not_reupload_youtube_on_retry(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path
+):
+    """The worst bug in the system: one IG hiccup produced duplicate public videos.
+
+    Platforms published serially with the PUBLISHED transition after the loop,
+    so an IG failure re-ran the whole worker -- re-uploading to YouTube (1600
+    quota units, a second public video), then dying on uq_pub_platform. Up to
+    four duplicates from one transient error.
+    """
+    vid_id = _video_ready_to_publish(tmp_db, channel, fake_storage, tmp_path)
+
+    yt_calls, ig_calls = [], []
+
+    def fake_yt(*a, **kw):
+        yt_calls.append(1)
+        return ("yt_video_123", "https://www.youtube.com/shorts/yt_video_123")
+
+    def flaky_ig(*a, **kw):
+        ig_calls.append(1)
+        raise RuntimeError("Instagram media processing failed")
+
+    # Attempt 1: YouTube succeeds, Instagram fails.
+    with (
+        patch("engine.workers.publishing._publish_youtube", side_effect=fake_yt),
+        patch("engine.workers.publishing._publish_instagram", side_effect=flaky_ig),
+    ):
+        pipeline.tick(limit=1)
+
+    assert yt_calls == [1], "YouTube should have been uploaded once"
+    state = _pubs(tmp_db, vid_id)
+    assert state["youtube"][0] == "live"
+    assert state["youtube"][1] is not None, "published_at must be written"
+    assert state["instagram"][0] == "failed"
+
+    with tmp_db.tx() as conn:
+        vstate = conn.execute(
+            select(schema.videos.c.state).where(schema.videos.c.id == vid_id)
+        ).scalar_one()
+    assert vstate == State.PUBLISHING.value, "must stay put so the retry happens"
+
+    # Attempt 2: Instagram recovers.
+    with tmp_db.tx() as conn:
+        conn.execute(schema.videos.update().values(next_attempt_at=None))
+
+    def good_ig(*a, **kw):
+        ig_calls.append(1)
+        return ("ig_media_789", "https://www.instagram.com/reel/xyz")
+
+    with (
+        patch("engine.workers.publishing._publish_youtube", side_effect=fake_yt),
+        patch("engine.workers.publishing._publish_instagram", side_effect=good_ig),
+    ):
+        pipeline.tick(limit=1)
+
+    assert yt_calls == [1], "YouTube must NOT be re-uploaded -- that is the bug"
+    assert len(ig_calls) == 2, "only Instagram should be retried"
+
+    final = _pubs(tmp_db, vid_id)
+    assert final["youtube"][0] == "live"
+    assert final["instagram"][0] == "live"
+    assert final["instagram"][1] is not None
+
+    with tmp_db.tx() as conn:
+        vstate = conn.execute(
+            select(schema.videos.c.state).where(schema.videos.c.id == vid_id)
+        ).scalar_one()
+    assert vstate == State.PUBLISHED.value
+
+
+def test_one_row_per_platform_survives_repeated_attempts(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path
+):
+    """uq_pub_platform must never be violated, however many retries happen."""
+    vid_id = _video_ready_to_publish(tmp_db, channel, fake_storage, tmp_path)
+
+    def boom(*a, **kw):
+        raise RuntimeError("down")
+
+    for _ in range(3):
+        with (
+            patch("engine.workers.publishing._publish_youtube", side_effect=boom),
+            patch("engine.workers.publishing._publish_instagram", side_effect=boom),
+        ):
+            pipeline.tick(limit=1)
+        with tmp_db.tx() as conn:
+            conn.execute(schema.videos.update().values(next_attempt_at=None))
+
+    rows = _pubs(tmp_db, vid_id)
+    assert sorted(rows) == ["instagram", "youtube"], "exactly one row per platform"
+    assert all(state == "failed" for state, _ in rows.values())
+
+
+def test_ig_caption_hashtags_come_from_niche_config():
+    """The worker hardcoded #history, so the science channel would mis-tag."""
+    from engine.workers.publishing import _build_ig_caption
+
+    caption = _build_ig_caption("T", "A", ["science", "space"])
+    assert "#science #space" in caption
+    assert "#history" not in caption
+
+    assert _build_ig_caption("T", "A", []) == "T\n\nA"

@@ -47,7 +47,13 @@ def main() -> int:
     interval = float(os.environ.get("TICK_INTERVAL_S", "60"))
     limit = int(os.environ.get("TICK_LIMIT", "5"))
 
-    db.create_all()
+    # Deliberately not create_all(): the schema belongs to Alembic. Racing the
+    # migration from here would create tables Alembic believes it owns.
+    try:
+        db.assert_schema_ready()
+    except db.SchemaNotReady:
+        log.exception("refusing to start")
+        return 1
     log.info("ticker up: every %ss, limit %s, db=%s", interval, limit, db.url())
 
     while not _stop:

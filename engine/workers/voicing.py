@@ -19,18 +19,24 @@ from pathlib import Path
 import requests
 from sqlalchemy import desc, select
 
+from engine import cost, schema, spend, storage
 from engine import niche as niche_mod
-from engine import schema, storage
 from engine.db import tx
 from engine.pipeline import transition, worker
 from engine.states import State
 
 _EL_BASE = "https://api.elevenlabs.io/v1"
 # ~$0.30 / 1000 chars on the default tier (Turbo v2.5). Update if tier changes.
-_COST_PER_CHAR = 0.30 / 1000
+#
+# Everything in this codebase counts in CENTS. $0.30/1000 chars is 30 cents per
+# 1000 chars, i.e. 0.03 cents/char. The old constant was `0.30 / 1000` = 0.0003,
+# which is dollars-per-char written into a cents field -- understating voice
+# cost 100x. A 700-char script recorded 0.21 cents against a real 21 cents.
+_COST_PER_CHAR = 30.0 / 1000
 
 
 def _api_key() -> str:
+    spend.assert_live("elevenlabs")
     return os.environ["ELEVENLABS_API_KEY"]
 
 
@@ -129,5 +135,9 @@ def voice(video_id: str) -> None:
                 cost_cents=cost_cents,
                 params={"word_timestamps": word_timestamps},
             )
+        )
+        cost.record(
+            conn, channel_id=row.channel_id, video_id=video_id,
+            kind="voice", provider="elevenlabs", cents=cost_cents, detail=model_id,
         )
         transition(conn, video_id, State.VOICE_REVIEW)

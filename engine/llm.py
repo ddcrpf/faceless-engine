@@ -48,44 +48,91 @@ class FakeLLM(LLM):
     responses: dict[str, str] = field(default_factory=dict)
     calls: list[dict] = field(default_factory=list)
     default: str = "{}"
+    # Real calls cost money, so tests that care about the cost ledger can make
+    # the fake cost money too. Defaults to free so existing tests are unchanged.
+    cost_cents: float = 0.0
 
     def complete(self, prompt: str, **kw) -> Completion:
         self.calls.append({"prompt": prompt, **kw})
         for needle, out in self.responses.items():
             if needle in prompt:
-                return Completion(text=out, cost_cents=0.0, model="fake")
-        return Completion(text=self.default, cost_cents=0.0, model="fake")
+                return Completion(text=out, cost_cents=self.cost_cents, model="fake")
+        return Completion(text=self.default, cost_cents=self.cost_cents, model="fake")
+
+
+class Refusal(RuntimeError):
+    """The model declined the request. Not retryable with the same prompt."""
 
 
 class AnthropicLLM(LLM):
     # Prices in cents per 1M tokens. Update when you pick your models.
     PRICES = {"in": 300.0, "out": 1500.0}
 
+    #: A server-side tool (web search) runs its own loop and may stop with
+    #: `pause_turn` when it hits the iteration limit. Resending continues it.
+    #: Bounded so a pathological search cannot loop forever.
+    MAX_CONTINUATIONS = 5
+
     def __init__(self, model: str = "claude-sonnet-4-6") -> None:
         self.model = model
+
+    def _price(self, usage) -> float:
+        return (
+            usage.input_tokens * self.PRICES["in"]
+            + usage.output_tokens * self.PRICES["out"]
+        ) / 1_000_000
 
     def complete(self, prompt: str, *, system=None, model=None, temperature=0.8,
                  max_tokens=4000, tools=None) -> Completion:
         import anthropic  # imported lazily so tests don't need the SDK
 
+        from engine import spend
+
+        spend.assert_live("anthropic")
         client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-        kw: dict = {
-            "model": model or self.model,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-        if system:
-            kw["system"] = system
-        if tools:
-            kw["tools"] = tools
-        msg = client.messages.create(**kw)
-        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-        cost = (
-            msg.usage.input_tokens * self.PRICES["in"]
-            + msg.usage.output_tokens * self.PRICES["out"]
-        ) / 1_000_000
-        return Completion(text=text, cost_cents=cost, model=kw["model"], raw=msg)
+        model_id = model or self.model
+
+        messages: list[dict] = [{"role": "user", "content": prompt}]
+        chunks: list[str] = []
+        cost = 0.0
+        msg = None
+
+        for _ in range(self.MAX_CONTINUATIONS):
+            kw: dict = {
+                "model": model_id,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "messages": messages,
+            }
+            if system:
+                kw["system"] = system
+            if tools:
+                kw["tools"] = tools
+
+            msg = client.messages.create(**kw)
+            cost += self._price(msg.usage)
+
+            # Check before reading content: a refusal can carry no text at all.
+            if getattr(msg, "stop_reason", None) == "refusal":
+                raise Refusal(f"{model_id} declined the request")
+
+            chunks.append(
+                "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+            )
+
+            if getattr(msg, "stop_reason", None) != "pause_turn":
+                break
+
+            # Server-side tool loop paused. Resend with the partial assistant
+            # turn appended -- no extra user message, the API resumes on its own.
+            messages = [
+                {"role": "user", "content": prompt},
+                {"role": "assistant", "content": msg.content},
+            ]
+
+        return Completion(
+            text="".join(chunks), cost_cents=cost, model=model_id, raw=msg
+        )
 
 
 _default: LLM | None = None

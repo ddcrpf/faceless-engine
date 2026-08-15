@@ -299,6 +299,27 @@ review_events = Table(
     _ts("created_at", nullable=False, default=_now),
 )
 
+# Every cent this system spends, itemised.
+#
+# A ledger rather than a sum over artifact rows, for two reasons: LLM calls
+# produce no artifact row at all (topic proposal, fact-check, shot planning),
+# and topic-batch spend is attributed to topics that may be rejected and never
+# become videos -- but the money still left the account, on that channel, this
+# month. videos.cost_cents is a denormalised cache maintained alongside this.
+cost_events = Table(
+    "cost_events",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("channel_id", String, ForeignKey("channels.id"), nullable=False, index=True),
+    # Null for spend not attributable to one video (e.g. a topic batch).
+    Column("video_id", String, ForeignKey("videos.id"), index=True),
+    Column("kind", String, nullable=False),      # topic|script|factcheck|voice|image|render
+    Column("provider", String, nullable=False),  # anthropic|elevenlabs|replicate|ffmpeg
+    Column("cents", Float, nullable=False),
+    Column("detail", String),                    # model id, shot index, etc.
+    _ts("created_at", nullable=False, default=_now, index=True),
+)
+
 # Ops/health view.
 worker_runs = Table(
     "worker_runs",

@@ -6,7 +6,8 @@ export default function Layout() {
     <div className="flex h-screen bg-background">
       <SideNav />
       <div className="flex-1 flex flex-col overflow-hidden">
-        <main className="flex-1 overflow-y-auto p-6">
+        {/* No padding here: each page owns its own gutter via p-margin-page. */}
+        <main className="flex-1 overflow-y-auto">
           <Outlet />
         </main>
       </div>

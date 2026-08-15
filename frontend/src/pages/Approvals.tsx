@@ -167,19 +167,29 @@ function Gate2Detail({
   skeletons,
   onAction,
   actionError,
+  onEditingChange,
 }: {
   video: Gate2Video
   skeletons: Skeleton[]
-  onAction: (action: string, editedScript?: string) => void
+  onAction: (action: string, editedScript?: string, note?: string) => void
   actionError: string | null
+  onEditingChange: (editing: boolean) => void
 }) {
   const [editedBody, setEditedBody] = useState(video.script?.body ?? '')
   const [isDirty, setIsDirty] = useState(false)
+  const [note, setNote] = useState('')
 
   useEffect(() => {
     setEditedBody(video.script?.body ?? '')
     setIsDirty(false)
+    setNote('')
   }, [video.id, video.script?.body])
+
+  // Tell the parent to hold the 60s refresh while there is unsaved work.
+  useEffect(() => {
+    onEditingChange(isDirty || note.trim() !== '')
+    return () => onEditingChange(false)
+  }, [isDirty, note, onEditingChange])
 
   function handleBodyChange(body: string, dirty: boolean) {
     setEditedBody(body)
@@ -187,11 +197,13 @@ function Gate2Detail({
   }
 
   function handleApprove() {
-    onAction('approve', isDirty ? editedBody : undefined)
+    onAction('approve', isDirty ? editedBody : undefined, note.trim() || undefined)
   }
 
+  // 'revise' is the action the engine actually accepts. This used to send
+  // 'request_changes', which is in no transition map, so the button 400'd.
   function handleRequestChanges() {
-    onAction('request_changes', isDirty ? editedBody : undefined)
+    onAction('revise', isDirty ? editedBody : undefined, note.trim() || undefined)
   }
 
   return (
@@ -204,14 +216,9 @@ function Gate2Detail({
           </span>
         </div>
 
+        {/* No Reject here: SCRIPT_REVIEW has no reject transition. Killing a
+            video outright is a separate action; sending 'reject' just 400'd. */}
         <div className="flex gap-2 flex-shrink-0">
-          <button
-            type="button"
-            onClick={() => onAction('reject')}
-            className="px-3 py-1.5 text-sm rounded border border-error text-error hover:bg-error-container transition-colors"
-          >
-            Reject
-          </button>
           <button
             type="button"
             onClick={handleRequestChanges}
@@ -232,6 +239,26 @@ function Gate2Detail({
       {actionError && (
         <p className="text-sm text-error">{actionError}</p>
       )}
+
+      {/* This is what the revision prompt actually receives. Without it the
+          model is told to "change what the notes ask for" against an empty
+          notes block, and re-rolls the script instead of revising it. */}
+      <div className="flex flex-col gap-1">
+        <label
+          htmlFor="revision-note"
+          className="font-label-caps text-label-caps text-on-surface-variant"
+        >
+          Notes for the revision
+        </label>
+        <textarea
+          id="revision-note"
+          value={note}
+          onChange={e => setNote(e.target.value)}
+          rows={2}
+          placeholder="What should change? e.g. &quot;Open on the discovery, not the background.&quot;"
+          className="w-full rounded border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm text-ink resize-y focus:outline-none focus:ring-1 focus:ring-primary"
+        />
+      </div>
 
       {video.script === null ? (
         <p className="text-sm text-on-surface-variant italic">No script available yet.</p>
@@ -316,20 +343,23 @@ function Gate3Detail({
         <p className="text-sm text-error">{actionError}</p>
       )}
 
+      {/* No Reject: RENDER_REVIEW has no reject transition, so the button 400'd.
+          Re-visualize is the cheapest correction available here -- it keeps the
+          voice track and regenerates only the images. */}
       <div className="flex gap-2 flex-wrap">
-        <button
-          type="button"
-          onClick={() => onAction('reject')}
-          className="px-4 py-2 text-sm rounded border border-error text-error hover:bg-error-container transition-colors"
-        >
-          Reject
-        </button>
         <button
           type="button"
           onClick={() => onAction('re_voice')}
           className="px-4 py-2 text-sm rounded border border-outline-variant text-on-surface hover:bg-surface-container transition-colors"
         >
           Re-voice
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('re_visualize')}
+          className="px-4 py-2 text-sm rounded border border-outline-variant text-on-surface hover:bg-surface-container transition-colors"
+        >
+          Re-visualize
         </button>
         <button
           type="button"
@@ -364,6 +394,9 @@ export default function Approvals() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [filter, setFilter] = useState<FilterKey>('all')
   const [actionError, setActionError] = useState<string | null>(null)
+  // Set while a reviewer has unsaved script edits or a half-typed note, so the
+  // background refresh does not wipe their work out from under them.
+  const [editInProgress, setEditInProgress] = useState(false)
 
   const fetchAll = useCallback(async () => {
     try {
@@ -386,11 +419,16 @@ export default function Approvals() {
     }
   }, [])
 
+  // The poll replaces g2Videos, which resets the script editor via its
+  // useEffect on video.script.body -- silently discarding whatever the
+  // reviewer had typed. Hold the refresh while an edit is in progress.
   useEffect(() => {
     fetchAll()
-    const interval = setInterval(fetchAll, 60_000)
+    const interval = setInterval(() => {
+      if (!editInProgress) fetchAll()
+    }, 60_000)
     return () => clearInterval(interval)
-  }, [fetchAll])
+  }, [fetchAll, editInProgress])
 
   const allItems = toUnified(g1Videos, g2Videos, g25Videos, g3Videos)
 
@@ -399,12 +437,19 @@ export default function Approvals() {
 
   const selectedItem = allItems.find(i => i.id === selectedId) ?? null
 
-  async function handleAction(videoId: string, action: string, editedScript?: string) {
+  async function handleAction(
+    videoId: string,
+    action: string,
+    editedScript?: string,
+    note?: string,
+  ) {
     setActionError(null)
     try {
       await api.gateAction(videoId, {
         action,
-        note: null,
+        // Was hardcoded null, so review_events.note was always empty and the
+        // revision prompt got no instruction at all.
+        note: note ?? null,
         edited_script: editedScript ?? null,
       })
       // Optimistic removal
@@ -529,7 +574,10 @@ export default function Approvals() {
                 <Gate2Detail
                   video={v}
                   skeletons={g2Skeletons}
-                  onAction={(action, edited) => handleAction(v.id, action, edited)}
+                  onAction={(action, edited, note) =>
+                    handleAction(v.id, action, edited, note)
+                  }
+                  onEditingChange={setEditInProgress}
                   actionError={actionError}
                 />
               )

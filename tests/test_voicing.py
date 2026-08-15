@@ -84,6 +84,9 @@ def test_voicing_worker_advances_to_voice_review(
     assert state == State.VOICING.value, f"expected voicing, got {state}"
 
     monkeypatch.setenv("ELEVENLABS_API_KEY", "fake-key")
+    # This test drives the live code path with a mocked transport, so it has to
+    # pass the spend guard the same way production does.
+    monkeypatch.setenv("ENGINE_LIVE", "1")
     with patch("engine.workers.voicing.requests.post") as mock_post:
         mock_post.return_value.json.return_value = _fake_el_response("A hook. word.")
         mock_post.return_value.raise_for_status = lambda: None

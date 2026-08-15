@@ -22,9 +22,14 @@ _DEV_SECRET = "dev-secret"
 def _signer() -> TimestampSigner:
     secret = os.environ.get("SECRET_KEY", _DEV_SECRET)
     if secret == _DEV_SECRET and _password():
-        _log.warning(
-            "SECRET_KEY is the insecure default — set a strong SECRET_KEY env var "
-            "when DASHBOARD_PASSWORD is configured"
+        # Refuse, don't warn. The default is published in this repo, so anyone
+        # who can read it can forge a session cookie -- a warning in a log
+        # nobody tails is not a control. Auth being on is the signal that this
+        # deployment is meant to be protected.
+        raise RuntimeError(
+            "SECRET_KEY is the insecure default while DASHBOARD_PASSWORD is set. "
+            "Session cookies would be forgeable by anyone with this source. "
+            "Set SECRET_KEY to a strong random value."
         )
     return TimestampSigner(secret)
 

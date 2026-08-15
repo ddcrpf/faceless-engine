@@ -1,6 +1,11 @@
-"""CLI. Also the manual-mode interface: voice/visuals/render/publish have no
-registered workers yet, so `tick` skips them and you drive those steps by hand
-with `advance`. That is deliberate -- automate them once you have felt them.
+"""CLI.
+
+Every state now has a registered worker, including the paid ones -- voicing,
+visualizing and publishing all run under `tick`. (An earlier version of this
+docstring said they did not, which made `tick` look safe to run casually. It is
+not.) Nothing spends money unless ENGINE_LIVE is set; see engine/spend.py.
+
+`advance` still exists for driving a video by hand when you want to.
 """
 
 from __future__ import annotations
@@ -30,9 +35,15 @@ from engine.workers import (  # noqa: F401
 
 
 def _maybe_dry_run(args) -> bool:
-    """--dry-run swaps in canned responses: no API key, no spend, same code path."""
+    """--dry-run: canned LLM responses, and no paid provider may be reached.
+
+    The flag used to only swap the LLM while claiming "no spend" -- a video in
+    voicing/visualizing/publishing still made real, billable calls. Clearing
+    ENGINE_LIVE is what actually makes that true; see engine/spend.py.
+    """
     if getattr(args, "dry_run", False):
-        from engine import fixtures
+        from engine import fixtures, spend
+        spend.set_live(False)
         llm_mod.set_default(fixtures.llm())
         return True
     return False
@@ -104,7 +115,7 @@ def cmd_seed_examples(args) -> int:
 
 def cmd_demo(args) -> int:
     """Zero-cost end-to-end: init, seed, propose, and walk one video to Gate 2.
-    Then `streamlit run ui/app.py` and everything is populated."""
+    Then `make ui` and everything is populated."""
     args.dry_run = True
     _maybe_dry_run(args)
     from engine import fixtures
@@ -127,7 +138,7 @@ def cmd_demo(args) -> int:
 
     print()
     cmd_board(args)
-    print("\nnow run:  streamlit run ui/app.py")
+    print("\nnow run:  make ui        (then open http://localhost:8000)")
     print("Gate 1 has 4 topics waiting, Gate 2 has 2 scripts with fact-checks.")
     return 0
 
@@ -204,6 +215,27 @@ def cmd_validate(args) -> int:
     return 0
 
 
+def cmd_preflight(args) -> int:
+    """Everything that must be true before a channel can run, checked at once.
+
+    Exit 0 = safe to run live. Exit 1 = at least one blocking problem.
+    """
+    from engine import preflight
+
+    problems = preflight.run(args.channel)
+    for prob in problems:
+        print(prob, file=sys.stderr if prob.severity == "error" else sys.stdout)
+
+    blocking = preflight.errors(problems)
+    if blocking:
+        print(f"\n{len(blocking)} blocking problem(s); not safe to run live.", file=sys.stderr)
+        return 1
+    warnings = len(problems)
+    suffix = f" ({warnings} warning(s))" if warnings else ""
+    print(f"\npreflight passed for {args.channel}{suffix}")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -259,6 +291,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("retry", help="push a failed video back to work")
     s.add_argument("video")
     s.set_defaults(fn=cmd_retry)
+
+    s = sub.add_parser("preflight", help="check a channel can run before spending")
+    s.add_argument("--channel", required=True)
+    s.set_defaults(fn=cmd_preflight)
 
     s = sub.add_parser("validate", help="check a niche config")
     s.add_argument("niche")

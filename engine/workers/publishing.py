@@ -17,6 +17,8 @@ Ops tab shows PUBLISHING failures which is the signal.
 
 from __future__ import annotations
 
+import datetime as dt
+import logging
 import os
 import tempfile
 import time
@@ -26,10 +28,15 @@ import requests
 from sqlalchemy import desc, select
 
 from engine import niche as niche_mod
-from engine import schema, storage
+from engine import schema, spend, storage
 from engine.db import tx
 from engine.pipeline import transition, worker
 from engine.states import State
+
+log = logging.getLogger(__name__)
+
+# Wall-clock ceiling for one resumable upload attempt.
+_YT_UPLOAD_TIMEOUT_S = float(os.environ.get("YT_UPLOAD_TIMEOUT_S", "900"))
 
 _IG_GRAPH = "https://graph.instagram.com/v21.0"
 _YT_TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -49,6 +56,69 @@ def start_publishing(video_id: str) -> None:
 # --------------------------------------------------------------------------
 # PUBLISHING
 # --------------------------------------------------------------------------
+
+
+def _publication_states(conn, video_id: str) -> dict[str, str]:
+    """platform -> state, for rows that already exist."""
+    p = schema.publications
+    rows = conn.execute(
+        select(p.c.platform, p.c.state).where(p.c.video_id == video_id)
+    ).all()
+    return {r.platform: r.state for r in rows}
+
+
+def _ensure_pending(conn, video_id: str, platforms: list[str]) -> None:
+    """Create a row per platform we intend to publish to, if absent.
+
+    Idempotent: re-running after a partial publish leaves live rows untouched.
+    uq_pub_platform (video_id, platform) makes the row the natural per-platform
+    record, so nothing else needs to track which half of a publish succeeded.
+    """
+    existing = set(_publication_states(conn, video_id))
+    for platform in platforms:
+        if platform in existing:
+            continue
+        conn.execute(
+            schema.publications.insert().values(
+                video_id=video_id, platform=platform, state="pending",
+            )
+        )
+
+
+def _mark_live(
+    conn, video_id: str, platform: str, *,
+    platform_video_id: str, url: str, title: str, caption: str, ai_disclosure: bool,
+) -> None:
+    """Record a successful publish.
+
+    published_at is the column the Production Calendar and the metrics poller
+    both read. Nothing wrote it before, so the calendar rendered zero events
+    against real data while its tests passed on hand-seeded rows.
+    """
+    p = schema.publications
+    conn.execute(
+        p.update()
+        .where(p.c.video_id == video_id, p.c.platform == platform)
+        .values(
+            state="live",
+            platform_video_id=platform_video_id,
+            url=url,
+            title=title,
+            caption=caption,
+            ai_disclosure_set=ai_disclosure,
+            published_at=dt.datetime.now(dt.timezone.utc),
+            last_error=None,
+        )
+    )
+
+
+def _mark_failed(conn, video_id: str, platform: str, error: str) -> None:
+    p = schema.publications
+    conn.execute(
+        p.update()
+        .where(p.c.video_id == video_id, p.c.platform == platform)
+        .values(state="failed", last_error=error[:2000])
+    )
 
 
 @worker(State.PUBLISHING)
@@ -81,70 +151,94 @@ def publish(video_id: str) -> None:
         ).one()
 
     cfg = niche_mod.for_channel(video_row.channel_id)
-    platforms = cfg["publish"].get("platforms", [])
+    platforms = list(cfg["publish"].get("platforms", []))
     ai_disclosure = bool(cfg["publish"].get("ai_disclosure", True))
     title = topic_row.title
     description = _build_description(topic_row.angle, script_row.body)
 
-    with tempfile.TemporaryDirectory() as tmp_str:
-        render_path = Path(tmp_str) / "render.mp4"
-        storage.download(render_asset.uri, render_path)
+    # One row per platform, up front. This is what makes a retry resumable:
+    # the row records that we intend to publish there, so a second attempt can
+    # tell "already live" from "never tried" instead of re-uploading blind.
+    with tx() as conn:
+        _ensure_pending(conn, video_id, platforms)
+        already = _publication_states(conn, video_id)
 
-        platform_accounts = channel_row.platform_accounts or {}
+    todo = [p for p in platforms if already.get(p) != "live"]
+    for p in platforms:
+        if already.get(p) == "live":
+            log.info("skipping %s for %s: already live", p, video_id)
 
-        for platform in platforms:
-            if platform == "youtube":
-                yt_cfg = cfg["publish"].get("youtube", {})
-                platform_video_id, url = _publish_youtube(
-                    render_path,
-                    title=title,
-                    description=description,
-                    category_id=str(yt_cfg.get("category_id", "27")),
-                    made_for_kids=bool(yt_cfg.get("made_for_kids", False)),
-                    ai_disclosure=ai_disclosure,
-                )
-                with tx() as conn:
-                    conn.execute(
-                        schema.publications.insert().values(
-                            video_id=video_id,
-                            platform="youtube",
-                            state="live",
-                            platform_video_id=platform_video_id,
-                            url=url,
+    errors: dict[str, str] = {}
+
+    if todo:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            render_path = Path(tmp_str) / "render.mp4"
+            storage.download(render_asset.uri, render_path)
+            platform_accounts = channel_row.platform_accounts or {}
+
+            for platform in todo:
+                # Each platform is isolated: one failing must not prevent the
+                # others, and must not cost a re-upload on the next attempt.
+                try:
+                    if platform == "youtube":
+                        yt_cfg = cfg["publish"].get("youtube", {})
+                        pid, url = _publish_youtube(
+                            render_path,
                             title=title,
-                            caption=description,
-                            ai_disclosure_set=ai_disclosure,
+                            description=description,
+                            category_id=str(yt_cfg.get("category_id", "27")),
+                            made_for_kids=bool(yt_cfg.get("made_for_kids", False)),
+                            ai_disclosure=ai_disclosure,
                         )
-                    )
-
-            elif platform == "instagram":
-                ig_cfg = cfg["publish"].get("instagram", {})
-                ig_user_id = platform_accounts.get("instagram", {}).get("ig_user_id", "")
-                if not ig_user_id:
-                    raise ValueError(
-                        "channels.platform_accounts['instagram']['ig_user_id'] not set"
-                    )
-                caption = _build_ig_caption(title, topic_row.angle)
-                presigned = storage.presigned_url(render_asset.uri, expires_s=3600)
-                ig_id, ig_url = _publish_instagram(
-                    ig_user_id=ig_user_id,
-                    video_url=presigned,
-                    caption=caption,
-                    share_to_feed=bool(ig_cfg.get("share_to_feed", True)),
-                )
-                with tx() as conn:
-                    conn.execute(
-                        schema.publications.insert().values(
-                            video_id=video_id,
-                            platform="instagram",
-                            state="live",
-                            platform_video_id=ig_id,
-                            url=ig_url,
-                            title=title,
+                        caption = description
+                    elif platform == "instagram":
+                        ig_cfg = cfg["publish"].get("instagram", {})
+                        # platform_accounts is free-form JSON; a bare string
+                        # here used to raise AttributeError rather than the
+                        # intended error, after YouTube had already published.
+                        ig_account = platform_accounts.get("instagram")
+                        ig_user_id = (
+                            ig_account.get("ig_user_id", "")
+                            if isinstance(ig_account, dict)
+                            else ""
+                        )
+                        if not ig_user_id:
+                            raise ValueError(
+                                "channels.platform_accounts['instagram']['ig_user_id'] "
+                                "not set"
+                            )
+                        caption = _build_ig_caption(
+                            title, topic_row.angle, cfg["publish"].get("hashtags", [])
+                        )
+                        presigned = storage.presigned_url(render_asset.uri, expires_s=3600)
+                        pid, url = _publish_instagram(
+                            ig_user_id=ig_user_id,
+                            video_url=presigned,
                             caption=caption,
-                            ai_disclosure_set=ai_disclosure,
+                            share_to_feed=bool(ig_cfg.get("share_to_feed", True)),
                         )
+                    else:
+                        raise ValueError(f"unknown platform {platform!r}")
+                except Exception as exc:  # noqa: BLE001 - recorded per platform below
+                    errors[platform] = f"{type(exc).__name__}: {exc}"
+                    log.exception("publish to %s failed for %s", platform, video_id)
+                    with tx() as conn:
+                        _mark_failed(conn, video_id, platform, errors[platform])
+                    continue
+
+                with tx() as conn:
+                    _mark_live(
+                        conn, video_id, platform,
+                        platform_video_id=pid, url=url, title=title,
+                        caption=caption, ai_disclosure=ai_disclosure,
                     )
+
+    if errors:
+        # Stay in PUBLISHING so the tick loop retries. Platforms already live
+        # are skipped above, so the retry only re-attempts what actually failed.
+        raise RuntimeError(
+            "publish incomplete: " + "; ".join(f"{p}: {e}" for p, e in errors.items())
+        )
 
     with tx() as conn:
         transition(conn, video_id, State.PUBLISHED)
@@ -159,6 +253,7 @@ def _yt_credentials():
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
 
+    spend.assert_live("youtube")
     creds = Credentials(
         token=None,
         refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -200,8 +295,15 @@ def _publish_youtube(
     media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
 
+    # A stalled chunk used to hang the tick loop indefinitely -- single-threaded,
+    # so one wedged upload stopped every other video too. Bound it.
+    deadline = time.monotonic() + _YT_UPLOAD_TIMEOUT_S
     response = None
     while response is None:
+        if time.monotonic() > deadline:
+            raise TimeoutError(
+                f"YouTube upload exceeded {_YT_UPLOAD_TIMEOUT_S}s; abandoning this attempt"
+            )
         _, response = request.next_chunk()
 
     vid_id = response["id"]
@@ -215,6 +317,7 @@ def _publish_youtube(
 
 
 def _ig_token() -> str:
+    spend.assert_live("instagram")
     return os.environ["IG_ACCESS_TOKEN"]
 
 
@@ -288,5 +391,14 @@ def _build_description(angle: str, script: str) -> str:
     return f"{angle}\n\n{first_line}"
 
 
-def _build_ig_caption(title: str, angle: str) -> str:
-    return f"{title}\n\n{angle}\n\n#history #shorts #facts"
+def _build_ig_caption(title: str, angle: str, hashtags: list[str] | None = None) -> str:
+    """Caption for a Reel.
+
+    Hashtags come from the niche config. They used to be hardcoded to
+    "#history #shorts #facts" right here in a worker that is supposed to be
+    niche-agnostic -- so the science channel would have published Reels tagged
+    #history.
+    """
+    tags = " ".join(t if t.startswith("#") else f"#{t}" for t in (hashtags or []))
+    parts = [title, angle] + ([tags] if tags else [])
+    return "\n\n".join(parts)

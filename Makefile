@@ -1,4 +1,4 @@
-.PHONY: setup demo ui test lint ddl clean fresh
+.PHONY: setup demo ui test lint migrate migration clean fresh
 VENV := .venv
 PY   := $(VENV)/bin/python
 PIP  := $(VENV)/bin/pip
@@ -15,8 +15,10 @@ setup: $(VENV)/bin/activate
 demo: setup
 	$(PY) -m engine.cli demo
 
+# Serves the built React frontend from frontend/dist plus the API on :8000.
+# Run `cd frontend && npm run build` first, or `npm run dev` for hot reload.
 ui: setup
-	$(VENV)/bin/streamlit run ui/app.py
+	$(PY) -m uvicorn api.app:app --port 8000
 
 test: setup
 	$(PY) -m pytest -q
@@ -24,8 +26,15 @@ test: setup
 lint: setup
 	$(VENV)/bin/ruff check --exclude build .
 
-ddl: setup
-	$(PY) scripts/dump_ddl.py
+# Apply pending migrations. New database: this creates everything.
+# Existing database already at head: use `alembic stamp head` instead.
+migrate: setup
+	$(VENV)/bin/alembic upgrade head
+
+# Autogenerate a migration after editing engine/schema.py. Always read the
+# generated file before committing -- autogenerate misses some changes.
+migration: setup
+	$(VENV)/bin/alembic revision --autogenerate -m "$(m)"
 
 clean:
 	rm -rf .pytest_cache .ruff_cache **/__pycache__ __pycache__

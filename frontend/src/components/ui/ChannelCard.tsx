@@ -17,7 +17,7 @@ export default function ChannelCard({ channel }: ChannelCardProps) {
     <div className="bg-linen rounded-xl border-[0.5px] border-artsy-pink/30 overflow-hidden flex flex-col group cursor-pointer hover:bg-surface-variant transition-colors duration-300">
       {/* Header */}
       <div className="flex items-center justify-between px-4 pt-4 pb-2">
-        <span className="font-headline-md text-ink truncate">{channel.display_name}</span>
+        <span className="font-headline-md text-headline-md text-ink truncate">{channel.display_name}</span>
         <div className="flex items-center gap-2 ml-2 shrink-0">
           {/* Active status badge */}
           {channel.active ? (
@@ -50,15 +50,15 @@ export default function ChannelCard({ channel }: ChannelCardProps) {
       <div className="grid grid-cols-3 gap-3 px-4 py-3 border-t border-artsy-pink/10">
         <div>
           <p className="font-label-caps text-label-caps text-on-surface-variant">Niche</p>
-          <p className="font-body-lg text-ink mt-0.5 truncate">{channel.niche_key}</p>
+          <p className="font-body-lg text-body-lg font-medium text-ink mt-0.5 truncate">{channel.niche_key}</p>
         </div>
         <div>
           <p className="font-label-caps text-label-caps text-on-surface-variant">Platforms</p>
-          <p className="font-body-lg text-ink mt-0.5">{platformCount}</p>
+          <p className="font-body-lg text-body-lg font-medium text-ink mt-0.5">{platformCount}</p>
         </div>
         <div>
           <p className="font-label-caps text-label-caps text-on-surface-variant">Created</p>
-          <p className="font-body-lg text-ink mt-0.5">{createdDate}</p>
+          <p className="font-body-lg text-body-lg font-medium text-ink mt-0.5">{createdDate}</p>
         </div>
       </div>
 

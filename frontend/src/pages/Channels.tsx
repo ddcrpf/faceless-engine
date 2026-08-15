@@ -21,8 +21,8 @@ export default function Channels() {
       <TopNav title="Channels" />
       <div className="p-margin-page max-w-6xl mx-auto">
         <header className="mb-stack-lg">
-          <h2 className="font-headline-lg text-ink">Active Channels</h2>
-          <p className="font-body-lg text-on-surface-variant mt-1">
+          <h2 className="font-headline-lg text-headline-lg-mobile md:text-headline-lg text-ink font-medium tracking-tight">Active Channels</h2>
+          <p className="font-body-lg text-body-lg text-on-surface-variant mt-2">
             Manage your autonomous creative pipelines.
           </p>
         </header>

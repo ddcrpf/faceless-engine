@@ -115,6 +115,34 @@ def validate(cfg: dict[str, Any], expected_key: str | None = None) -> None:
         if kind not in cfg["prompts"]:
             raise ConfigError(f"missing prompt: {kind}")
 
+    # A fact-checker with no tools has no retrieval: it grades from memory and
+    # fabricates the `sources` it returns, which is worse than no check at all
+    # because the output looks authoritative. Validated rather than defaulted so
+    # a new niche cannot ship a blind checker by omission.
+    tools = cfg.get("factcheck_tools")
+    if not tools:
+        raise ConfigError(
+            "missing factcheck_tools: the fact-checker needs retrieval, or it "
+            "grades claims from memory and invents its sources"
+        )
+    if not isinstance(tools, list) or not all(isinstance(t, dict) for t in tools):
+        raise ConfigError("factcheck_tools must be a list of tool definitions")
+    for t in tools:
+        if "type" not in t or "name" not in t:
+            raise ConfigError(f"factcheck_tools entry needs 'type' and 'name': {t!r}")
+
+    # Placeholders that pass a presence check but fail at call time. voice_id
+    # shipped as REPLACE_ME in both niches, so voicing 404'd on every attempt
+    # while `engine validate` reported the config fine.
+    for section, field in (("voice", "voice_id"), ("voice", "model_id")):
+        value = cfg.get(section, {}).get(field)
+        if not value:
+            raise ConfigError(f"missing {section}.{field}")
+        if str(value).strip().upper().startswith("REPLACE_ME"):
+            raise ConfigError(
+                f"{section}.{field} is still the placeholder {value!r} -- set a real value"
+            )
+
 
 def snapshot(cfg: NicheConfig) -> int:
     """Record this config version in the DB; return its id. Idempotent."""

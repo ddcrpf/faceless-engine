@@ -19,7 +19,10 @@ COPY migrations ./migrations
 
 ENV PYTHONUNBUFFERED=1
 
+# Proves the DB is reachable AND that migrations have been applied. A ticker
+# whose loop has wedged still passes this -- a real liveness signal needs a
+# heartbeat from the loop itself, which is Phase 6 work.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
-  CMD python -c "from engine import db; db.engine().connect().close()" || exit 1
+  CMD python -c "from engine import db; db.assert_schema_ready()" || exit 1
 
 CMD ["python", "-m", "engine.ticker"]

@@ -105,7 +105,7 @@ export default function Workspace() {
           {/* Left panel */}
           <div className="lg:col-span-8 space-y-6">
             <div>
-              <p className="text-label-lg text-on-surface-variant mb-3">Canvas Preview</p>
+              <h2 className="font-headline-md text-headline-md text-on-surface mb-3">Canvas Preview</h2>
               {renderUrl ? (
                 <div className="rounded-lg overflow-hidden border border-outline-variant">
                   <VideoPlayer src={renderUrl} />
@@ -120,7 +120,7 @@ export default function Workspace() {
 
             {audioUrl && (
               <div>
-                <p className="text-label-lg text-on-surface-variant mb-3">Voice Track</p>
+                <h2 className="font-headline-md text-headline-md text-on-surface mb-3">Voice Track</h2>
                 <AudioPlayer src={audioUrl} />
               </div>
             )}
@@ -131,7 +131,7 @@ export default function Workspace() {
             <div className="bg-surface-container-lowest border border-outline-variant rounded-lg p-container-padding">
               <div className="flex items-center gap-2 mb-4">
                 <span className="material-symbols-outlined text-base text-on-surface-variant">tune</span>
-                <span className="text-label-lg text-on-surface font-medium">Details</span>
+                <span className="font-label-caps text-label-caps uppercase text-on-surface">Details</span>
               </div>
 
               <div className="space-y-3">

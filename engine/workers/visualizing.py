@@ -19,9 +19,9 @@ from pathlib import Path
 import requests
 from sqlalchemy import desc, select
 
+from engine import cost, schema, spend, storage
 from engine import niche as niche_mod
 from engine import renderers as renderer_mod
-from engine import schema, storage
 from engine.db import tx
 from engine.pipeline import transition, worker
 from engine.renderers.base import CaptionWord
@@ -33,6 +33,7 @@ _REPLICATE_COST_PER_IMAGE = 5.5
 
 
 def _replicate_key() -> str:
+    spend.assert_live("replicate")
     return os.environ["REPLICATE_API_KEY"]
 
 
@@ -105,15 +106,21 @@ def visualize(video_id: str) -> None:
         "video_seed": seed,
     }
 
-    shots = renderer.plan_shots(script_row.body, captions, style_cfg)
+    plan = renderer.plan_shots(script_row.body, captions, style_cfg)
+    shots = plan.shots
 
     visual_cfg = cfg["visual"]
     style_suffix = visual_cfg.get("style_suffix", "")
     negative = visual_cfg.get("negative", "")
 
-    total_cost = 0.0
-
     with tx() as conn:
+        # Charged before the images, because it happens before them: a worker
+        # that dies partway through still made this call.
+        cost.record(
+            conn, channel_id=row.channel_id, video_id=video_id,
+            kind="shot_plan", provider="anthropic", cents=plan.cost_cents,
+            detail=f"{len(shots)} shots",
+        )
         # Clear any existing shots from a re-visualize pass
         conn.execute(
             schema.shots.delete().where(schema.shots.c.video_id == video_id)
@@ -168,7 +175,13 @@ def visualize(video_id: str) -> None:
                 )
                 .values(asset_id=asset_id)
             )
-        total_cost += _REPLICATE_COST_PER_IMAGE
+            # Recorded per image, not once at the end: a worker that dies on
+            # shot 8 of 11 has still spent for the first seven.
+            cost.record(
+                conn, channel_id=row.channel_id, video_id=video_id,
+                kind="image", provider="replicate",
+                cents=_REPLICATE_COST_PER_IMAGE, detail=f"shot {shot.idx}",
+            )
 
     with tx() as conn:
         transition(conn, video_id, State.RENDERING)

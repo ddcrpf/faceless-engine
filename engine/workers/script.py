@@ -10,11 +10,16 @@ from __future__ import annotations
 
 from sqlalchemy import asc, desc, select
 
+from engine import cost, prompts, schema
 from engine import llm as llm_mod
 from engine import niche as niche_mod
-from engine import prompts, schema
 from engine.db import tx
-from engine.pipeline import append_script_version, transition, worker
+from engine.pipeline import (
+    append_script_version,
+    latest_revision_note,
+    transition,
+    worker,
+)
 from engine.states import State
 
 
@@ -67,6 +72,11 @@ def draft(video_id: str, *, llm=None) -> None:
             prompt_version_id=pv_id, example_ids=[i for i, _ in examples],
             cost_cents=out.cost_cents,
         )
+        cost.record(
+            conn, channel_id=row.channel_id, video_id=video_id,
+            kind="script", provider="anthropic", cents=out.cost_cents,
+            detail=out.model,
+        )
         transition(conn, video_id, State.FACT_CHECKING)
 
 
@@ -82,6 +92,10 @@ def revise(video_id: str, *, llm=None) -> None:
             select(sv.c.body, sv.c.human_note).where(sv.c.video_id == video_id)
             .order_by(desc(sv.c.n)).limit(1)
         ).one()
+        # Looks in both places a note can live -- see latest_revision_note().
+        # Reading sv.human_note alone missed every "request changes" that did
+        # not also edit the text, which is most of them.
+        notes = latest_revision_note(conn, video_id)
 
     cfg = niche_mod.for_channel(row.channel_id)
     body = cfg["prompts"].get("revise") or cfg["prompts"]["script"]
@@ -90,7 +104,7 @@ def revise(video_id: str, *, llm=None) -> None:
         body, title=row.title, angle=row.angle, why_now=row.why_now or "",
         form_key=row.form_key, form_description=cfg.form(row.form_key)["description"],
         form_constraints="", target_words=cfg["prompts"].get("target_words", 130),
-        examples="", current_script=latest.body, notes=latest.human_note or "",
+        examples="", current_script=latest.body, notes=notes,
     )
     out = llm.complete(prompt, temperature=0.7)
     parsed = out.json()
@@ -99,6 +113,11 @@ def revise(video_id: str, *, llm=None) -> None:
             conn, video_id, body=parsed["script"], source="ai_revision",
             hook=parsed.get("hook"), beats=parsed.get("beats"),
             prompt_version_id=pv_id, cost_cents=out.cost_cents,
+        )
+        cost.record(
+            conn, channel_id=row.channel_id, video_id=video_id,
+            kind="script", provider="anthropic", cents=out.cost_cents,
+            detail=f"revision ({out.model})",
         )
         transition(conn, video_id, State.FACT_CHECKING)
 

@@ -194,7 +194,9 @@ prompts:
 # ---------------------------------------------------------------------------
 voice:
   provider: elevenlabs
-  voice_id: REPLACE_ME            # pick a clear, precise narrator voice
+  # Rachel, an ElevenLabs stock voice. Replace with this channel's narrator
+  # -- two channels sharing a voice is its own kind of templating.
+  voice_id: 21m00Tcm4TlvDq8ikWAM
   model_id: eleven_multilingual_v2
   settings:
     stability: 0.5
@@ -228,6 +230,19 @@ render:
     enabled: true
     gain_db: -22
 
+# Tools handed to the fact-checker. Without these it has no retrieval: it grades
+# claims from memory and invents the `sources` URLs it returns, which is worse
+# than no fact-check because it looks authoritative. DESIGN.md argues a working
+# checker is what makes Gate 2 *fast* -- three flagged claims instead of diffuse
+# unease about the whole script.
+#
+# web_search runs server-side; Anthropic executes the searches and returns
+# results. Nothing to implement here.
+factcheck_tools:
+  - type: web_search_20260209
+    name: web_search
+    max_uses: 8
+
 review:
   gate3_required: false
   form_cooldown: 4
@@ -237,6 +252,10 @@ review:
 publish:
   platforms: [youtube, instagram]
   ai_disclosure: true
+  # Appended to the Instagram caption. Before these were configurable the
+  # worker hardcoded #history, so this channel would have tagged its science
+  # Reels as history.
+  hashtags: [science, space, shorts]
   youtube:
     category_id: "27"             # Education
     made_for_kids: false

@@ -16,6 +16,7 @@ from sqlalchemy import and_, desc, func, or_, select
 
 from engine import schema
 from engine.db import is_postgres, tx
+from engine.spend import DryRunViolation
 from engine.states import GATES, TERMINAL, WORKER_STATES, State, assert_can
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,13 @@ def transition(conn, video_id: str, dst: State, **fields) -> None:
         values["state_before_failure"] = None
     if dst is State.PUBLISHED and "published_at" not in values:
         values["published_at"] = _now()
+    # Reaching a new state is progress, so the next state starts with a full
+    # retry budget. Without this, attempts is a per-video-lifetime counter:
+    # three transient scripting failures leave a video one publishing hiccup
+    # away from a hard FAILED, days later and for an unrelated reason.
+    if dst is not State.FAILED:
+        values.setdefault("attempts", 0)
+        values.setdefault("next_attempt_at", None)
 
     res = conn.execute(
         v.update().where(and_(v.c.id == video_id, v.c.state == src.value)).values(**values)
@@ -62,15 +70,33 @@ def transition(conn, video_id: str, dst: State, **fields) -> None:
 
 
 def fail(conn, video_id: str, error: str) -> None:
+    """Record a worker failure. Must never raise.
+
+    This runs inside tick()'s except handler. An exception escaping here takes
+    the whole tick pass with it, so every path below is defensive: if the
+    transition to FAILED turns out to be illegal we still write the backoff, so
+    the row is never left untouched to be re-claimed immediately forever.
+
+    `attempts` is *not* incremented here -- claim() already did it when the
+    video was picked up, so a worker killed mid-flight still counts.
+    """
     v = schema.videos
-    row = conn.execute(
-        select(v.c.attempts, v.c.state).where(v.c.id == video_id)
-    ).first()
-    attempts = int(row.attempts) + 1
-    if attempts >= MAX_ATTEMPTS:
-        transition(conn, video_id, State.FAILED, attempts=attempts, last_error=error)
+    row = conn.execute(select(v.c.attempts, v.c.state).where(v.c.id == video_id)).first()
+    if row is None:
+        log.error("fail() called for unknown video %s", video_id)
         return
-    delay = BACKOFF_S[min(attempts - 1, len(BACKOFF_S) - 1)]
+    attempts = int(row.attempts or 0)
+
+    if attempts >= MAX_ATTEMPTS:
+        try:
+            transition(conn, video_id, State.FAILED, attempts=attempts, last_error=error)
+            return
+        except Exception:
+            # A state with no FAILED edge, or a lost race. Fall through to the
+            # backoff write so the row still moves and cannot spin.
+            log.exception("could not move %s to FAILED from %s", video_id, row.state)
+
+    delay = BACKOFF_S[min(max(attempts - 1, 0), len(BACKOFF_S) - 1)]
     # Stay in place, retry later. FAILED is reserved for exhausted retries so the
     # ops view shows only things that actually need a human.
     conn.execute(
@@ -117,6 +143,47 @@ def record_review(conn, *, gate: str, action: str, video_id=None, topic_id=None,
             from_state=from_state, to_state=to_state,
         )
     )
+
+
+def latest_revision_note(conn, video_id: str) -> str:
+    """What the editor last asked for, for the revise worker to act on.
+
+    Two places carry it and both are legitimate:
+
+      - script_versions.human_note, when the reviewer edited the script text.
+      - review_events.note, when they asked for changes without editing.
+
+    script_versions is append-only (it is the training corpus -- DESIGN.md
+    Part 3), so a note that arrives without an edit cannot be written onto the
+    existing version row. It lives in review_events instead, and this is the
+    function that reunites the two.
+
+    Without it, requesting changes without editing produced an empty `notes`
+    in the revision prompt, and the model re-rolled the script instead of
+    revising it.
+    """
+    sv, re_ = schema.script_versions, schema.review_events
+
+    note = conn.execute(
+        select(sv.c.human_note)
+        .where(sv.c.video_id == video_id, sv.c.human_note.isnot(None))
+        .order_by(desc(sv.c.n))
+        .limit(1)
+    ).scalar()
+    if note:
+        return note
+
+    note = conn.execute(
+        select(re_.c.note)
+        .where(
+            re_.c.video_id == video_id,
+            re_.c.action == "revise",
+            re_.c.note.isnot(None),
+        )
+        .order_by(desc(re_.c.id))
+        .limit(1)
+    ).scalar()
+    return note or ""
 
 
 def gate_action(video_id: str, action: str, *, note: str | None = None,
@@ -194,21 +261,79 @@ def worker(state: State):
     return deco
 
 
-def claim(conn, limit: int = 5) -> list[tuple[str, State]]:
-    """Claimable work: worker states whose backoff has elapsed."""
+def _refund_attempt(conn, video_id: str) -> None:
+    """Undo claim()'s increment when no work was actually attempted."""
     v = schema.videos
+    conn.execute(
+        v.update()
+        .where(v.c.id == video_id, v.c.attempts > 0)
+        .values(attempts=v.c.attempts - 1)
+    )
+
+
+def _sweep_exhausted(conn) -> int:
+    """Move videos that used up their attempts without ever reaching fail().
+
+    A worker killed mid-flight (OOM, redeploy, SIGKILL) never runs fail(), so
+    before attempts moved to claim() the row was returned untouched and
+    re-claimed forever -- and every re-claim re-ran the paid API calls. Now the
+    count survives the crash, and this sweep is what finally retires the row.
+    """
+    v = schema.videos
+    stuck = conn.execute(
+        select(v.c.id).where(
+            v.c.state.in_([s.value for s in WORKER_STATES]),
+            v.c.attempts >= MAX_ATTEMPTS,
+        )
+    ).all()
+    for (video_id,) in stuck:
+        try:
+            transition(
+                conn, video_id, State.FAILED,
+                last_error=f"gave up after {MAX_ATTEMPTS} attempts (worker did not complete)",
+            )
+        except Exception:
+            log.exception("could not retire exhausted video %s", video_id)
+    return len(stuck)
+
+
+def claim(conn, limit: int = 5) -> list[tuple[str, State]]:
+    """Claimable work: worker states whose backoff has elapsed, on live channels.
+
+    Increments `attempts` on everything it hands out. That is the whole point:
+    the counter has to survive a process that dies before fail() runs, or a
+    crash-looping worker re-spends on every tick with nothing recording it.
+
+    The channels join is the per-channel kill switch -- flipping channels.active
+    to false stops that channel at the next tick without touching the others.
+    The column already existed and was read by nothing.
+    """
+    _sweep_exhausted(conn)
+
+    v, c = schema.videos, schema.channels
     stmt = (
         select(v.c.id, v.c.state)
+        .select_from(v.join(c, v.c.channel_id == c.c.id))
         .where(
             v.c.state.in_([s.value for s in WORKER_STATES]),
             or_(v.c.next_attempt_at.is_(None), v.c.next_attempt_at <= _now()),
+            v.c.attempts < MAX_ATTEMPTS,
+            c.c.active.is_(True),
         )
         .order_by(v.c.updated_at)
         .limit(limit)
     )
     if is_postgres():
         stmt = stmt.with_for_update(skip_locked=True)
-    return [(r.id, State(r.state)) for r in conn.execute(stmt).all()]
+    rows = [(r.id, State(r.state)) for r in conn.execute(stmt).all()]
+
+    if rows:
+        conn.execute(
+            v.update()
+            .where(v.c.id.in_([r[0] for r in rows]))
+            .values(attempts=v.c.attempts + 1)
+        )
+    return rows
 
 
 def tick(limit: int = 5) -> int:
@@ -220,13 +345,26 @@ def tick(limit: int = 5) -> int:
     for video_id, state in work:
         fn = _REGISTRY.get(state)
         if fn is None:
-            log.warning("no worker registered for %s (video %s)", state.value, video_id)
+            # WORKER_STATES membership is asserted against the registry in the
+            # tests, so this should be unreachable; refund the attempt rather
+            # than letting an unhandled state burn through its budget.
+            log.error("no worker registered for %s (video %s)", state.value, video_id)
+            with tx() as conn:
+                _refund_attempt(conn, video_id)
             continue
         t0 = time.monotonic()
         ok, err = True, None
         try:
             fn(video_id)
             done += 1
+        except DryRunViolation as exc:
+            # Not a failure of this video -- the process simply is not
+            # authorised to spend. Burning attempts here would march every
+            # video to FAILED just for running a dry tick.
+            ok, err = False, f"{type(exc).__name__}: {exc}"
+            log.warning("skipping %s on %s: %s", state.value, video_id, exc)
+            with tx() as conn:
+                _refund_attempt(conn, video_id)
         except Exception as exc:  # noqa: BLE001 - workers call flaky external APIs
             ok, err = False, f"{type(exc).__name__}: {exc}"
             log.exception("worker %s failed on %s", state.value, video_id)

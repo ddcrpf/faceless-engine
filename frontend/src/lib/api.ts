@@ -132,6 +132,21 @@ export interface GateActionBody {
   seconds?: number | null
 }
 
+export interface CalendarEvent {
+  video_id: string
+  title: string
+  channel_id: string
+  channel_name: string
+  platform: string
+  kind: 'scheduled' | 'published'
+  date: string
+}
+
+export interface CalendarResponse {
+  month: string
+  events: CalendarEvent[]
+}
+
 // --- Fetch helper ---
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -163,6 +178,8 @@ export const api = {
   // Board
   board: () => apiFetch<BoardCounts>('/api/board'),
   videos: () => apiFetch<VideoSummary[]>('/api/videos'),
+  calendar: (month?: string) =>
+    apiFetch<CalendarResponse>(`/api/calendar${month ? `?month=${month}` : ''}`),
 
   // Gates
   gate1: () => apiFetch<Gate1Video[]>('/api/gate/1'),

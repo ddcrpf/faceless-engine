@@ -67,6 +67,20 @@ class RenderResult:
     cost_cents: float = 0.0
 
 
+@dataclass
+class ShotPlan:
+    """Shots plus what it cost to work them out.
+
+    Planning is usually an LLM call, so it is not free. Returning the cost the
+    same way RenderResult does keeps it from being silently dropped -- which is
+    exactly what happened before: the shot-plan call was billed on every video
+    and recorded nowhere at all.
+    """
+
+    shots: list[Shot]
+    cost_cents: float = 0.0
+
+
 class Renderer(ABC):
     """Implementations: KenBurnsRenderer (history), InfographicRenderer
     (science/tech), RemotionRenderer (if caption styling becomes the lever)."""
@@ -75,7 +89,7 @@ class Renderer(ABC):
 
     @abstractmethod
     def plan_shots(self, script: str, captions: list[CaptionWord],
-                   style: dict[str, Any]) -> list[Shot]:
+                   style: dict[str, Any]) -> ShotPlan:
         """Split narration into shots. A renderer knows its own pacing."""
 
     @abstractmethod

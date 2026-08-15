@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import TopNav from '../components/layout/TopNav'
 import MetricCard from '../components/ui/MetricCard'
+import ProductionCalendar from '../components/ui/ProductionCalendar'
 import StatusBadge from '../components/ui/StatusBadge'
 import { api } from '../lib/api'
 import type { VideoSummary, BoardCounts, FailedVideo } from '../lib/api'
@@ -23,13 +24,16 @@ export default function Overview() {
   const [videos, setVideos] = useState<VideoSummary[]>([])
   const [board, setBoard] = useState<BoardCounts>({ counts: {} })
   const [failed, setFailed] = useState<FailedVideo[]>([])
+  const [publishedMTD, setPublishedMTD] = useState(0)
 
   useEffect(() => {
-    Promise.all([api.board(), api.videos(), api.opsFailed()])
-      .then(([b, v, f]) => {
+    Promise.all([api.board(), api.videos(), api.opsFailed(), api.calendar()])
+      .then(([b, v, f, cal]) => {
         setBoard(b)
         setVideos(v)
         setFailed(f)
+        // board.counts['published'] is all-time, so it can't back an MTD figure.
+        setPublishedMTD(cal.events.filter(e => e.kind === 'published').length)
       })
       .catch(err => setError(String(err)))
       .finally(() => setLoading(false))
@@ -39,7 +43,11 @@ export default function Overview() {
   const needsAttention = [...pendingApprovals].sort(
     (a, b) => new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()
   )
-  const publishedMTD = board.counts['published'] ?? 0
+  const overdue = pendingApprovals.filter(
+    v => Date.now() - new Date(v.updated_at).getTime() > 86_400_000
+  ).length
+  const inProgress = videos.length - pendingApprovals.length
+  const publishedTotal = board.counts['published'] ?? 0
   const systemHealthValue =
     failed.length === 0
       ? '100%'
@@ -64,8 +72,8 @@ export default function Overview() {
       <TopNav title="Overview" />
       <div className="p-margin-page space-y-stack-lg max-w-7xl mx-auto">
         <div>
-          <h2 className="font-display text-display text-ink">Overview</h2>
-          <p className="font-body-lg text-on-surface-variant mt-2">
+          <h2 className="font-display text-display text-ink mb-2">Overview</h2>
+          <p className="font-body-lg text-body-lg text-outline max-w-2xl">
             A summary of your video pipeline health and items awaiting review.
           </p>
         </div>
@@ -76,28 +84,52 @@ export default function Overview() {
             label="Active Pipeline"
             value={videos.length}
             icon="play_circle"
+            trend={{ icon: 'sync', text: `${inProgress} in progress`, tone: 'neutral' }}
           />
           <MetricCard
             label="Pending Approvals"
             value={pendingApprovals.length}
-            icon="pending_actions"
-            highlight={pendingApprovals.length > 0}
+            icon="fact_check"
+            trend={
+              overdue > 0
+                ? { icon: 'schedule', text: `${overdue} over 24h`, tone: 'attention' }
+                : { icon: 'check_circle', text: 'All current', tone: 'positive' }
+            }
           />
           <MetricCard
             label="Published (MTD)"
             value={publishedMTD}
             icon="publish"
+            trend={{
+              icon: 'horizontal_rule',
+              text: `${publishedTotal} all time`,
+              tone: 'neutral',
+            }}
           />
           <MetricCard
             label="System Health"
             value={systemHealthValue}
             icon="health_and_safety"
+            valueTone={failed.length > 0 ? 'attention' : undefined}
+            trend={
+              failed.length === 0
+                ? { icon: 'cloud_done', text: 'All nodes stable', tone: 'positive' }
+                : {
+                    icon: 'error',
+                    text: `${failed.length} failed`,
+                    tone: 'attention',
+                  }
+            }
           />
         </div>
 
+        <ProductionCalendar />
+
         {/* Needs Attention */}
         <div>
-          <h3 className="font-headline-lg text-ink mb-3">Needs Attention</h3>
+          <h3 className="font-headline-md text-headline-md text-ink mb-4 border-b border-outline-variant/30 pb-2">
+            Needs Attention
+          </h3>
           {needsAttention.length === 0 ? (
             <div className="rounded-xl bg-linen border-[0.5px] border-artsy-pink/30 px-6 py-8 text-center text-on-surface-variant text-sm">
               All clear — no items awaiting review
@@ -129,7 +161,9 @@ export default function Overview() {
         {/* Failed Videos */}
         {failed.length > 0 && (
           <div>
-            <h3 className="font-headline-lg text-ink mb-3">Pipeline Failures</h3>
+            <h3 className="font-headline-md text-headline-md text-ink mb-4 border-b border-outline-variant/30 pb-2">
+              Pipeline Failures
+            </h3>
             <div className="rounded-xl border-[0.5px] border-error/30 overflow-hidden divide-y divide-outline-variant/30">
               {failed.map(fv => (
                 <div key={fv.id} className="px-4 py-3 bg-linen flex flex-col gap-1">

@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api import auth
-from api.routes import assets, board, channels, gates, metrics, ops
+from api.routes import assets, board, calendar, channels, gates, metrics, ops
 
 app = FastAPI(title="Faceless Engine API")
 
@@ -28,11 +28,25 @@ app.add_middleware(
 
 app.include_router(auth.router, prefix="/api/auth")
 app.include_router(board.router, prefix="/api")
+app.include_router(calendar.router, prefix="/api")
 app.include_router(gates.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
 app.include_router(channels.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(ops.router, prefix="/api")
+
+
+# Deliberately unauthenticated, and deliberately declared before the SPA
+# catch-all below (which would otherwise swallow it and return index.html).
+#
+# The container healthcheck used to probe /api/board, which sits behind
+# require_auth: the moment DASHBOARD_PASSWORD was set the probe got a 401, the
+# container was marked unhealthy, and the orchestrator restart-looped it. A
+# healthcheck must not depend on being logged in.
+@app.get("/healthz", include_in_schema=False)
+def healthz() -> dict[str, str]:
+    return {"status": "ok"}
+
 
 # Serve the built React frontend in production.
 _dist = os.path.join(os.path.dirname(__file__), "..", "frontend", "dist")

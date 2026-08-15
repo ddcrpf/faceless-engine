@@ -115,8 +115,8 @@ export default function Analytics() {
       <TopNav title="Analytics" />
       <div className="p-margin-page max-w-6xl mx-auto space-y-stack-lg">
         <div>
-          <h2 className="font-headline-lg text-ink">Analytics</h2>
-          <p className="font-body-lg text-on-surface-variant mt-1">
+          <h2 className="font-headline-lg text-headline-lg-mobile md:text-headline-lg text-ink font-medium tracking-tight">Analytics</h2>
+          <p className="font-body-lg text-body-lg text-on-surface-variant mt-2">
             Performance metrics across your published content.
           </p>
         </div>
@@ -146,7 +146,7 @@ export default function Analytics() {
         {/* Performance bar chart */}
         {formStats.length > 0 && (
           <div className="bg-linen rounded-xl border-[0.5px] border-artsy-pink/30 p-5">
-            <h3 className="font-headline-md text-ink mb-4">Performance by Form</h3>
+            <h3 className="font-headline-md text-headline-md text-ink mb-4">Performance by Form</h3>
             <div className="space-y-4">
               {formStats.map(stat => {
                 const pct = (stat.avgViews / maxAvgViews) * 100
@@ -173,7 +173,7 @@ export default function Analytics() {
 
         {/* Metrics table */}
         <div>
-          <h3 className="font-headline-md text-ink mb-3">Metrics</h3>
+          <h3 className="font-headline-md text-headline-md text-ink mb-3">Metrics</h3>
           <DataTable<MetricRow>
             columns={columns}
             rows={sortedRows}

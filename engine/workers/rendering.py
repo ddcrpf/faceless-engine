@@ -12,9 +12,9 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from engine import cost, schema, storage
 from engine import niche as niche_mod
 from engine import renderers as renderer_mod
-from engine import schema, storage
 from engine.db import tx
 from engine.pipeline import transition, worker
 from engine.renderers.base import CaptionWord, RenderRequest, Shot
@@ -107,5 +107,13 @@ def render(video_id: str) -> None:
                 duration_s=result.duration_s,
                 cost_cents=result.cost_cents,
             )
+        )
+        # Currently 0.0 -- ffmpeg runs on compute we already pay for, so there
+        # is no marginal API charge. Recorded anyway so that if a renderer ever
+        # does cost per-render (Remotion Lambda, a hosted encoder), it lands in
+        # the ledger without anyone having to remember this line exists.
+        cost.record(
+            conn, channel_id=row.channel_id, video_id=video_id,
+            kind="render", provider="ffmpeg", cents=result.cost_cents,
         )
         transition(conn, video_id, dst)

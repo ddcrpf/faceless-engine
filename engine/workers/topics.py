@@ -13,9 +13,9 @@ import uuid
 
 from sqlalchemy import desc, select
 
+from engine import cost, prompts, schema
 from engine import llm as llm_mod
 from engine import niche as niche_mod
-from engine import prompts, schema
 from engine.db import tx
 from engine.pipeline import recent_form_keys
 from engine.states import State
@@ -112,6 +112,14 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
             if vec:
                 priors.append((title, vec))
             kept += 1
+
+        # One event for the whole batch, attributed to the channel with no
+        # video_id: the call is made before any video exists, and topics that
+        # get rejected at Gate 1 never become one. The money was still spent.
+        cost.record(
+            conn, channel_id=channel_id, kind="topic", provider="anthropic",
+            cents=out.cost_cents, detail=f"batch {batch_id} ({kept} kept)",
+        )
     return batch_id
 
 

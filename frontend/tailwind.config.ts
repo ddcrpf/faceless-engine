@@ -63,9 +63,40 @@ export default {
         'creative-lavender': '#8b5cf6',
         'creative-lavender-soft': '#f5f3ff',
       },
+      // Spacing scale from the Stitch design system. The page layouts reference
+      // these by name (p-margin-page, gap-gutter, space-y-stack-lg); without them
+      // Tailwind emits no CSS at all and every page collapses to zero padding.
+      spacing: {
+        unit: '4px',
+        'stack-sm': '8px',
+        'stack-md': '16px',
+        'stack-lg': '40px',
+        gutter: '24px',
+        'container-padding': '32px',
+        'margin-page': '48px',
+        'margin-mobile': '20px',
+      },
       fontFamily: {
         sans: ['Geist', 'ui-sans-serif', 'system-ui', 'sans-serif'],
         serif: ['"EB Garamond"', 'ui-serif', 'Georgia', 'serif'],
+        // Named roles from the design system, so font-display / font-headline-lg
+        // pick the right family without callers knowing which one it is.
+        display: ['"EB Garamond"', 'ui-serif', 'Georgia', 'serif'],
+        'headline-lg': ['"EB Garamond"', 'ui-serif', 'Georgia', 'serif'],
+        'headline-lg-mobile': ['"EB Garamond"', 'ui-serif', 'Georgia', 'serif'],
+        'headline-md': ['"EB Garamond"', 'ui-serif', 'Georgia', 'serif'],
+        'body-lg': ['Geist', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        'body-md': ['Geist', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        'label-caps': ['Geist', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+      },
+      fontSize: {
+        display: ['56px', { lineHeight: '1.1', letterSpacing: '-0.01em', fontWeight: '500' }],
+        'headline-lg': ['34px', { lineHeight: '42px', fontWeight: '500' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '34px', fontWeight: '500' }],
+        'headline-md': ['24px', { lineHeight: '32px', fontWeight: '500' }],
+        'body-lg': ['16px', { lineHeight: '26px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', fontWeight: '400' }],
+        'label-caps': ['12px', { lineHeight: '16px', letterSpacing: '0.08em', fontWeight: '600' }],
       },
       borderRadius: {
         DEFAULT: '0.25rem',

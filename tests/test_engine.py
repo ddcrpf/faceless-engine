@@ -247,6 +247,35 @@ def test_board_counts_all_states(channel, fake_llm, embed):
     assert b[State.TOPIC_PROPOSED.value] == 4
 
 
+def test_deactivating_a_channel_stops_it_being_claimed(tmp_db, channel, fake_llm, embed):
+    """channels.active is the per-channel kill switch, enforced in claim()."""
+    ch, _, _ = channel
+    topics.propose_batch(ch, n=2, embed=embed)
+    with tmp_db.tx() as conn:
+        for tid in [r[0] for r in conn.execute(select(schema.topics.c.id))]:
+            vid = conn.execute(
+                select(schema.videos.c.id).where(schema.videos.c.topic_id == tid)
+            ).scalar_one()
+            pipeline.transition(conn, vid, State.TOPIC_APPROVED)
+
+    with tmp_db.tx() as conn:
+        assert pipeline.claim(conn, limit=10), "active channel should yield work"
+
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.channels.update().where(schema.channels.c.id == ch).values(active=False)
+        )
+    with tmp_db.tx() as conn:
+        assert pipeline.claim(conn, limit=10) == [], "inactive channel must yield nothing"
+
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.channels.update().where(schema.channels.c.id == ch).values(active=True)
+        )
+    with tmp_db.tx() as conn:
+        assert pipeline.claim(conn, limit=10), "reactivating must resume work"
+
+
 # --------------------------------------------------------------------------
 
 def _count_videos() -> int:

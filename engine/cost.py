@@ -1,0 +1,87 @@
+"""What this system spends, recorded once, in one place.
+
+Before this, `videos.cost_cents` was incremented by exactly one worker -- the
+fact-checker. Every other worker wrote its cost to its own artifact row and
+never rolled it up, so the per-video figure on all four gate screens showed a
+few cents out of a real ~$1. It was wrong in the reassuring direction, which is
+the worst direction for a number you are about to build budget caps on.
+
+`record()` is the only way spend enters the system. It writes the ledger row and
+updates the cache on `videos` in the same transaction, so the two cannot drift.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy import func, select
+
+from engine import schema
+
+log = logging.getLogger(__name__)
+
+# Recognised so a typo shows up as a lint-able constant rather than a silent
+# new category in the ledger.
+KINDS = frozenset({"topic", "script", "factcheck", "voice", "image", "render", "shot_plan"})
+
+
+def record(
+    conn,
+    *,
+    channel_id: str,
+    kind: str,
+    provider: str,
+    cents: float,
+    video_id: str | None = None,
+    detail: str | None = None,
+) -> None:
+    """Record one spend event and keep videos.cost_cents in sync.
+
+    `video_id` is optional: topic-batch spend belongs to a channel before any
+    video exists, and some of those topics are rejected. The money was still
+    spent.
+    """
+    if kind not in KINDS:
+        log.warning("unrecognised cost kind %r (recording anyway)", kind)
+    if cents < 0:
+        raise ValueError(f"negative cost {cents} for {kind}/{provider}")
+    if cents == 0:
+        return
+
+    conn.execute(
+        schema.cost_events.insert().values(
+            channel_id=channel_id, video_id=video_id, kind=kind,
+            provider=provider, cents=float(cents), detail=detail,
+        )
+    )
+    if video_id is not None:
+        v = schema.videos
+        conn.execute(
+            v.update()
+            .where(v.c.id == video_id)
+            .values(cost_cents=func.coalesce(v.c.cost_cents, 0.0) + float(cents))
+        )
+
+
+def video_total(conn, video_id: str) -> float:
+    """Sum the ledger for one video. The authority; videos.cost_cents is a cache."""
+    return float(
+        conn.execute(
+            select(func.coalesce(func.sum(schema.cost_events.c.cents), 0.0)).where(
+                schema.cost_events.c.video_id == video_id
+            )
+        ).scalar_one()
+    )
+
+
+def channel_total(conn, channel_id: str, *, since=None) -> float:
+    """Sum the ledger for one channel, optionally from a date.
+
+    This is what a per-channel budget cap will read.
+    """
+    q = select(func.coalesce(func.sum(schema.cost_events.c.cents), 0.0)).where(
+        schema.cost_events.c.channel_id == channel_id
+    )
+    if since is not None:
+        q = q.where(schema.cost_events.c.created_at >= since)
+    return float(conn.execute(q).scalar_one())

@@ -79,6 +79,8 @@ def test_visualizing_writes_shots_and_image_assets(
     fake_llm.responses["You are planning shots"] = _SHOT_PLAN_JSON
 
     monkeypatch.setenv("REPLICATE_API_KEY", "fake-replicate-key")
+    # Live code path with a mocked transport -- must satisfy the spend guard.
+    monkeypatch.setenv("ENGINE_LIVE", "1")
     with (
         patch("engine.workers.visualizing.requests.post") as mock_replicate,
         patch("engine.workers.visualizing.requests.get") as mock_dl,

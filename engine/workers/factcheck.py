@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from sqlalchemy import desc, select
 
+from engine import cost, prompts, schema
 from engine import llm as llm_mod
 from engine import niche as niche_mod
-from engine import prompts, schema
 from engine.db import tx
 from engine.pipeline import transition, worker
 from engine.states import State
@@ -57,10 +57,10 @@ def check(video_id: str, *, llm=None) -> None:
                     sources=c.get("sources"),
                 )
             )
-        conn.execute(
-            schema.videos.update().where(schema.videos.c.id == video_id).values(
-                cost_cents=schema.videos.c.cost_cents + out.cost_cents
-            )
+        cost.record(
+            conn, channel_id=channel_id, video_id=video_id,
+            kind="factcheck", provider="anthropic", cents=out.cost_cents,
+            detail=out.model,
         )
         # Always lands at Gate 2 -- the checker advises, you decide.
         transition(conn, video_id, State.SCRIPT_REVIEW)

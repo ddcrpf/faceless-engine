@@ -19,7 +19,15 @@ from typing import Any
 
 from engine import llm as llm_mod
 from engine import prompts, storage
-from engine.renderers.base import CaptionWord, Renderer, RenderRequest, RenderResult, Shot, register
+from engine.renderers.base import (
+    CaptionWord,
+    Renderer,
+    RenderRequest,
+    RenderResult,
+    Shot,
+    ShotPlan,
+    register,
+)
 
 _SRT_WORDS_PER_LINE = 3
 
@@ -88,11 +96,15 @@ class KenBurnsRenderer(Renderer):
         script: str,
         captions: list[CaptionWord],
         style: dict[str, Any],
-    ) -> list[Shot]:
+    ) -> ShotPlan:
         if not captions:
-            # Fallback: treat whole script as one shot with no timing
-            return [Shot(idx=0, intent=script[:80], narration_start_s=0.0,
-                         narration_end_s=60.0)]
+            # Fallback: treat whole script as one shot with no timing. No LLM
+            # call happens on this path, so there is nothing to charge for.
+            return ShotPlan(
+                shots=[Shot(idx=0, intent=script[:80], narration_start_s=0.0,
+                            narration_end_s=60.0)],
+                cost_cents=0.0,
+            )
 
         duration_s = captions[-1].end_s
         shots_per_min = float(style.get("shots_per_minute", 11))
@@ -141,7 +153,7 @@ class KenBurnsRenderer(Renderer):
                 visual_prompt=desc.get("visual_prompt", ""),
                 motion=_ken_burns_motion(i, seed),
             ))
-        return shots
+        return ShotPlan(shots=shots, cost_cents=out.cost_cents)
 
     def render(self, req: RenderRequest) -> RenderResult:
         with tempfile.TemporaryDirectory() as tmp_str:

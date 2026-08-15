@@ -12,7 +12,6 @@ dependencies = [
 [project.optional-dependencies]
 prod = [
     "psycopg[binary]>=3.2",
-    "streamlit>=1.40",
     "boto3>=1.35",
     "elevenlabs>=1.0",
     "google-api-python-client>=2.157",
@@ -33,7 +32,7 @@ filterwarnings = ["error::DeprecationWarning"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["engine*", "ui*", "api*"]
+include = ["engine*", "api*"]
 
 [tool.ruff]
 line-length = 100

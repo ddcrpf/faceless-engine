@@ -1,27 +1,175 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from api.deps import require_auth
-from engine import schema
+from engine import niche as niche_mod
+from engine import preflight, schema
+from engine.credentials import CredentialService
 from engine.db import tx
+from engine.pipeline import clear_channel_holds
 
 router = APIRouter(dependencies=[require_auth])
 
 
+class ChannelCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=100)
+    display_name: str = Field(min_length=1, max_length=200)
+    niche_key: str = Field(min_length=1, max_length=100)
+    timezone: str = "UTC"
+    weekly_target: int = Field(default=7, ge=1, le=100)
+    cadence: dict = Field(default_factory=dict)
+    monthly_budget_cents: int | None = Field(default=None, ge=0)
+
+
+class ChannelUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str | None = Field(default=None, min_length=1, max_length=200)
+    timezone: str | None = None
+    weekly_target: int | None = Field(default=None, ge=1, le=100)
+    cadence: dict | None = None
+    monthly_budget_cents: int | None = Field(default=None, ge=0)
+
+
+def _slug(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+    if not slug:
+        raise HTTPException(422, "channel id must contain a letter or number")
+    return slug
+
+
+def _timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError:
+        raise HTTPException(422, "timezone must be a valid IANA timezone") from None
+    return value
+
+
 def _serialize(row) -> dict:
-    d = dict(row._mapping)
-    for k, v in d.items():
-        if isinstance(v, dt.datetime):
-            d[k] = v.isoformat()
-    return d
+    result = dict(row._mapping)
+    for key, value in result.items():
+        if isinstance(value, dt.datetime):
+            result[key] = value.isoformat()
+    return result
+
+
+def _channel_or_404(conn, channel_id: str):
+    row = conn.execute(
+        select(schema.channels).where(schema.channels.c.id == channel_id)
+    ).first()
+    if row is None:
+        raise HTTPException(404, "channel not found")
+    return row
+
+
+def _assert_niche_available(conn, niche_key: str) -> None:
+    if conn.execute(
+        select(schema.channels.c.id).where(
+            schema.channels.c.niche_key == niche_key,
+            schema.channels.c.status != "archived",
+        )
+    ).first():
+        raise HTTPException(409, "niche already belongs to a non-archived channel")
 
 
 @router.get("/channels")
 def get_channels():
     with tx() as conn:
         rows = conn.execute(select(schema.channels)).all()
-    return [_serialize(r) for r in rows]
+    return [_serialize(row) for row in rows]
+
+
+@router.post("/channels", status_code=status.HTTP_201_CREATED)
+def create_channel(request: ChannelCreate):
+    channel_id = _slug(request.id)
+    _timezone(request.timezone)
+    try:
+        cfg = niche_mod.load(request.niche_key)
+    except niche_mod.ConfigError as exc:
+        raise HTTPException(422, f"invalid niche config: {exc}") from None
+    values = {
+        "id": channel_id, "display_name": request.display_name, "niche_key": cfg.key,
+        "active": False, "status": "draft", "timezone": request.timezone,
+        "weekly_target": request.weekly_target, "cadence": request.cadence,
+        "monthly_budget_cents": request.monthly_budget_cents,
+        "storage_prefix": f"channels/{channel_id}", "platform_accounts": {},
+    }
+    try:
+        with tx() as conn:
+            _assert_niche_available(conn, cfg.key)
+            conn.execute(schema.channels.insert().values(**values))
+            row = _channel_or_404(conn, channel_id)
+    except IntegrityError:
+        raise HTTPException(409, "channel id already exists") from None
+    return _serialize(row)
+
+
+@router.get("/channels/{channel_id}")
+def get_channel(channel_id: str):
+    with tx() as conn:
+        row = _channel_or_404(conn, channel_id)
+    result = _serialize(row)
+    result["credentials"] = {
+        "youtube": CredentialService().credential_status(channel_id, "youtube")
+    }
+    result["preflight"] = [problem.__dict__ for problem in preflight.run(channel_id)]
+    return result
+
+
+@router.patch("/channels/{channel_id}")
+def update_channel(channel_id: str, request: ChannelUpdate):
+    values = request.model_dump(exclude_unset=True)
+    if "timezone" in values:
+        _timezone(values["timezone"])
+    values["updated_at"] = dt.datetime.now(dt.timezone.utc)
+    with tx() as conn:
+        _channel_or_404(conn, channel_id)
+        conn.execute(
+            schema.channels.update().where(schema.channels.c.id == channel_id).values(**values)
+        )
+        row = _channel_or_404(conn, channel_id)
+    return _serialize(row)
+
+
+def _set_status(channel_id: str, lifecycle_status: str) -> dict:
+    with tx() as conn:
+        _channel_or_404(conn, channel_id)
+        conn.execute(
+            schema.channels.update().where(schema.channels.c.id == channel_id).values(
+                status=lifecycle_status, active=lifecycle_status == "ready",
+                updated_at=dt.datetime.now(dt.timezone.utc),
+            )
+        )
+        if lifecycle_status == "ready":
+            clear_channel_holds(conn, channel_id, "credential.")
+        row = _channel_or_404(conn, channel_id)
+    return _serialize(row)
+
+
+@router.post("/channels/{channel_id}/activate")
+def activate_channel(channel_id: str):
+    with tx() as conn:
+        _channel_or_404(conn, channel_id)
+    blocking = [problem.__dict__ for problem in preflight.errors(preflight.run(channel_id))]
+    if blocking:
+        raise HTTPException(409, {"message": "channel is not ready", "problems": blocking})
+    return _set_status(channel_id, "ready")
+
+
+@router.post("/channels/{channel_id}/pause")
+def pause_channel(channel_id: str):
+    return _set_status(channel_id, "paused")
+
+
+@router.post("/channels/{channel_id}/resume")
+def resume_channel(channel_id: str):
+    return activate_channel(channel_id)

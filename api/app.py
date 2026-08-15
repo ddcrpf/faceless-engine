@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api import auth
-from api.routes import assets, board, calendar, channels, gates, metrics, ops
+from api.routes import assets, board, calendar, channel_credentials, channels, gates, metrics, ops
 
 app = FastAPI(title="Faceless Engine API")
 
@@ -32,6 +32,7 @@ app.include_router(calendar.router, prefix="/api")
 app.include_router(gates.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
 app.include_router(channels.router, prefix="/api")
+app.include_router(channel_credentials.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(ops.router, prefix="/api")
 

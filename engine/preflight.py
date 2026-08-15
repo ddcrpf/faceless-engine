@@ -134,10 +134,10 @@ def check_channel(problems: list[Problem], channel_id: str) -> list[str]:
         problems.append(Problem("error", "channel", f"no channel {channel_id!r} in the database"))
         return []
 
-    if not row.active:
+    if row.status != "ready":
         problems.append(Problem(
             "warning", "channel",
-            "channels.active is false, so claim() will not pick up its videos",
+            f"channel status is {row.status}, so claim() will not pick up its videos",
         ))
 
     try:

@@ -261,8 +261,8 @@ def test_board_counts_all_states(channel, fake_llm, embed):
     assert b[State.TOPIC_PROPOSED.value] == 4
 
 
-def test_deactivating_a_channel_stops_it_being_claimed(tmp_db, channel, fake_llm, embed):
-    """channels.active is the per-channel kill switch, enforced in claim()."""
+def test_pausing_a_channel_stops_it_being_claimed(tmp_db, channel, fake_llm, embed):
+    """Lifecycle status is the authoritative per-channel claim boundary."""
     ch, _, _ = channel
     topics.propose_batch(ch, n=2, embed=embed)
     with tmp_db.tx() as conn:
@@ -282,16 +282,20 @@ def test_deactivating_a_channel_stops_it_being_claimed(tmp_db, channel, fake_llm
 
     with tmp_db.tx() as conn:
         conn.execute(
-            schema.channels.update().where(schema.channels.c.id == ch).values(active=False)
+            schema.channels.update().where(schema.channels.c.id == ch).values(
+                status="paused", active=False
+            )
         )
     with tmp_db.tx() as conn:
         assert pipeline.claim(
             conn, limit=10, leased_by="test"
-        ) == [], "inactive channel must yield nothing"
+        ) == [], "paused channel must yield nothing"
 
     with tmp_db.tx() as conn:
         conn.execute(
-            schema.channels.update().where(schema.channels.c.id == ch).values(active=True)
+            schema.channels.update().where(schema.channels.c.id == ch).values(
+                status="ready", active=True
+            )
         )
     with tmp_db.tx() as conn:
         assert pipeline.claim(

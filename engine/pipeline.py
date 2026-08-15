@@ -404,6 +404,19 @@ def hold_claim(
         raise LeaseLost(f"lease lost for {claim.video_id}")
 
 
+def clear_channel_holds(conn, channel_id: str, reason_prefix: str) -> int:
+    """Clear one class of administrative holds for exactly one channel."""
+    result = conn.execute(
+        schema.videos.update()
+        .where(
+            schema.videos.c.channel_id == channel_id,
+            schema.videos.c.hold_reason.like(f"{reason_prefix}%"),
+        )
+        .values(hold_reason=None, held_at=None, updated_at=_now())
+    )
+    return result.rowcount
+
+
 def renew_lease(conn, claim: WorkClaim) -> dt.datetime:
     expires_at = _now() + lease_ttl_for(claim.state)
     result = conn.execute(
@@ -466,9 +479,8 @@ def claim(
     the counter has to survive a process that dies before fail() runs, or a
     crash-looping worker re-spends on every tick with nothing recording it.
 
-    The channels join is the per-channel kill switch -- flipping channels.active
-    to false stops that channel at the next tick without touching the others.
-    The column already existed and was read by nothing.
+    The channels join is the per-channel kill switch. Only ``ready`` channels
+    can produce work; draft, paused, and archived channels remain isolated.
     """
     _sweep_exhausted(conn)
 
@@ -484,7 +496,7 @@ def claim(
             or_(v.c.lease_expires_at.is_(None), v.c.lease_expires_at <= claimed_at),
             v.c.hold_reason.is_(None),
             v.c.attempts < MAX_ATTEMPTS,
-            c.c.active.is_(True),
+            c.c.status == "ready",
         )
         .order_by(v.c.updated_at)
         .limit(limit)

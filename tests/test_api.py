@@ -7,6 +7,9 @@ the env var.
 
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -23,6 +26,9 @@ def client(tmp_path, monkeypatch):
     """TestClient backed by a fresh SQLite DB with auth disabled."""
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 't.db'}")
     monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    key = base64.urlsafe_b64encode(b"k" * 32).decode()
+    monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": key}))
+    monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
 
     # Reset the engine so it picks up the new DATABASE_URL.
     from engine import db
@@ -157,6 +163,170 @@ def test_channels_returns_list(seeded_channel):
     body = resp.json()
     assert isinstance(body, list)
     assert any(ch["id"] == channel_id for ch in body)
+
+
+def test_create_channel_normalizes_slug_and_starts_draft(client):
+    resp = client.post("/api/channels", json={
+        "id": " My New_Channel ",
+        "display_name": "My New Channel",
+        "niche_key": "history-animation",
+        "timezone": "Asia/Kolkata",
+        "weekly_target": 5,
+        "cadence": {"days": ["mon", "wed"]},
+        "monthly_budget_cents": 2500,
+    })
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["id"] == "my-new-channel"
+    assert body["status"] == "draft"
+    assert body["active"] is False
+    assert body["storage_prefix"] == "channels/my-new-channel"
+
+
+def test_duplicate_non_archived_niche_is_rejected(client):
+    payload = {
+        "id": "first", "display_name": "First", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=payload).status_code == 201
+    payload |= {"id": "second", "display_name": "Second"}
+    resp = client.post("/api/channels", json=payload)
+    assert resp.status_code == 409
+
+
+def test_youtube_import_response_never_returns_secrets(client):
+    create = {
+        "id": "secure", "display_name": "Secure", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=create).status_code == 201
+    secrets = {
+        "client_id": "client-sensitive",
+        "client_secret": "secret-sensitive",
+        "refresh_token": "refresh-sensitive",
+        "project_id": "project-visible",
+        "account_id": "account-visible",
+        "account_handle": "@visible",
+    }
+    resp = client.post("/api/channels/secure/credentials/youtube/import", json=secrets)
+    assert resp.status_code == 200, resp.text
+    serialized = resp.text
+    assert all(value not in serialized for value in (
+        secrets["client_id"], secrets["client_secret"], secrets["refresh_token"]
+    ))
+    assert resp.json()["status"] == "connected"
+
+    detail = client.get("/api/channels/secure")
+    assert detail.status_code == 200
+    assert all(value not in detail.text for value in (
+        secrets["client_id"], secrets["client_secret"], secrets["refresh_token"]
+    ))
+
+
+def test_patch_is_strict_and_revoke_pauses_only_target_channel(client):
+    first = {
+        "id": "first", "display_name": "First", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=first).status_code == 201
+    patched = client.patch("/api/channels/first", json={
+        "timezone": "Asia/Kolkata", "weekly_target": 4,
+        "cadence": {"hours": [9, 18]}, "monthly_budget_cents": 1000,
+    })
+    assert patched.status_code == 200
+    assert patched.json()["weekly_target"] == 4
+    assert client.patch(
+        "/api/channels/first", json={"prompts": {"script": "unsafe"}}
+    ).status_code == 422
+
+    imported = client.post("/api/channels/first/credentials/youtube/import", json={
+        "client_id": "id", "client_secret": "secret", "refresh_token": "refresh",
+        "project_id": "project", "account_id": "account",
+    })
+    assert imported.status_code == 200
+    revoked = client.post("/api/channels/first/credentials/youtube/revoke")
+    assert revoked.status_code == 200
+    assert revoked.json()["status"] == "revoked"
+    assert client.get("/api/channels/first").json()["status"] == "paused"
+
+
+def test_activate_returns_structured_blockers(client):
+    create = {
+        "id": "blocked", "display_name": "Blocked", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=create).status_code == 201
+    response = client.post("/api/channels/blocked/activate")
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["message"] == "channel is not ready"
+    assert all(set(item) == {"severity", "where", "message"} for item in detail["problems"])
+
+
+def test_verify_then_activate_clears_only_channel_credential_holds(client, monkeypatch):
+    from engine import db
+    from engine.credentials import CredentialService
+    from engine.platforms.youtube import VerifiedYouTubeIdentity
+
+    create = {
+        "id": "launch", "display_name": "Launch", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=create).status_code == 201
+    CredentialService().put_youtube(
+        channel_id="launch", client_id="id", client_secret="secret",
+        refresh_token="refresh", project_id="project", account_id="UC-launch",
+        scopes=["youtube.upload"],
+    )
+    with db.tx() as conn:
+        conn.execute(schema.channels.update().where(
+            schema.channels.c.id == "launch"
+        ).values(platform_accounts={"instagram": {"ig_user_id": "ig-launch"}}))
+        conn.execute(schema.topics.insert().values(
+            id="hold-topic", channel_id="launch", batch_id="b", title="t", angle="a",
+            form_key="object_as_lens",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="credential-hold", channel_id="launch", topic_id="hold-topic",
+            state=State.PUBLISHING.value, form_key="object_as_lens",
+            hold_reason="credential.missing",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="operator-hold", channel_id="launch", topic_id="hold-topic",
+            state=State.PUBLISHING.value, form_key="object_as_lens",
+            hold_reason="operator.manual",
+        ))
+
+    class Client:
+        def verify_identity(self):
+            CredentialService().mark_verified(
+                "launch", "youtube", account_id="UC-launch",
+                account_handle="@launch", scopes=["youtube.upload"],
+            )
+            return VerifiedYouTubeIdentity("UC-launch", "@launch")
+
+    monkeypatch.setattr(
+        "api.routes.channel_credentials.YouTubeClient.for_channel",
+        lambda channel_id: Client(),
+    )
+    verified = client.post("/api/channels/launch/credentials/youtube/verify")
+    assert verified.status_code == 200, verified.text
+
+    # Activation checks workspace configuration; make that boundary explicit.
+    for name in (
+        "DATABASE_URL", "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY",
+        "REPLICATE_API_KEY", "STORAGE_ENDPOINT_URL", "STORAGE_ACCESS_KEY",
+        "STORAGE_SECRET_KEY", "IG_ACCESS_TOKEN",
+    ):
+        monkeypatch.setenv(name, db.url() if name == "DATABASE_URL" else "configured")
+    activated = client.post("/api/channels/launch/activate")
+    assert activated.status_code == 200, activated.text
+    assert activated.json()["status"] == "ready"
+    with db.tx() as conn:
+        holds = dict(conn.execute(select(
+            schema.videos.c.id, schema.videos.c.hold_reason
+        ).where(schema.videos.c.channel_id == "launch")).all())
+    assert holds == {"credential-hold": None, "operator-hold": "operator.manual"}
 
 
 def test_unauth_401(tmp_path, monkeypatch):

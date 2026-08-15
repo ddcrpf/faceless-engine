@@ -4,9 +4,13 @@ import PlatformIcon from './PlatformIcon'
 
 interface ChannelCardProps {
   channel: Channel
+  onSetup?: () => void
+  onPause?: () => void
+  onResume?: () => void
+  onArchive?: () => void
 }
 
-export default function ChannelCard({ channel }: ChannelCardProps) {
+export default function ChannelCard({ channel, onSetup, onPause, onResume, onArchive }: ChannelCardProps) {
   const [expanded, setExpanded] = useState(false)
 
   const platforms = channel.platform_accounts ? Object.keys(channel.platform_accounts) : []
@@ -20,14 +24,14 @@ export default function ChannelCard({ channel }: ChannelCardProps) {
         <span className="font-headline-md text-headline-md text-ink truncate">{channel.display_name}</span>
         <div className="flex items-center gap-2 ml-2 shrink-0">
           {/* Active status badge */}
-          {channel.active ? (
+          {channel.status === 'ready' ? (
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-creative-lavender/20 text-creative-lavender">
               <span className="w-1.5 h-1.5 rounded-full bg-creative-lavender" />
-              Active
+              Ready
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-surface-variant text-outline">
-              Inactive
+              {channel.status}
             </span>
           )}
           {/* Expand chevron */}
@@ -71,6 +75,13 @@ export default function ChannelCard({ channel }: ChannelCardProps) {
         </div>
       )}
 
+      <div className="flex gap-2 border-t border-artsy-pink/10 px-4 py-3">
+        {channel.status === 'draft' && <button onClick={onSetup} className="text-sm font-semibold text-primary hover:underline">Continue setup</button>}
+        {channel.status === 'ready' && <button onClick={onPause} className="text-sm font-semibold text-on-surface-variant hover:text-ink">Pause</button>}
+        {channel.status === 'paused' && <button onClick={onResume} className="text-sm font-semibold text-primary hover:underline">Resume</button>}
+        {channel.status !== 'archived' && <button onClick={onArchive} className="ml-auto text-xs font-medium text-on-surface-variant hover:text-error">Archive</button>}
+      </div>
+
       {/* Expanded section */}
       {expanded && (
         <div className="border-t border-artsy-pink/10 px-4 py-3 space-y-2">
@@ -87,7 +98,8 @@ export default function ChannelCard({ channel }: ChannelCardProps) {
                 <div key={platform} className="flex items-center gap-2 text-sm">
                   <PlatformIcon platform={platform} size={14} />
                   <span className="text-on-surface-variant font-mono text-xs truncate">
-                    {channel.platform_accounts?.[platform] ?? ''}
+                    {typeof channel.platform_accounts?.[platform] === 'string'
+                      ? String(channel.platform_accounts?.[platform]) : 'Configured'}
                   </span>
                 </div>
               ))}

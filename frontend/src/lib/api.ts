@@ -90,8 +90,62 @@ export interface Channel {
   display_name: string
   niche_key: string
   active: boolean
-  platform_accounts: Record<string, string> | null
+  status: ChannelStatus
+  timezone: string
+  weekly_target: number
+  cadence: Record<string, unknown>
+  monthly_budget_cents: number | null
+  storage_prefix: string | null
+  platform_accounts: Record<string, unknown> | null
   created_at: string
+}
+
+export type ChannelStatus = 'draft' | 'ready' | 'paused' | 'archived'
+
+export interface CredentialStatus {
+  platform: 'youtube'
+  status: 'connected' | 'error' | 'revoked'
+  project_id: string | null
+  account_id: string | null
+  account_handle: string | null
+  scopes: string[]
+  verified_at: string | null
+  refreshed_at: string | null
+  expires_at: string | null
+  revoked_at: string | null
+  last_error: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface PreflightProblem {
+  severity: 'error' | 'warning'
+  where: string
+  message: string
+}
+
+export interface ChannelDetail extends Channel {
+  credentials: { youtube: CredentialStatus | null }
+  preflight: PreflightProblem[]
+}
+
+export interface ChannelCreateRequest {
+  id: string
+  display_name: string
+  niche_key: string
+  timezone: string
+  weekly_target: number
+  cadence: Record<string, unknown>
+  monthly_budget_cents: number | null
+}
+
+export interface YouTubeCredentialImportRequest {
+  client_id: string
+  client_secret: string
+  refresh_token: string
+  project_id: string
+  account_id: string
+  account_handle: string
 }
 
 export interface MetricRow {
@@ -196,6 +250,49 @@ export const api = {
 
   // Channels
   channels: () => apiFetch<Channel[]>('/api/channels'),
+  channel: (id: string) => apiFetch<ChannelDetail>(`/api/channels/${id}`),
+  createChannel: (body: ChannelCreateRequest) =>
+    apiFetch<Channel>('/api/channels', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  updateChannel: (id: string, body: Partial<Pick<ChannelCreateRequest,
+    'display_name' | 'timezone' | 'weekly_target' | 'cadence' | 'monthly_budget_cents'>>) =>
+    apiFetch<Channel>(`/api/channels/${id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  importYouTube: (id: string, body: YouTubeCredentialImportRequest) =>
+    apiFetch<CredentialStatus>(`/api/channels/${id}/credentials/youtube/import`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  startYouTubeOAuth: (id: string, body: Pick<YouTubeCredentialImportRequest,
+    'client_id' | 'client_secret' | 'project_id'>) =>
+    apiFetch<{ authorization_url: string }>(
+      `/api/channels/${id}/credentials/youtube/oauth/start`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    ),
+  verifyYouTube: (id: string) => apiFetch<CredentialStatus>(
+    `/api/channels/${id}/credentials/youtube/verify`, { method: 'POST' },
+  ),
+  revokeYouTube: (id: string) => apiFetch<CredentialStatus>(
+    `/api/channels/${id}/credentials/youtube/revoke`, { method: 'POST' },
+  ),
+  activateChannel: (id: string) => apiFetch<Channel>(
+    `/api/channels/${id}/activate`, { method: 'POST' },
+  ),
+  pauseChannel: (id: string) => apiFetch<Channel>(
+    `/api/channels/${id}/pause`, { method: 'POST' },
+  ),
+  resumeChannel: (id: string) => apiFetch<Channel>(
+    `/api/channels/${id}/resume`, { method: 'POST' },
+  ),
+  archiveChannel: (id: string) => apiFetch<Channel>(
+    `/api/channels/${id}/archive`, { method: 'POST' },
+  ),
 
   // Metrics
   metrics: () => apiFetch<MetricRow[]>('/api/metrics'),

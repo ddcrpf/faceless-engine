@@ -265,6 +265,19 @@ def test_activate_returns_structured_blockers(client):
     assert all(set(item) == {"severity", "where", "message"} for item in detail["problems"])
 
 
+def test_archive_releases_niche_for_reuse(client):
+    payload = {
+        "id": "old", "display_name": "Old", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=payload).status_code == 201
+    archived = client.post("/api/channels/old/archive")
+    assert archived.status_code == 200
+    assert archived.json()["status"] == "archived"
+    payload |= {"id": "replacement", "display_name": "Replacement"}
+    assert client.post("/api/channels", json=payload).status_code == 201
+
+
 def test_oauth_attempt_is_encrypted_hashed_and_single_use(client, monkeypatch):
     from engine import db
 
@@ -302,11 +315,20 @@ def test_oauth_attempt_is_encrypted_hashed_and_single_use(client, monkeypatch):
         lambda configuration, refresh: ("UC-oauth", "@oauth"),
     )
     callback_url = "/api/channels/oauth/credentials/youtube/oauth/callback"
-    first = client.get(callback_url, params={"state": raw_state, "code": "one-time-code"})
-    assert first.status_code == 200, first.text
-    assert first.json()["verified_at"] is not None
+    first = client.get(
+        callback_url, params={"state": raw_state, "code": "one-time-code"},
+        follow_redirects=False,
+    )
+    assert first.status_code == 303, first.text
+    assert first.headers["location"] == "/channels?youtube=connected&channel=oauth"
+    assert client.get(
+        "/api/channels/oauth/credentials/youtube"
+    ).json()["verified_at"] is not None
     assert all(value not in first.text for value in (secret, "one-time-code", "new-refresh-token"))
-    second = client.get(callback_url, params={"state": raw_state, "code": "one-time-code"})
+    second = client.get(
+        callback_url, params={"state": raw_state, "code": "one-time-code"},
+        follow_redirects=False,
+    )
     assert second.status_code == 400
     assert calls == ["one-time-code"]
 

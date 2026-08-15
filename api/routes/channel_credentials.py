@@ -6,6 +6,7 @@ from urllib.parse import urlencode, urlparse
 
 import requests
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import select
 
@@ -179,7 +180,9 @@ def youtube_oauth_callback(channel_id: str, state: str, code: str):
     except (CredentialUnavailable, YouTubeCredentialError) as exc:
         log.warning("youtube OAuth callback failed for %s: %s", channel_id, type(exc).__name__)
         raise HTTPException(409, "YouTube connection failed") from None
-    return _status(channel_id)
+    return RedirectResponse(
+        url=f"/channels?youtube=connected&channel={channel_id}", status_code=303
+    )
 
 
 @router.post("/channels/{channel_id}/credentials/youtube/verify")

@@ -173,3 +173,8 @@ def pause_channel(channel_id: str):
 @router.post("/channels/{channel_id}/resume")
 def resume_channel(channel_id: str):
     return activate_channel(channel_id)
+
+
+@router.post("/channels/{channel_id}/archive")
+def archive_channel(channel_id: str):
+    return _set_status(channel_id, "archived")

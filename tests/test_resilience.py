@@ -268,6 +268,23 @@ def test_work_class_parser_is_strict():
         ticker.parse_work_classes("invalid")
 
 
+def test_ticker_startup_log_does_not_expose_database_url(monkeypatch, caplog):
+    monkeypatch.setenv("TICK_WORK_CLASS", "fast")
+    monkeypatch.setattr(ticker, "_stop", True)
+    monkeypatch.setattr(ticker.db, "assert_schema_ready", lambda: None)
+    monkeypatch.setattr(
+        ticker.db,
+        "url",
+        lambda: "postgresql://user:database-password@example.invalid/database",
+    )
+    monkeypatch.setattr(ticker.pipeline, "validate_worker_registry", lambda: None)
+
+    with caplog.at_level("INFO", logger="ticker"):
+        assert ticker.main() == 0
+
+    assert "database-password" not in caplog.text
+
+
 # --------------------------------------------------------------------------
 # The registry invariant
 # --------------------------------------------------------------------------

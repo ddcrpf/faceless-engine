@@ -84,12 +84,11 @@ def main() -> int:
         log.exception("refusing to start")
         return 1
     log.info(
-        "ticker up: id=%s classes=%s every %ss, limit %s, db=%s",
+        "ticker up: id=%s classes=%s every %ss, limit %s",
         ticker_id,
         ",".join(work_class.value for work_class in work_classes),
         interval,
         limit,
-        db.url(),
     )
 
     while not _stop:

@@ -181,12 +181,33 @@ class KenBurnsRenderer(Renderer):
 
             # Build per-shot zoompan clips
             shot_clips: list[Path] = []
+            preset = str(req.style.get("preset", "fast"))
+            threads = str(int(req.style.get("threads", 1)))
             for shot, img_path in zip(req.shots, img_paths, strict=False):
                 clip_path = tmp / f"clip_{shot.idx:02d}.mp4"
+                motion = shot.motion or {}
+                m_from = motion.get("from", {"scale": 1.0, "x": 0.5, "y": 0.5})
+                m_to = motion.get("to", {"scale": 1.12, "x": 0.5, "y": 0.5})
                 dur = max(0.5, shot.duration_s)
+                n_frames = max(1, int(dur * req.fps))
+                scale_expr = (
+                    f"'if(lte(on,1),{m_from['scale']:.4f},"
+                    f"{m_from['scale']:.4f}+({m_to['scale']:.4f}-"
+                    f"{m_from['scale']:.4f})*on/{n_frames})'"
+                )
+                x_expr = (
+                    f"'({m_from['x']:.4f}+({m_to['x']:.4f}-{m_from['x']:.4f})"
+                    f"*on/{n_frames})*(iw*{m_to['scale']:.4f}-ow)'"
+                )
+                y_expr = (
+                    f"'({m_from['y']:.4f}+({m_to['y']:.4f}-{m_from['y']:.4f})"
+                    f"*on/{n_frames})*(ih*{m_to['scale']:.4f}-oh)'"
+                )
                 frame_filter = (
                     f"scale={req.width}:{req.height}:force_original_aspect_ratio=increase,"
-                    f"crop={req.width}:{req.height},setsar=1,fps={req.fps}"
+                    f"crop={req.width}:{req.height},setsar=1,"
+                    f"zoompan=z={scale_expr}:x={x_expr}:y={y_expr}"
+                    f":d={n_frames}:s={req.width}x{req.height}:fps={req.fps}"
                 )
                 if req.on_progress:
                     req.on_progress()
@@ -195,7 +216,7 @@ class KenBurnsRenderer(Renderer):
                     "-loop", "1", "-i", str(img_path),
                     "-vf", frame_filter,
                     "-t", str(dur),
-                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                    "-c:v", "libx264", "-preset", preset, "-threads", threads,
                     "-pix_fmt", "yuv420p",
                     str(clip_path),
                 ])
@@ -243,7 +264,7 @@ class KenBurnsRenderer(Renderer):
                     f"[2:a]volume={gain_db}dB[bg];[1:a][bg]amix=inputs=2:duration=first[aout];"
                     f"[0:v]subtitles={srt_path}:force_style='{force_style}'[vout]",
                     "-map", "[vout]", "-map", "[aout]",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                    "-c:v", "libx264", "-preset", preset, "-threads", threads,
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k",
                     "-shortest",
@@ -259,7 +280,7 @@ class KenBurnsRenderer(Renderer):
                     "-filter_complex",
                     f"[0:v]subtitles={srt_path}:force_style='{force_style}'[vout]",
                     "-map", "[vout]", "-map", "1:a",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                    "-c:v", "libx264", "-preset", preset, "-threads", threads,
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k",
                     "-shortest",

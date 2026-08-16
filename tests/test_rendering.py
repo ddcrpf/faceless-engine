@@ -135,11 +135,11 @@ def test_rendering_worker_produces_render_asset(
         run_ffmpeg.call_args_list[0].args[0].index("-vf") + 1
     ]
     clip_command = run_ffmpeg.call_args_list[0].args[0]
-    assert "scale=720:1280:force_original_aspect_ratio=increase" in clip_filter
-    assert "crop=720:1280" in clip_filter
+    assert "scale=1080:1920:force_original_aspect_ratio=increase" in clip_filter
+    assert "crop=1080:1920" in clip_filter
     assert "scale=4320:7680" not in clip_filter
-    assert "zoompan" not in clip_filter
-    assert clip_command[clip_command.index("-preset") + 1] == "ultrafast"
+    assert "zoompan" in clip_filter
+    assert clip_command[clip_command.index("-preset") + 1] == "fast"
     assert clip_command[clip_command.index("-threads") + 1] == "1"
 
     with tmp_db.tx() as conn:

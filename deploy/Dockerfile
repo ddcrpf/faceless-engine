@@ -12,7 +12,8 @@ COPY pyproject.toml README.md ./
 COPY engine ./engine
 RUN pip install --no-cache-dir -e ".[prod]"
 
-COPY ui ./ui
+COPY alembic.ini ./
+COPY alembic ./alembic
 COPY niches ./niches
 COPY scripts ./scripts
 COPY migrations ./migrations

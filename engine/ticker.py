@@ -41,6 +41,17 @@ def parse_work_class(raw: str) -> WorkClass:
         raise ValueError(f"TICK_WORK_CLASS must be one of: {allowed}") from exc
 
 
+def parse_work_classes(raw: str) -> tuple[WorkClass, ...]:
+    if raw == "all":
+        return tuple(WorkClass)
+    return (parse_work_class(raw),)
+
+
+def _class_limit(work_class: WorkClass, configured_limit: int) -> int:
+    caps = {WorkClass.FAST: 5, WorkClass.MEDIA: 1, WorkClass.PUBLISH: 2}
+    return min(configured_limit, caps[work_class])
+
+
 def _handle(signum, _frame):
     global _stop
     log.info("signal %s; finishing current pass then exiting", signum)
@@ -59,7 +70,7 @@ def main() -> int:
     limit = int(os.environ.get("TICK_LIMIT", "5"))
     ticker_id = os.environ.get("TICKER_ID") or f"{socket.gethostname()}-{uuid4().hex[:8]}"
     try:
-        work_class = parse_work_class(os.environ["TICK_WORK_CLASS"])
+        work_classes = parse_work_classes(os.environ["TICK_WORK_CLASS"])
         pipeline.validate_worker_registry()
     except (KeyError, ValueError, RuntimeError):
         log.exception("invalid ticker configuration")
@@ -73,9 +84,9 @@ def main() -> int:
         log.exception("refusing to start")
         return 1
     log.info(
-        "ticker up: id=%s class=%s every %ss, limit %s, db=%s",
+        "ticker up: id=%s classes=%s every %ss, limit %s, db=%s",
         ticker_id,
-        work_class.value,
+        ",".join(work_class.value for work_class in work_classes),
         interval,
         limit,
         db.url(),
@@ -83,10 +94,13 @@ def main() -> int:
 
     while not _stop:
         try:
-            n = pipeline.tick(
-                limit=limit,
-                ticker_id=ticker_id,
-                work_class=work_class,
+            n = sum(
+                pipeline.tick(
+                    limit=_class_limit(work_class, limit),
+                    ticker_id=f"{ticker_id}-{work_class.value}",
+                    work_class=work_class,
+                )
+                for work_class in work_classes
             )
             if n:
                 log.info("advanced %d", n)

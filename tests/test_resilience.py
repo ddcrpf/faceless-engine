@@ -262,8 +262,10 @@ def test_work_class_parser_is_strict():
     assert ticker.parse_work_class("fast") is WorkClass.FAST
     assert ticker.parse_work_class("media") is WorkClass.MEDIA
     assert ticker.parse_work_class("publish") is WorkClass.PUBLISH
+    assert ticker.parse_work_classes("all") == tuple(WorkClass)
+    assert ticker.parse_work_classes("fast") == (WorkClass.FAST,)
     with pytest.raises(ValueError, match="TICK_WORK_CLASS"):
-        ticker.parse_work_class("all")
+        ticker.parse_work_classes("invalid")
 
 
 # --------------------------------------------------------------------------

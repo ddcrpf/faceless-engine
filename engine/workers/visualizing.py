@@ -57,8 +57,7 @@ def _generate_image(prompt: str, negative: str, seed: int) -> bytes:
         json={
             "input": {
                 "prompt": prompt,
-                "width": 1080,
-                "height": 1920,
+                "aspect_ratio": "9:16",
                 "seed": seed,
                 "output_format": "jpg",
                 "output_quality": 90,
@@ -68,8 +67,7 @@ def _generate_image(prompt: str, negative: str, seed: int) -> bytes:
     )
     resp.raise_for_status()
     data = resp.json()
-    # Replicate returns output as a list of URLs
-    image_url = data["output"][0]
+    image_url = data["output"]
     img_resp = requests.get(image_url, timeout=60)
     img_resp.raise_for_status()
     return img_resp.content

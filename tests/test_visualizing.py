@@ -24,7 +24,7 @@ _SHOT_PLAN_JSON = json.dumps({"shots": [
 ]})
 
 _REPLICATE_IMAGE_RESPONSE = {
-    "output": ["https://replicate.delivery/img.jpg"]
+    "output": "https://replicate.delivery/img.jpg"
 }
 
 
@@ -97,6 +97,12 @@ def test_visualizing_writes_shots_and_image_assets(
         mock_dl.return_value.raise_for_status = lambda: None
 
         n = pipeline.tick(limit=1)
+
+    request_input = mock_replicate.call_args.kwargs["json"]["input"]
+    assert request_input["aspect_ratio"] == "9:16"
+    assert "width" not in request_input
+    assert "height" not in request_input
+    mock_dl.assert_called_with("https://replicate.delivery/img.jpg", timeout=60)
 
     assert n == 1
 

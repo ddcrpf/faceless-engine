@@ -216,8 +216,8 @@ visual:
 
 render:
   renderer: ken_burns          # selects the Renderer implementation
-  width: 1080
-  height: 1920
+  width: 720
+  height: 1280
   fps: 30
   captions:
     style: word_pop

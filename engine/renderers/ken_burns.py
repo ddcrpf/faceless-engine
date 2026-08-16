@@ -214,7 +214,8 @@ class KenBurnsRenderer(Renderer):
                     "-loop", "1", "-i", str(img_path),
                     "-vf", zoompan,
                     "-t", str(dur),
-                    "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                    "-pix_fmt", "yuv420p",
                     str(clip_path),
                 ])
                 shot_clips.append(clip_path)
@@ -261,7 +262,8 @@ class KenBurnsRenderer(Renderer):
                     f"[2:a]volume={gain_db}dB[bg];[1:a][bg]amix=inputs=2:duration=first[aout];"
                     f"[0:v]subtitles={srt_path}:force_style='{force_style}'[vout]",
                     "-map", "[vout]", "-map", "[aout]",
-                    "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                    "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k",
                     "-shortest",
                     str(out_path),
@@ -276,7 +278,8 @@ class KenBurnsRenderer(Renderer):
                     "-filter_complex",
                     f"[0:v]subtitles={srt_path}:force_style='{force_style}'[vout]",
                     "-map", "[vout]", "-map", "1:a",
-                    "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+                    "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k",
                     "-shortest",
                     str(out_path),

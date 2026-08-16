@@ -84,6 +84,27 @@ services:
       resources:
         limits: {cpus: "2.00", memory: 4G}
 
+  renderer:
+    profiles: ["render"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db:5432/engine
+      STORAGE_ENDPOINT_URL: ${STORAGE_ENDPOINT_URL:-}
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-engine}
+      ENGINE_LIVE: ${ENGINE_LIVE:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: python -m engine.render_job
+    deploy:
+      resources:
+        limits: {cpus: "1.00", memory: 2G}
+
   ticker-publish:
     build:
       context: ..

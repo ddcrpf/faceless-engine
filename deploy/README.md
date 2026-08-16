@@ -78,12 +78,29 @@ only thing here you can't regenerate. Everything else is derived or cheap.
 
 ### Lease-aware ticker processes
 
-Run one ticker class per process: `TICK_WORK_CLASS=fast`, `media`, or `publish`.
+Run one ticker class per process, or a comma-separated subset such as
+`TICK_WORK_CLASS=fast,media,publish`. `render` is reserved for the one-shot render job and must
+not be included in the always-on production ticker.
 Every process gets a unique `TICKER_ID` from its hostname plus a random suffix unless one is
-provided explicitly. Fast work leases last 5 minutes, media leases 60 minutes, and publishing
-leases 30 minutes. Long workers renew before external side effects; after a crash, another ticker
-may reclaim work only after the lease expires. Repeatedly killing a live paid worker can consume
-provider spend before its result is recorded, so let it finish or pause its channel first.
+provided explicitly. Fast work leases last 5 minutes, media and render leases 60 minutes, and
+publishing leases 30 minutes. Long workers renew before external side effects; after a crash,
+another worker may reclaim work only after the lease expires. Repeatedly killing a live paid
+worker can consume provider spend before its result is recorded, so let it finish or pause its
+channel first.
+
+### Burst render job
+
+`python -m engine.render_job` validates the schema and worker registry, claims at most one
+`RENDERING` video, runs it through the normal pipeline worker, and exits. For local Compose use:
+
+```bash
+docker compose --profile render run --rm renderer
+```
+
+In production, schedule the same command as a Northflank cron job once per minute. Give the job
+1 dedicated vCPU, 2 GB memory, and enough ephemeral storage for intermediate clips. PostgreSQL
+row locks and leases make overlapping scheduled invocations safe: an invocation that finds no
+render work exits successfully without incrementing a video's attempts.
 
 Inspect active leases without reading any credentials:
 

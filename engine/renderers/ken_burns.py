@@ -189,7 +189,6 @@ class KenBurnsRenderer(Renderer):
                 dur = max(0.5, shot.duration_s)
                 n_frames = int(dur * req.fps)
 
-                # zoompan: oversample to 8× then scale down for smooth motion
                 scale_expr = (
                     f"'if(lte(on,1),{m_from['scale']:.4f},"
                     f"{m_from['scale']:.4f}+({m_to['scale']:.4f}-{m_from['scale']:.4f})*on/{n_frames})'"
@@ -203,7 +202,8 @@ class KenBurnsRenderer(Renderer):
                     f"*(ih*{m_to['scale']:.4f}-oh)'"
                 )
                 zoompan = (
-                    f"scale={req.width * 4}:{req.height * 4},"
+                    f"scale={req.width}:{req.height}:force_original_aspect_ratio=increase,"
+                    f"crop={req.width}:{req.height},setsar=1,"
                     f"zoompan=z={scale_expr}:x={x_expr}:y={y_expr}"
                     f":d={n_frames}:s={req.width}x{req.height}:fps={req.fps}"
                 )

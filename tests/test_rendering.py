@@ -119,13 +119,23 @@ def test_rendering_worker_produces_render_asset(
         conn.execute(v.update().where(v.c.id == vid_id).values(state="rendering"))
 
     renewed = []
-    with patch(
-        "engine.workers.rendering.renew_lease",
-        side_effect=lambda conn, claim: renewed.append(claim),
-        create=True,
+    with (
+        patch(
+            "engine.workers.rendering.renew_lease",
+            side_effect=lambda conn, claim: renewed.append(claim),
+            create=True,
+        ),
+        patch("engine.renderers.ken_burns._run", wraps=ken_burns._run) as run_ffmpeg,
     ):
         n = pipeline.tick(limit=1)
     assert n == 1
+
+    clip_filter = run_ffmpeg.call_args_list[0].args[0][
+        run_ffmpeg.call_args_list[0].args[0].index("-vf") + 1
+    ]
+    assert "scale=1080:1920:force_original_aspect_ratio=increase" in clip_filter
+    assert "crop=1080:1920" in clip_filter
+    assert "scale=4320:7680" not in clip_filter
 
     with tmp_db.tx() as conn:
         state = conn.execute(select(v.c.state).where(v.c.id == vid_id)).scalar_one()

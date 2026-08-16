@@ -78,7 +78,10 @@ export default function ChannelCard({ channel, onSetup, onPause, onResume, onArc
       <div className="flex gap-2 border-t border-artsy-pink/10 px-4 py-3">
         {channel.status === 'draft' && <button onClick={onSetup} className="text-sm font-semibold text-primary hover:underline">Continue setup</button>}
         {channel.status === 'ready' && <button onClick={onPause} className="text-sm font-semibold text-on-surface-variant hover:text-ink">Pause</button>}
-        {channel.status === 'paused' && <button onClick={onResume} className="text-sm font-semibold text-primary hover:underline">Resume</button>}
+        {channel.status === 'paused' && <>
+          <button onClick={onSetup} className="text-sm font-semibold text-primary hover:underline">Manage connection</button>
+          <button onClick={onResume} className="text-sm font-semibold text-on-surface-variant hover:text-ink">Resume</button>
+        </>}
         {channel.status !== 'archived' && <button onClick={onArchive} className="ml-auto text-xs font-medium text-on-surface-variant hover:text-error">Archive</button>}
       </div>
 

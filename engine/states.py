@@ -86,6 +86,7 @@ WORKER_STATES: frozenset[State] = frozenset(
 class WorkClass(str, Enum):
     FAST = "fast"
     MEDIA = "media"
+    RENDER = "render"
     PUBLISH = "publish"
 
 
@@ -101,8 +102,9 @@ WORK_CLASS_STATES: dict[WorkClass, frozenset[State]] = {
         }
     ),
     WorkClass.MEDIA: frozenset(
-        {State.VOICING, State.VISUALIZING, State.RENDERING}
+        {State.VOICING, State.VISUALIZING}
     ),
+    WorkClass.RENDER: frozenset({State.RENDERING}),
     WorkClass.PUBLISH: frozenset({State.PUBLISHING}),
 }
 

@@ -44,11 +44,22 @@ def parse_work_class(raw: str) -> WorkClass:
 def parse_work_classes(raw: str) -> tuple[WorkClass, ...]:
     if raw == "all":
         return tuple(WorkClass)
-    return (parse_work_class(raw),)
+    values = [value.strip() for value in raw.split(",")]
+    if not values or any(not value for value in values):
+        raise ValueError("TICK_WORK_CLASS must not contain empty values")
+    work_classes = tuple(parse_work_class(value) for value in values)
+    if len(set(work_classes)) != len(work_classes):
+        raise ValueError("TICK_WORK_CLASS contains a duplicate work class")
+    return work_classes
 
 
 def _class_limit(work_class: WorkClass, configured_limit: int) -> int:
-    caps = {WorkClass.FAST: 5, WorkClass.MEDIA: 1, WorkClass.PUBLISH: 2}
+    caps = {
+        WorkClass.FAST: 5,
+        WorkClass.MEDIA: 1,
+        WorkClass.RENDER: 1,
+        WorkClass.PUBLISH: 2,
+    }
     return min(configured_limit, caps[work_class])
 
 

@@ -12,6 +12,7 @@ from engine.states import (
     WORKER_STATES,
     IllegalTransition,
     State,
+    WorkClass,
     can,
     reachable_from,
 )
@@ -59,6 +60,11 @@ def test_worker_classes_partition_every_worker_state_once():
     assigned = [state for states in WORK_CLASS_STATES.values() for state in states]
     assert set(assigned) == set(WORKER_STATES)
     assert len(assigned) == len(set(assigned))
+
+
+def test_rendering_has_an_exclusive_work_class():
+    assert WORK_CLASS_STATES[WorkClass.RENDER] == frozenset({State.RENDERING})
+    assert State.RENDERING not in WORK_CLASS_STATES[WorkClass.MEDIA]
 
 
 # --------------------------------------------------------------------------

@@ -59,6 +59,7 @@ class ChannelHoldRequired(RuntimeError):
 LEASE_TTL_S: dict[WorkClass, int] = {
     WorkClass.FAST: 300,
     WorkClass.MEDIA: 3600,
+    WorkClass.RENDER: 3600,
     WorkClass.PUBLISH: 1800,
 }
 

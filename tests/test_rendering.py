@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from engine import pipeline, schema
 from engine.renderers import ken_burns  # noqa: F401  — registers renderer
-from engine.states import State
+from engine.states import State, WorkClass
 from engine.workers import rendering  # noqa: F401  — registers worker
 
 
@@ -127,7 +127,8 @@ def test_rendering_worker_produces_render_asset(
         ),
         patch("engine.renderers.ken_burns._run", wraps=ken_burns._run) as run_ffmpeg,
     ):
-        n = pipeline.tick(limit=1)
+        assert pipeline.tick(limit=1, work_class=WorkClass.MEDIA) == 0
+        n = pipeline.tick(limit=1, work_class=WorkClass.RENDER)
     assert n == 1
 
     clip_filter = run_ffmpeg.call_args_list[0].args[0][

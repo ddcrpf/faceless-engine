@@ -183,36 +183,17 @@ class KenBurnsRenderer(Renderer):
             shot_clips: list[Path] = []
             for shot, img_path in zip(req.shots, img_paths, strict=False):
                 clip_path = tmp / f"clip_{shot.idx:02d}.mp4"
-                motion = shot.motion or {}
-                m_from = motion.get("from", {"scale": 1.0, "x": 0.5, "y": 0.5})
-                m_to = motion.get("to", {"scale": 1.12, "x": 0.5, "y": 0.5})
                 dur = max(0.5, shot.duration_s)
-                n_frames = int(dur * req.fps)
-
-                scale_expr = (
-                    f"'if(lte(on,1),{m_from['scale']:.4f},"
-                    f"{m_from['scale']:.4f}+({m_to['scale']:.4f}-{m_from['scale']:.4f})*on/{n_frames})'"
-                )
-                x_expr = (
-                    f"'({m_from['x']:.4f}+({m_to['x']:.4f}-{m_from['x']:.4f})*on/{n_frames})"
-                    f"*(iw*{m_to['scale']:.4f}-ow)'"
-                )
-                y_expr = (
-                    f"'({m_from['y']:.4f}+({m_to['y']:.4f}-{m_from['y']:.4f})*on/{n_frames})"
-                    f"*(ih*{m_to['scale']:.4f}-oh)'"
-                )
-                zoompan = (
+                frame_filter = (
                     f"scale={req.width}:{req.height}:force_original_aspect_ratio=increase,"
-                    f"crop={req.width}:{req.height},setsar=1,"
-                    f"zoompan=z={scale_expr}:x={x_expr}:y={y_expr}"
-                    f":d={n_frames}:s={req.width}x{req.height}:fps={req.fps}"
+                    f"crop={req.width}:{req.height},setsar=1,fps={req.fps}"
                 )
                 if req.on_progress:
                     req.on_progress()
                 _run([
                     "ffmpeg", "-y",
                     "-loop", "1", "-i", str(img_path),
-                    "-vf", zoompan,
+                    "-vf", frame_filter,
                     "-t", str(dur),
                     "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
                     "-pix_fmt", "yuv420p",

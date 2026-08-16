@@ -137,6 +137,7 @@ def test_rendering_worker_produces_render_asset(
     assert "scale=720:1280:force_original_aspect_ratio=increase" in clip_filter
     assert "crop=720:1280" in clip_filter
     assert "scale=4320:7680" not in clip_filter
+    assert "zoompan" not in clip_filter
     assert clip_command[clip_command.index("-preset") + 1] == "ultrafast"
     assert clip_command[clip_command.index("-threads") + 1] == "1"
 

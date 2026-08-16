@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 def _client(*, public: bool = False):
     import boto3
+    from botocore.config import Config
 
     endpoint = os.environ["STORAGE_ENDPOINT_URL"]
     if public:
@@ -32,6 +33,7 @@ def _client(*, public: bool = False):
         aws_access_key_id=os.environ["STORAGE_ACCESS_KEY"],
         aws_secret_access_key=os.environ["STORAGE_SECRET_KEY"],
         region_name="us-east-1",  # MinIO ignores this but boto3 requires it
+        config=Config(signature_version="s3v4"),
     )
 
 

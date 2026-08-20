@@ -17,3 +17,6 @@ frontend/dist/
 secrets/
 .recovery/
 .worktrees/
+
+# subagent-driven-development scratch workspace
+.superpowers/

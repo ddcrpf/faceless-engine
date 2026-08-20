@@ -124,8 +124,22 @@ export interface PreflightProblem {
   message: string
 }
 
+// The API distinguishes "no credential was ever configured" from "a
+// credential exists but this deployment cannot decrypt it" (CREDENTIAL_KEYS_JSON
+// unset) -- the two are meaningfully different and must not collapse to the
+// same shape. See api/routes/channels.py:get_channel.
+export type ChannelCredentials =
+  | { youtube: CredentialStatus | null }
+  | { available: false }
+
+export function credentialsUnreadable(
+  credentials: ChannelCredentials,
+): credentials is { available: false } {
+  return 'available' in credentials
+}
+
 export interface ChannelDetail extends Channel {
-  credentials: { youtube: CredentialStatus | null }
+  credentials: ChannelCredentials
   preflight: PreflightProblem[]
 }
 

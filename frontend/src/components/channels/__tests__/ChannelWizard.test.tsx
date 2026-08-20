@@ -1,7 +1,12 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChannelWizard from '../ChannelWizard'
+
+// vite.config.ts does not set test.globals, so RTL's auto-cleanup (which
+// checks for a global afterEach) never registers -- do it explicitly since
+// this file renders more than once.
+afterEach(cleanup)
 
 const credential = {
   platform: 'youtube' as const, status: 'connected' as const, project_id: 'project',
@@ -13,7 +18,10 @@ const apiMock = vi.hoisted(() => ({
   channel: vi.fn(), importYouTube: vi.fn(), createChannel: vi.fn(), updateChannel: vi.fn(),
   startYouTubeOAuth: vi.fn(), verifyYouTube: vi.fn(), activateChannel: vi.fn(),
 }))
-vi.mock('../../../lib/api', () => ({ api: apiMock }))
+vi.mock('../../../lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/api')>()
+  return { ...actual, api: apiMock }
+})
 
 describe('ChannelWizard', () => {
   beforeEach(() => {
@@ -61,5 +69,23 @@ describe('ChannelWizard', () => {
     await waitFor(() => expect(apiMock.startYouTubeOAuth).toHaveBeenCalledWith('channel', {
       client_id: 'client-id', client_secret: 'client-secret', project_id: 'project-id',
     }))
+  })
+
+  it('distinguishes unreadable credentials from no credential at the Verify step', async () => {
+    // Regression test for the misdiagnosis one layer out from the API fix:
+    // `detail?.credentials.youtube` used to read as null under the degraded
+    // {available: false} shape, rendering the same "not connected" message
+    // as a channel that never had a credential configured.
+    sessionStorage.setItem('faceless-channel-wizard:v1', JSON.stringify({
+      step: 4, channelId: 'channel', id: 'channel', display_name: 'Channel',
+      niche_key: 'history-animation', timezone: 'UTC', weekly_target: 7,
+      cadence: {}, monthly_budget_cents: null,
+    }))
+    apiMock.channel.mockResolvedValue({ id: 'channel', credentials: { available: false }, preflight: [] })
+
+    render(<ChannelWizard onClose={() => undefined} onActivated={() => undefined} />)
+
+    expect(await screen.findByText(/credentials unreadable/i)).toBeInTheDocument()
+    expect(screen.queryByText('No YouTube account connected.')).not.toBeInTheDocument()
   })
 })

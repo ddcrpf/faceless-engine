@@ -1,6 +1,22 @@
 import type { CredentialStatus as Credential } from '../../lib/api'
 
-export default function CredentialStatus({ credential }: { credential: Credential | null }) {
+interface CredentialStatusProps {
+  credential: Credential | null
+  // True when the channel has a credential row this deployment cannot
+  // decrypt (CREDENTIAL_KEYS_JSON unset), as opposed to no credential ever
+  // having been configured. Collapsing those two into the same "not
+  // connected" message would misreport a working credential as absent.
+  unreadable?: boolean
+}
+
+export default function CredentialStatus({ credential, unreadable }: CredentialStatusProps) {
+  if (unreadable) {
+    return (
+      <p role="alert" className="text-sm font-medium text-error">
+        Credentials unreadable — check CREDENTIAL_KEYS_JSON
+      </p>
+    )
+  }
   if (!credential) {
     return <p className="text-sm text-on-surface-variant">No YouTube account connected.</p>
   }

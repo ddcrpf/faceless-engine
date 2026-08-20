@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
-import { api } from '../../lib/api'
+import { api, credentialsUnreadable } from '../../lib/api'
 import type { ChannelCreateRequest, ChannelDetail, YouTubeCredentialImportRequest } from '../../lib/api'
 import CredentialStatus from './CredentialStatus'
 import PreflightChecklist from './PreflightChecklist'
@@ -43,7 +43,14 @@ export default function ChannelWizard({ onClose, onActivated }: {
     if (draft.channelId && draft.step >= 3) api.channel(draft.channelId).then(setDetail).catch(() => undefined)
   }, [draft.channelId, draft.step])
 
-  const credential = detail?.credentials.youtube || null
+  // detail.credentials has no "youtube" key under the degraded
+  // ({available: false}) shape -- `?.youtube` on that shape silently
+  // yields undefined, which reads exactly like "no credential ever
+  // configured". Narrow the shape explicitly so the two don't collapse.
+  const credentialsAreUnreadable = !!detail && credentialsUnreadable(detail.credentials)
+  const credential = detail && !credentialsUnreadable(detail.credentials)
+    ? detail.credentials.youtube
+    : null
   const blockers = useMemo(
     () => detail?.preflight.filter(problem => problem.severity === 'error') || [],
     [detail],
@@ -191,9 +198,9 @@ export default function ChannelWizard({ onClose, onActivated }: {
               <div className="flex flex-wrap gap-3"><button disabled={busy} className="rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Import existing access</button><button type="button" onClick={beginOAuth} disabled={busy || !connection.client_id || !connection.client_secret || !connection.project_id} className="rounded-lg border border-primary px-4 py-2.5 text-sm font-semibold text-primary disabled:opacity-40">Connect with Google</button></div>
             </form>}
 
-            {draft.step === 4 && <div className="space-y-5"><CredentialStatus credential={credential} /><div className="flex gap-3"><button onClick={verify} disabled={busy || !credential} className="rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">Verify this identity</button>{credential && <button onClick={revoke} disabled={busy} className="rounded-lg border border-outline-variant px-4 py-2.5 text-sm font-semibold text-on-surface-variant">Revoke and reconnect</button>}</div></div>}
+            {draft.step === 4 && <div className="space-y-5"><CredentialStatus credential={credential} unreadable={credentialsAreUnreadable} /><div className="flex gap-3"><button onClick={verify} disabled={busy || !credential} className="rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">Verify this identity</button>{credential && <button onClick={revoke} disabled={busy} className="rounded-lg border border-outline-variant px-4 py-2.5 text-sm font-semibold text-on-surface-variant">Revoke and reconnect</button>}</div></div>}
             {draft.step === 5 && <div className="space-y-5"><PreflightChecklist problems={detail?.preflight || []} /><button onClick={refreshPreflight} disabled={busy} className="rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white">Run launch checks</button></div>}
-            {draft.step === 6 && <div className="space-y-5"><CredentialStatus credential={credential} /><PreflightChecklist problems={detail?.preflight || []} /><label className="flex items-start gap-3 rounded-xl border border-outline-variant p-4 text-sm text-ink"><input type="checkbox" className="mt-0.5" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /><span>I confirm this pipeline may publish to <strong>{credential?.account_handle || credential?.account_id || 'the verified account'}</strong>.</span></label><button onClick={activate} disabled={busy || blockers.length > 0 || !confirmed || !credential?.verified_at} className="rounded-lg bg-tertiary px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-35">Activate channel</button></div>}
+            {draft.step === 6 && <div className="space-y-5"><CredentialStatus credential={credential} unreadable={credentialsAreUnreadable} /><PreflightChecklist problems={detail?.preflight || []} /><label className="flex items-start gap-3 rounded-xl border border-outline-variant p-4 text-sm text-ink"><input type="checkbox" className="mt-0.5" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /><span>I confirm this pipeline may publish to <strong>{credential?.account_handle || credential?.account_id || 'the verified account'}</strong>.</span></label><button onClick={activate} disabled={busy || blockers.length > 0 || !confirmed || !credential?.verified_at} className="rounded-lg bg-tertiary px-5 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-35">Activate channel</button></div>}
           </div>
 
           {error && <div role="alert" className="mt-5 rounded-lg bg-error-container px-3 py-2 text-sm text-on-error-container">{error}</div>}

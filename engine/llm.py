@@ -26,6 +26,10 @@ class Completion:
     # message, so reading tokens from raw.usage would undercount.
     input_tokens: int = 0
     output_tokens: int = 0
+    # Same accumulation concern as the token counts above: web search is
+    # billed separately from tokens (see WEB_SEARCH_CENTS) and only ever
+    # shows up per-call, so it must be summed across continuations too.
+    web_searches: int = 0
 
     def json(self) -> Any:
         """Parse a JSON payload out of the response, tolerating code fences."""
@@ -60,15 +64,20 @@ class FakeLLM(LLM):
     # cost ledger. Defaults to 0 so existing tests are unchanged.
     input_tokens: int = 0
     output_tokens: int = 0
+    # Same idea, for tests that assert on web search spend. Defaults to 0 so
+    # existing tests are unchanged.
+    web_searches: int = 0
 
     def complete(self, prompt: str, **kw) -> Completion:
         self.calls.append({"prompt": prompt, **kw})
         for needle, out in self.responses.items():
             if needle in prompt:
                 return Completion(text=out, cost_cents=self.cost_cents, model="fake",
-                                   input_tokens=self.input_tokens, output_tokens=self.output_tokens)
+                                   input_tokens=self.input_tokens, output_tokens=self.output_tokens,
+                                   web_searches=self.web_searches)
         return Completion(text=self.default, cost_cents=self.cost_cents, model="fake",
-                           input_tokens=self.input_tokens, output_tokens=self.output_tokens)
+                           input_tokens=self.input_tokens, output_tokens=self.output_tokens,
+                           web_searches=self.web_searches)
 
 
 class Refusal(RuntimeError):
@@ -77,6 +86,12 @@ class Refusal(RuntimeError):
 
 class UnknownModelPrice(RuntimeError):
     """No price entry for this model. Better than silently billing it wrong."""
+
+
+# Anthropic bills server-side web search separately from tokens -- a fixed
+# rate per search, on top of whatever the surrounding call costs. Named and
+# kept beside PRICES so a repricing updates one place, not a formula.
+WEB_SEARCH_CENTS = 1.0   # $10 per 1,000 searches
 
 
 class AnthropicLLM(LLM):
@@ -131,6 +146,7 @@ class AnthropicLLM(LLM):
         # so tokens must be summed across the loop, not read off the last one.
         input_tokens = 0
         output_tokens = 0
+        web_searches = 0
         msg = None
 
         for _ in range(self.MAX_CONTINUATIONS):
@@ -149,6 +165,10 @@ class AnthropicLLM(LLM):
             cost += self._price(msg.usage, model_id)
             input_tokens += msg.usage.input_tokens
             output_tokens += msg.usage.output_tokens
+            # `server_tool_use` is absent on responses that used no server
+            # tool at all, not present-and-zero -- default at both levels.
+            stu = getattr(msg.usage, "server_tool_use", None)
+            web_searches += getattr(stu, "web_search_requests", 0) or 0
 
             # Check before reading content: a refusal can carry no text at all.
             if getattr(msg, "stop_reason", None) == "refusal":
@@ -171,6 +191,7 @@ class AnthropicLLM(LLM):
         return Completion(
             text="".join(chunks), cost_cents=cost, model=model_id, raw=msg,
             input_tokens=input_tokens, output_tokens=output_tokens,
+            web_searches=web_searches,
         )
 
 

@@ -78,16 +78,84 @@ def test_factcheck_worker_passes_the_tools_through(tmp_db, channel, fake_llm):
     assert tools[0]["name"] == "web_search"
 
 
+def _factcheck_video(tmp_db, channel):
+    """A video sitting in FACT_CHECKING with a script version, ready to tick."""
+    from sqlalchemy import select
+
+    from engine import schema
+    from engine.states import State
+    from engine.workers import topics as topics_worker
+
+    ch_id, _, _ = channel
+    topics_worker.propose_batch(ch_id, n=1)
+    v = schema.videos
+    with tmp_db.tx() as conn:
+        vid = conn.execute(select(v.c.id).limit(1)).scalar_one()
+        conn.execute(schema.script_versions.insert().values(
+            video_id=vid, n=1, source="ai_draft", body="Rome fell in 476.",
+            word_count=4, est_duration_s=2.0,
+        ))
+        conn.execute(v.update().where(v.c.id == vid).values(
+            state=State.FACT_CHECKING.value
+        ))
+    return vid
+
+
+def test_web_search_invocations_are_recorded(tmp_db, channel, fake_llm):
+    """Web searches performed during fact-checking must land in the ledger,
+    as their own attributable cost event -- not buried in the token cost."""
+    from engine import pipeline, schema
+    from engine.llm import WEB_SEARCH_CENTS
+    from engine.workers import factcheck  # noqa: F401
+
+    _factcheck_video(tmp_db, channel)
+    fake_llm.responses["fact-checking"] = '{"claims": []}'
+    fake_llm.web_searches = 2
+    pipeline.tick(limit=1)
+
+    with tmp_db.tx() as conn:
+        rows = conn.execute(schema.cost_events.select().where(
+            schema.cost_events.c.detail.like("web_search%")
+        )).all()
+
+    assert len(rows) == 1, "web search invocations must reach the cost ledger"
+    assert rows[0].detail == "web_search:2"
+    assert rows[0].cents == pytest.approx(2 * WEB_SEARCH_CENTS)
+
+
+def test_zero_web_searches_writes_no_cost_row(tmp_db, channel, fake_llm):
+    """A fact-check that performed no searches must not litter the ledger
+    with a spurious zero row -- relies on cost.record()'s early return."""
+    from engine import pipeline, schema
+    from engine.workers import factcheck  # noqa: F401
+
+    _factcheck_video(tmp_db, channel)
+    fake_llm.responses["fact-checking"] = '{"claims": []}'
+    pipeline.tick(limit=1)  # fake_llm.web_searches defaults to 0
+
+    with tmp_db.tx() as conn:
+        rows = conn.execute(schema.cost_events.select().where(
+            schema.cost_events.c.detail.like("web_search%")
+        )).all()
+
+    assert rows == []
+
+
 # --------------------------------------------------------------------------
 # pause_turn: the server-side search loop can stop mid-work
 # --------------------------------------------------------------------------
 
 
-def _msg(text: str, stop_reason: str, in_tok: int = 100, out_tok: int = 50):
+def _msg(text: str, stop_reason: str, in_tok: int = 100, out_tok: int = 50,
+         web_searches: int | None = None):
+    usage_kw = {"input_tokens": in_tok, "output_tokens": out_tok}
+    if web_searches is not None:
+        # Mirrors the real SDK shape: usage.server_tool_use.web_search_requests.
+        usage_kw["server_tool_use"] = SimpleNamespace(web_search_requests=web_searches)
     return SimpleNamespace(
         content=[SimpleNamespace(type="text", text=text)],
         stop_reason=stop_reason,
-        usage=SimpleNamespace(input_tokens=in_tok, output_tokens=out_tok),
+        usage=SimpleNamespace(**usage_kw),
     )
 
 
@@ -153,6 +221,48 @@ def test_pause_turn_accumulates_token_counts(live):
     assert len(calls) == 2, "paused turn was not resumed"
     assert out.input_tokens == 1050, "must be the sum across continuations, not the last leg"
     assert out.output_tokens == 230, "must be the sum across continuations, not the last leg"
+
+
+def test_pause_turn_accumulates_web_search_counts(live):
+    """Web search counts must accumulate across continuations, like tokens.
+
+    `Completion.raw` only ever holds the final message. Multi-continuation
+    calls are precisely the search-heavy ones, so reading the count off
+    `raw` after the loop would undercount worst exactly where it matters most.
+    """
+    responses = [
+        _msg('{"claims": [', "pause_turn", web_searches=2),
+        _msg('{"claim": "x", "verdict": "supported"}]}', "end_turn", web_searches=3),
+    ]
+    calls = []
+
+    class FakeClient:
+        class messages:  # noqa: N801
+            @staticmethod
+            def create(**kw):
+                calls.append(kw)
+                return responses[len(calls) - 1]
+
+    with patch("anthropic.Anthropic", return_value=FakeClient()):
+        out = llm_mod.AnthropicLLM().complete("check this", tools=[{"name": "web_search"}])
+
+    assert len(calls) == 2, "paused turn was not resumed"
+    assert out.web_searches == 5, "must be the sum across continuations, not the last leg"
+
+
+def test_web_searches_defaults_to_zero_without_server_tool_use(live):
+    """Most responses used no server tool, so `server_tool_use` is absent
+    entirely -- not present-and-zero. Must not raise."""
+    class FakeClient:
+        class messages:  # noqa: N801
+            @staticmethod
+            def create(**kw):
+                return _msg("{}", "end_turn")  # no web_searches kwarg -> no server_tool_use
+
+    with patch("anthropic.Anthropic", return_value=FakeClient()):
+        out = llm_mod.AnthropicLLM().complete("check this")
+
+    assert out.web_searches == 0
 
 
 def test_pause_turn_loop_is_bounded(live):

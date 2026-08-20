@@ -225,6 +225,13 @@ def test_cache_tiers_priced_at_their_own_rate():
     assert llm._price(usage, "claude-sonnet-4-6") == pytest.approx(300.0 * 1.25 + 300.0 * 0.1)
 
 
+def test_web_search_rate_is_one_cent():
+    """$10 per 1,000 searches, billed separately from tokens by Anthropic."""
+    from engine.llm import WEB_SEARCH_CENTS
+
+    assert WEB_SEARCH_CENTS == 1.0
+
+
 def test_price_without_cache_attributes_does_not_raise():
     """Not every response carries cache token counts."""
     from engine.llm import AnthropicLLM

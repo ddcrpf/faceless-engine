@@ -64,6 +64,16 @@ def check(claim: WorkClaim, *, llm=None) -> None:
             detail=out.model,
             input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
         )
+        # Anthropic bills web search separately from tokens. Its own event
+        # (rather than folded into the row above) so it's attributable --
+        # record() no-ops when out.web_searches is 0, so a search-free
+        # fact-check writes nothing extra.
+        cost.record(
+            conn, channel_id=channel_id, video_id=video_id,
+            kind="factcheck", provider="anthropic",
+            cents=out.web_searches * llm_mod.WEB_SEARCH_CENTS,
+            detail=f"web_search:{out.web_searches}",
+        )
         # Always lands at Gate 2 -- the checker advises, you decide.
         transition(conn, claim, State.SCRIPT_REVIEW)
 

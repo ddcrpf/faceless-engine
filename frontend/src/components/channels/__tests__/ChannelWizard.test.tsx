@@ -3,9 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChannelWizard from '../ChannelWizard'
 
-// vite.config.ts does not set test.globals, so RTL's auto-cleanup (which
-// checks for a global afterEach) never registers -- do it explicitly since
-// this file renders more than once.
+// RTL's global auto-cleanup now registers via vitest globals: true.
+// This explicit call is now redundant but kept for clarity since the file renders multiple times.
 afterEach(cleanup)
 
 const credential = {

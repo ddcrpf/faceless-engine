@@ -4,9 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Workspace from './Workspace'
 import { ApiError } from '../lib/api'
 
-// vite.config.ts does not set test.globals, so RTL's auto-cleanup (which
-// checks for a global afterEach) never registers -- do it explicitly or
-// each render() in this file leaks into the next test's document.
+// RTL's global auto-cleanup now registers via vitest globals: true.
+// This explicit call is now redundant but kept for clarity since the file renders multiple times.
 afterEach(cleanup)
 
 const apiMock = vi.hoisted(() => ({

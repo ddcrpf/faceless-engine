@@ -1,7 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PublicationReconciliation from './PublicationReconciliation'
+
+// RTL's global auto-cleanup now registers via vitest globals: true.
+// This explicit call is now redundant but kept for clarity during transition.
+afterEach(cleanup)
 
 const operation = {
   id: 17,

@@ -34,12 +34,18 @@ def record(
     cents: float,
     video_id: str | None = None,
     detail: str | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    model: str | None = None,
 ) -> None:
     """Record one spend event and keep videos.cost_cents in sync.
 
     `video_id` is optional: topic-batch spend belongs to a channel before any
     video exists, and some of those topics are rejected. The money was still
     spent.
+
+    `input_tokens`/`output_tokens`/`model` are optional: they only exist for
+    LLM calls. Non-LLM spend (voice, image, render) leaves them null.
     """
     if kind not in KINDS:
         log.warning("unrecognised cost kind %r (recording anyway)", kind)
@@ -52,6 +58,7 @@ def record(
         schema.cost_events.insert().values(
             channel_id=channel_id, video_id=video_id, kind=kind,
             provider=provider, cents=float(cents), detail=detail,
+            input_tokens=input_tokens, output_tokens=output_tokens, model=model,
         )
     )
     if video_id is not None:

@@ -232,3 +232,27 @@ def test_price_without_cache_attributes_does_not_raise():
     llm = AnthropicLLM()
     usage = type("U", (), {"input_tokens": 1_000_000, "output_tokens": 1_000_000})()
     assert llm._price(usage, "claude-sonnet-4-6") == pytest.approx(300.0 + 1500.0)
+
+
+# --------------------------------------------------------------------------
+# Token counts: returned by the provider on every call, previously discarded
+# --------------------------------------------------------------------------
+
+
+def test_record_persists_tokens_and_model(tmp_db, channel):
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=1.5, input_tokens=1200, output_tokens=340,
+                    model="claude-sonnet-4-6")
+        row = conn.execute(schema.cost_events.select()).first()
+    assert (row.input_tokens, row.output_tokens, row.model) == (1200, 340, "claude-sonnet-4-6")
+
+
+def test_record_tokens_and_model_default_to_null(tmp_db, channel):
+    """Non-LLM spend (voice, image, render) has no tokens -- must not become 0."""
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        cost.record(conn, channel_id=ch_id, kind="render", provider="ffmpeg", cents=1.0)
+        row = conn.execute(schema.cost_events.select()).first()
+    assert (row.input_tokens, row.output_tokens, row.model) == (None, None, None)

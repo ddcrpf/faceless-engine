@@ -81,6 +81,11 @@ class ShotPlan:
 
     shots: list[Shot]
     cost_cents: float = 0.0
+    # From the planning Completion, so the shot_plan cost event can carry them
+    # too. None (not 0) on the no-LLM fallback path, where there is no call.
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    model: str | None = None
 
 
 class Renderer(ABC):

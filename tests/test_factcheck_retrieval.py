@@ -129,6 +129,32 @@ def test_pause_turn_is_resumed_and_text_is_joined(live):
     assert len(calls[1]["messages"]) == 2
 
 
+def test_pause_turn_accumulates_token_counts(live):
+    """Completion.raw is only the final message, but every continuation is a
+    billed call. Token counts must accumulate the same way cost_cents does --
+    reading raw.usage after the loop would silently keep only the last leg.
+    """
+    responses = [
+        _msg('{"claims": [', "pause_turn", in_tok=1000, out_tok=200),
+        _msg('{"claim": "x", "verdict": "supported"}]}', "end_turn", in_tok=50, out_tok=30),
+    ]
+    calls = []
+
+    class FakeClient:
+        class messages:  # noqa: N801
+            @staticmethod
+            def create(**kw):
+                calls.append(kw)
+                return responses[len(calls) - 1]
+
+    with patch("anthropic.Anthropic", return_value=FakeClient()):
+        out = llm_mod.AnthropicLLM().complete("check this", tools=[{"name": "web_search"}])
+
+    assert len(calls) == 2, "paused turn was not resumed"
+    assert out.input_tokens == 1050, "must be the sum across continuations, not the last leg"
+    assert out.output_tokens == 230, "must be the sum across continuations, not the last leg"
+
+
 def test_pause_turn_loop_is_bounded(live):
     """A pathological search must not spin forever."""
     calls = []

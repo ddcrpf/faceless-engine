@@ -78,6 +78,7 @@ def draft(claim: WorkClaim, *, llm=None) -> None:
             conn, channel_id=row.channel_id, video_id=video_id,
             kind="script", provider="anthropic", cents=out.cost_cents,
             detail=out.model,
+            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
         )
         transition(conn, claim, State.FACT_CHECKING)
 
@@ -121,6 +122,7 @@ def revise(claim: WorkClaim, *, llm=None) -> None:
             conn, channel_id=row.channel_id, video_id=video_id,
             kind="script", provider="anthropic", cents=out.cost_cents,
             detail=f"revision ({out.model})",
+            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
         )
         transition(conn, claim, State.FACT_CHECKING)
 

@@ -464,6 +464,12 @@ cost_events = Table(
     Column("provider", String, nullable=False),  # anthropic|elevenlabs|replicate|ffmpeg
     Column("cents", Float, nullable=False),
     Column("detail", String),                    # model id, shot index, etc.
+    # Returned by the provider on every call and previously discarded. Null
+    # for non-LLM spend (voice, image, render) rather than 0, so a NULL never
+    # gets mistaken for a call that used zero tokens.
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("model", String),
     _ts("created_at", nullable=False, default=_now, index=True),
 )
 

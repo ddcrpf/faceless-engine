@@ -140,5 +140,6 @@ def voice(claim: WorkClaim) -> None:
         cost.record(
             conn, channel_id=row.channel_id, video_id=video_id,
             kind="voice", provider="elevenlabs", cents=cost_cents, detail=model_id,
+            model=model_id,
         )
         transition(conn, claim, State.VOICE_REVIEW)

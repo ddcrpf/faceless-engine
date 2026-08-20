@@ -125,6 +125,8 @@ def visualize(claim: WorkClaim) -> None:
             conn, channel_id=row.channel_id, video_id=video_id,
             kind="shot_plan", provider="anthropic", cents=plan.cost_cents,
             detail=f"{len(shots)} shots",
+            input_tokens=plan.input_tokens, output_tokens=plan.output_tokens,
+            model=plan.model,
         )
         # Clear any existing shots from a re-visualize pass
         conn.execute(
@@ -187,6 +189,7 @@ def visualize(claim: WorkClaim) -> None:
                 conn, channel_id=row.channel_id, video_id=video_id,
                 kind="image", provider="replicate",
                 cents=_REPLICATE_COST_PER_IMAGE, detail=f"shot {shot.idx}",
+                model=visual_cfg.get("model", "flux-1.1-pro"),
             )
 
     with tx() as conn:

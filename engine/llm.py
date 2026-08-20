@@ -21,6 +21,11 @@ class Completion:
     cost_cents: float = 0.0
     model: str = ""
     raw: Any = None
+    # Summed across every continuation of a multi-turn call (see
+    # AnthropicLLM.MAX_CONTINUATIONS) -- `raw` only ever holds the final
+    # message, so reading tokens from raw.usage would undercount.
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     def json(self) -> Any:
         """Parse a JSON payload out of the response, tolerating code fences."""
@@ -51,13 +56,19 @@ class FakeLLM(LLM):
     # Real calls cost money, so tests that care about the cost ledger can make
     # the fake cost money too. Defaults to free so existing tests are unchanged.
     cost_cents: float = 0.0
+    # Same idea, for tests that assert on the token counts threaded into the
+    # cost ledger. Defaults to 0 so existing tests are unchanged.
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     def complete(self, prompt: str, **kw) -> Completion:
         self.calls.append({"prompt": prompt, **kw})
         for needle, out in self.responses.items():
             if needle in prompt:
-                return Completion(text=out, cost_cents=self.cost_cents, model="fake")
-        return Completion(text=self.default, cost_cents=self.cost_cents, model="fake")
+                return Completion(text=out, cost_cents=self.cost_cents, model="fake",
+                                   input_tokens=self.input_tokens, output_tokens=self.output_tokens)
+        return Completion(text=self.default, cost_cents=self.cost_cents, model="fake",
+                           input_tokens=self.input_tokens, output_tokens=self.output_tokens)
 
 
 class Refusal(RuntimeError):
@@ -93,7 +104,10 @@ class AnthropicLLM(LLM):
             usage.input_tokens * p["in"] + usage.output_tokens * p["out"]
         ) / 1_000_000
         # Cache tiers when the response reports them: writes 1.25x input,
-        # reads 0.1x input. Not every response carries these attributes.
+        # reads 0.1x input. The 1.25x is the 5-minute-TTL write rate; the
+        # 1-hour TTL write rate is 2x. If 1h caching is ever adopted here,
+        # this rate must change too or cost is undercounted by ~37%. Not
+        # every response carries these attributes.
         cw = getattr(usage, "cache_creation_input_tokens", 0) or 0
         cr = getattr(usage, "cache_read_input_tokens", 0) or 0
         cost += (cw * p["in"] * 1.25 + cr * p["in"] * 0.1) / 1_000_000
@@ -112,6 +126,11 @@ class AnthropicLLM(LLM):
         messages: list[dict] = [{"role": "user", "content": prompt}]
         chunks: list[str] = []
         cost = 0.0
+        # Accumulated the same way `cost` is: `raw` below only ever holds the
+        # final message, but every continuation is a separately billed call,
+        # so tokens must be summed across the loop, not read off the last one.
+        input_tokens = 0
+        output_tokens = 0
         msg = None
 
         for _ in range(self.MAX_CONTINUATIONS):
@@ -128,6 +147,8 @@ class AnthropicLLM(LLM):
 
             msg = client.messages.create(**kw)
             cost += self._price(msg.usage, model_id)
+            input_tokens += msg.usage.input_tokens
+            output_tokens += msg.usage.output_tokens
 
             # Check before reading content: a refusal can carry no text at all.
             if getattr(msg, "stop_reason", None) == "refusal":
@@ -148,7 +169,8 @@ class AnthropicLLM(LLM):
             ]
 
         return Completion(
-            text="".join(chunks), cost_cents=cost, model=model_id, raw=msg
+            text="".join(chunks), cost_cents=cost, model=model_id, raw=msg,
+            input_tokens=input_tokens, output_tokens=output_tokens,
         )
 
 

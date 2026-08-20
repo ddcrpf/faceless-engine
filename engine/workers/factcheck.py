@@ -62,6 +62,7 @@ def check(claim: WorkClaim, *, llm=None) -> None:
             conn, channel_id=channel_id, video_id=video_id,
             kind="factcheck", provider="anthropic", cents=out.cost_cents,
             detail=out.model,
+            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
         )
         # Always lands at Gate 2 -- the checker advises, you decide.
         transition(conn, claim, State.SCRIPT_REVIEW)

@@ -119,6 +119,7 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
         cost.record(
             conn, channel_id=channel_id, kind="topic", provider="anthropic",
             cents=out.cost_cents, detail=f"batch {batch_id} ({kept} kept)",
+            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
         )
     return batch_id
 

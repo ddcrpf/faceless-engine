@@ -153,7 +153,10 @@ class KenBurnsRenderer(Renderer):
                 visual_prompt=desc.get("visual_prompt", ""),
                 motion=_ken_burns_motion(i, seed),
             ))
-        return ShotPlan(shots=shots, cost_cents=out.cost_cents)
+        return ShotPlan(
+            shots=shots, cost_cents=out.cost_cents,
+            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
+        )
 
     def render(self, req: RenderRequest) -> RenderResult:
         with tempfile.TemporaryDirectory() as tmp_str:

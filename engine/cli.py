@@ -63,6 +63,9 @@ def cmd_init(args) -> int:
                 schema.channels.insert().values(
                     id=args.channel, display_name=cfg["display_name"],
                     niche_key=cfg.key, platform_accounts={},
+                    # claim() filters on status=='ready'. Without this the channel is
+                    # created as 'draft' and tick() silently claims nothing.
+                    status="ready",
                 )
             )
     print(f"db ready at {db.url()}")
@@ -140,7 +143,11 @@ def cmd_demo(args) -> int:
     print()
     cmd_board(args)
     print("\nnow run:  make ui        (then open http://localhost:8000)")
-    print("Gate 1 has 4 topics waiting, Gate 2 has 2 scripts with fact-checks.")
+    counts = pipeline.board()
+    print(
+        f"Gate 1 has {counts[State.TOPIC_PROPOSED.value]} topics waiting, "
+        f"Gate 2 has {counts[State.SCRIPT_REVIEW.value]} scripts with fact-checks."
+    )
     return 0
 
 

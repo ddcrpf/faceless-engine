@@ -80,3 +80,16 @@ def test_channel_rejects_null_enabled_platform_update(client):
 
     assert response.status_code == 422
     assert "must be a list" in response.json()["detail"]
+
+
+def test_channel_detail_without_credential_keys(client, monkeypatch):
+    created = client.post("/api/channels", json=_channel_payload())
+    assert created.status_code == 201
+
+    monkeypatch.delenv("CREDENTIAL_KEYS_JSON", raising=False)
+    monkeypatch.delenv("CREDENTIAL_ACTIVE_KEY_VERSION", raising=False)
+
+    response = client.get("/api/channels/history-en")
+
+    assert response.status_code == 200
+    assert response.json()["credentials"] == {"youtube": None}

@@ -16,6 +16,7 @@ from engine.channel_platforms import (
     PlatformConfigurationError,
     validate_enabled_platforms,
 )
+from engine.credential_crypto import CredentialKeyError
 from engine.credentials import CredentialService
 from engine.db import tx
 from engine.pipeline import clear_channel_holds
@@ -131,9 +132,14 @@ def get_channel(channel_id: str):
     with tx() as conn:
         row = _channel_or_404(conn, channel_id)
     result = _serialize(row)
-    result["credentials"] = {
-        "youtube": CredentialService().credential_status(channel_id, "youtube")
-    }
+    try:
+        youtube_status = CredentialService().credential_status(channel_id, "youtube")
+    except CredentialKeyError:
+        # Encryption keys are deployment configuration. Their absence makes
+        # credentials unreadable, not the channel unviewable -- degrade to the
+        # same "no credential" shape the frontend already handles.
+        youtube_status = None
+    result["credentials"] = {"youtube": youtube_status}
     result["preflight"] = [problem.__dict__ for problem in preflight.run(channel_id)]
     return result
 

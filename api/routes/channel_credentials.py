@@ -19,6 +19,7 @@ from engine.credentials import (
 )
 from engine.db import tx
 from engine.platforms.youtube import YouTubeClient, YouTubeCredentialError, YouTubeIdentityMismatch
+from engine.spend import DryRunViolation
 
 router = APIRouter(dependencies=[require_auth])
 log = logging.getLogger(__name__)
@@ -190,6 +191,10 @@ def verify_youtube(channel_id: str):
     _require_channel(channel_id)
     try:
         YouTubeClient.for_channel(channel_id).verify_identity()
+    except DryRunViolation as exc:
+        # Dry-run is the safe default everywhere but production. Refusing to
+        # spend is expected behaviour, not a server fault.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (CredentialUnavailable, YouTubeCredentialError, YouTubeIdentityMismatch) as exc:
         log.warning("youtube verification failed for %s: %s", channel_id, type(exc).__name__)
         raise HTTPException(409, "YouTube identity verification failed") from None

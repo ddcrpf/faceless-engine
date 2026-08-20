@@ -2,6 +2,7 @@ import base64
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from engine import cli, schema
@@ -29,6 +30,38 @@ def _key(byte: int) -> str:
 @pytest.fixture()
 def cipher():
     return CredentialCipher.from_strings({"v1": _key(1)}, "v1")
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """TestClient with a channel and credential keys set, for route-level tests.
+
+    Keyed to match the `cipher` fixture (version "v1", byte 1) so credentials
+    seeded directly via CredentialService(cipher) are readable by the route's
+    own CredentialService().
+    """
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'creds_api.db'}")
+    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": _key(1)}))
+    monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
+
+    from engine import db
+    from engine import niche as niche_mod
+    db.reset_engine()
+    db.create_all()
+
+    cfg = niche_mod.load("history-animation")
+    niche_mod.snapshot(cfg)
+    with db.tx() as conn:
+        conn.execute(schema.channels.insert().values(
+            id="ch1", display_name="Test Channel", niche_key=cfg.key,
+            platform_accounts={},
+        ))
+
+    from api.app import app
+    with TestClient(app, raise_server_exceptions=True) as c:
+        yield c
+    db.reset_engine()
 
 
 def _seed_youtube_credential(cipher):
@@ -324,3 +357,16 @@ def test_identity_mismatch_stops_before_upload(tmp_db, channel, cipher, tmp_path
     with pytest.raises(YouTubeIdentityMismatch, match="registered account"):
         client.upload(video, UploadMetadata(title="Title", description="Description"))
     assert transport.upload_calls == []
+
+
+def test_verify_without_live_mode_returns_409(client, cipher, monkeypatch):
+    monkeypatch.delenv("ENGINE_LIVE", raising=False)
+    # A real (but unverified) credential must exist so the route reaches
+    # GoogleYouTubeTransport's spend guard instead of failing earlier on a
+    # missing credential -- that's what exercises the DryRunViolation path.
+    _seed_youtube_credential(cipher)
+
+    resp = client.post("/api/channels/ch1/credentials/youtube/verify")
+
+    assert resp.status_code == 409
+    assert "live" in resp.json()["detail"].lower()

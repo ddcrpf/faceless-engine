@@ -4,7 +4,7 @@ import TopNav from '../components/layout/TopNav'
 import StatusBadge from '../components/ui/StatusBadge'
 import AudioPlayer from '../components/ui/AudioPlayer'
 import VideoPlayer from '../components/ui/VideoPlayer'
-import PipelineProgress from '../components/ui/PipelineProgress'
+import VideoStatus from '../components/ui/VideoStatus'
 import PlatformIcon from '../components/ui/PlatformIcon'
 import { api, ApiError, VideoSummary } from '../lib/api'
 
@@ -102,7 +102,7 @@ export default function Workspace() {
 
       <div className="px-margin-page py-stack-lg border-b border-outline-variant/30 bg-surface-container-lowest">
         <h1 className="font-headline-lg text-headline-lg text-ink">{video.title}</h1>
-        <PipelineProgress currentState={video.state} />
+        <VideoStatus video={video} />
       </div>
 
       <div className="flex-1 px-margin-page py-stack-lg bg-surface">

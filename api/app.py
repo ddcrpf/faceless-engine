@@ -20,9 +20,11 @@ from api.routes import (
     calendar,
     channel_credentials,
     channels,
+    costs,
     gates,
     metrics,
     ops,
+    pipeline,
     publication_ops,
 )
 
@@ -38,6 +40,8 @@ app.add_middleware(
 
 app.include_router(auth.router, prefix="/api/auth")
 app.include_router(board.router, prefix="/api")
+app.include_router(pipeline.router, prefix="/api")
+app.include_router(costs.router, prefix="/api")
 app.include_router(calendar.router, prefix="/api")
 app.include_router(gates.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")

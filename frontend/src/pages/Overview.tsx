@@ -5,10 +5,9 @@ import PublicationReconciliation from '../components/ops/PublicationReconciliati
 import MetricCard from '../components/ui/MetricCard'
 import ProductionCalendar from '../components/ui/ProductionCalendar'
 import StatusBadge from '../components/ui/StatusBadge'
+import CostPanel from '../components/ui/CostPanel'
 import { api } from '../lib/api'
-import type { VideoSummary, BoardCounts, FailedVideo } from '../lib/api'
-
-const GATE_STATES = ['topic_proposed', 'script_review', 'voice_review', 'render_review']
+import type { VideoSummary, CostBreakdown, FailedVideo } from '../lib/api'
 
 function formatWaitingSince(updatedAt: string): string {
   const diff = Date.now() - new Date(updatedAt).getTime()
@@ -23,24 +22,26 @@ export default function Overview() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [videos, setVideos] = useState<VideoSummary[]>([])
-  const [board, setBoard] = useState<BoardCounts>({ counts: {} })
   const [failed, setFailed] = useState<FailedVideo[]>([])
   const [publishedMTD, setPublishedMTD] = useState(0)
+  const [costs, setCosts] = useState<CostBreakdown>({
+    total_cents: 0, by_provider: [], by_stage: [], by_channel: [], by_video: [], recent: [],
+  })
 
   useEffect(() => {
-    Promise.all([api.board(), api.videos(), api.opsFailed(), api.calendar()])
-      .then(([b, v, f, cal]) => {
-        setBoard(b)
+    Promise.all([api.videos(), api.opsFailed(), api.calendar(), api.costs()])
+      .then(([v, f, cal, costData]) => {
         setVideos(v)
         setFailed(f)
         // board.counts['published'] is all-time, so it can't back an MTD figure.
         setPublishedMTD(cal.events.filter(e => e.kind === 'published').length)
+        setCosts(costData)
       })
       .catch(err => setError(String(err)))
       .finally(() => setLoading(false))
   }, [])
 
-  const pendingApprovals = videos.filter(v => GATE_STATES.includes(v.state))
+  const pendingApprovals = videos.filter(v => v.health === 'waiting')
   const needsAttention = [...pendingApprovals].sort(
     (a, b) => new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()
   )
@@ -48,11 +49,6 @@ export default function Overview() {
     v => Date.now() - new Date(v.updated_at).getTime() > 86_400_000
   ).length
   const inProgress = videos.length - pendingApprovals.length
-  const publishedTotal = board.counts['published'] ?? 0
-  const systemHealthValue =
-    failed.length === 0
-      ? '100%'
-      : `${Math.round(100 - (failed.length / Math.max(videos.length, 1)) * 100)}%`
 
   if (loading) {
     return (
@@ -101,28 +97,11 @@ export default function Overview() {
             label="Published (MTD)"
             value={publishedMTD}
             icon="publish"
-            trend={{
-              icon: 'horizontal_rule',
-              text: `${publishedTotal} all time`,
-              tone: 'neutral',
-            }}
-          />
-          <MetricCard
-            label="System Health"
-            value={systemHealthValue}
-            icon="health_and_safety"
-            valueTone={failed.length > 0 ? 'attention' : undefined}
-            trend={
-              failed.length === 0
-                ? { icon: 'cloud_done', text: 'All nodes stable', tone: 'positive' }
-                : {
-                    icon: 'error',
-                    text: `${failed.length} failed`,
-                    tone: 'attention',
-                  }
-            }
+            trend={{ icon: 'calendar_month', text: 'This month', tone: 'neutral' }}
           />
         </div>
+
+        <CostPanel costs={costs} />
 
         <ProductionCalendar />
 

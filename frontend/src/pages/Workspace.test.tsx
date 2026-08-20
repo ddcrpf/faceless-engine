@@ -11,6 +11,7 @@ afterEach(cleanup)
 const apiMock = vi.hoisted(() => ({
   videos: vi.fn(),
   asset: vi.fn(),
+  pipelineShape: vi.fn(),
 }))
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
@@ -26,6 +27,15 @@ const video = {
   updated_at: '2026-08-01T00:00:00Z',
   title: 'Test Video',
   connected_platforms: [],
+  cost_cents: 0,
+  health: 'waiting' as const,
+  phase: 'ready',
+  attempts: 0,
+  blocked_reason: null,
+  next_attempt_at: null,
+  next_gate: null,
+  eta_seconds: null,
+  eta_confidence: 'none' as const,
 }
 
 function renderWorkspace() {
@@ -42,6 +52,7 @@ describe('Workspace render-asset states', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     apiMock.videos.mockResolvedValue([video])
+    apiMock.pipelineShape.mockResolvedValue({ phases: [], gates: {}, terminal: [] })
   })
 
   it('plays the render when the asset loads (ok)', async () => {

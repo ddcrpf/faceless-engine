@@ -13,6 +13,36 @@ export interface VideoSummary {
   updated_at: string
   title: string
   connected_platforms: string[]
+  cost_cents: number
+  health: 'blocked' | 'held' | 'waiting' | 'working' | 'idle'
+  phase: string
+  attempts: number
+  blocked_reason: string | null
+  next_attempt_at: string | null
+  next_gate: string | null
+  eta_seconds: number | null
+  eta_confidence: 'none' | 'low' | 'medium' | 'high'
+}
+
+export interface PipelinePhase {
+  key: string
+  label: string
+  states: string[]
+}
+
+export interface PipelineShape {
+  phases: PipelinePhase[]
+  gates: Record<string, string>
+  terminal: string[]
+}
+
+export interface CostBreakdown {
+  total_cents: number
+  by_provider: { provider: string; cents: number; calls: number }[]
+  by_stage: { kind: string; cents: number; calls: number; mean_cents: number }[]
+  by_channel: { channel_id: string; cents: number }[]
+  by_video: { video_id: string; title: string; cents: number }[]
+  recent: { created_at: string; provider: string; kind: string; cents: number }[]
 }
 
 export interface FactCheck {
@@ -275,6 +305,8 @@ export const api = {
   // Board
   board: () => apiFetch<BoardCounts>('/api/board'),
   videos: () => apiFetch<VideoSummary[]>('/api/videos'),
+  pipelineShape: () => apiFetch<PipelineShape>('/api/pipeline/shape'),
+  costs: () => apiFetch<CostBreakdown>('/api/costs'),
   calendar: (month?: string) =>
     apiFetch<CalendarResponse>(`/api/calendar${month ? `?month=${month}` : ''}`),
 

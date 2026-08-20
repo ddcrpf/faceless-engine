@@ -119,6 +119,18 @@ def test_board_returns_counts(client):
     assert isinstance(body["counts"], dict)
 
 
+def test_pipeline_shape_is_derived_from_the_state_machine(client):
+    response = client.get("/api/pipeline/shape")
+
+    assert response.status_code == 200
+    body = response.json()
+    served = [state for phase in body["phases"] for state in phase["states"]]
+    from engine.states import GATES
+
+    assert sorted(served) == sorted(state.value for state in State)
+    assert set(body["gates"]) == {state.value for state in GATES}
+
+
 def test_videos_projection_carries_connected_platforms(seeded_channel):
     # /api/videos derives platforms from channel_credentials (the row that is
     # actually maintained), not the channels.platform_accounts column, which
@@ -136,6 +148,70 @@ def test_videos_projection_carries_connected_platforms(seeded_channel):
     assert resp.status_code == 200
     video = next(v for v in resp.json() if v["id"] == video_id)
     assert video["connected_platforms"] == ["youtube"]
+
+
+def test_videos_projection_reports_a_blocked_video_without_an_eta(seeded_channel):
+    c, channel_id = seeded_channel
+    from engine import db
+
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == video_id)
+            .values(
+                state=State.VISUALIZING.value,
+                attempts=3,
+                last_error="Replicate 402 Payment Required",
+            )
+        )
+
+    response = c.get("/api/videos")
+
+    video = next(row for row in response.json() if row["id"] == video_id)
+    assert video["health"] == "blocked"
+    assert video["eta_seconds"] is None
+    assert "402" in video["blocked_reason"]
+
+
+def test_costs_groups_stages_with_mean_cost(seeded_channel):
+    c, channel_id = seeded_channel
+    from engine import cost, db
+
+    with db.tx() as conn:
+        cost.record(
+            conn,
+            channel_id=channel_id,
+            kind="factcheck",
+            provider="anthropic",
+            cents=100.0,
+        )
+        cost.record(
+            conn,
+            channel_id=channel_id,
+            kind="factcheck",
+            provider="anthropic",
+            cents=120.0,
+        )
+
+    response = c.get("/api/costs")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["by_stage"][0] == {
+        "kind": "factcheck",
+        "cents": 220.0,
+        "calls": 2,
+        "mean_cents": 110.0,
+    }
+
+
+def test_costs_is_zeroed_when_the_ledger_is_empty(client):
+    body = client.get("/api/costs").json()
+
+    assert body["total_cents"] == 0.0
+    assert body["by_provider"] == []
+    assert body["by_stage"] == []
 
 
 def test_gate1_returns_topic_proposed(seeded_channel):

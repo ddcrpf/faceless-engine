@@ -64,9 +64,17 @@ class Refusal(RuntimeError):
     """The model declined the request. Not retryable with the same prompt."""
 
 
+class UnknownModelPrice(RuntimeError):
+    """No price entry for this model. Better than silently billing it wrong."""
+
+
 class AnthropicLLM(LLM):
-    # Prices in cents per 1M tokens. Update when you pick your models.
-    PRICES = {"in": 300.0, "out": 1500.0}
+    # Cents per 1M tokens, per model. A missing entry raises rather than
+    # falling back: a wrong cost is worse than a loud failure, because budget
+    # caps get built on these numbers.
+    PRICES = {
+        "claude-sonnet-4-6": {"in": 300.0, "out": 1500.0},
+    }
 
     #: A server-side tool (web search) runs its own loop and may stop with
     #: `pause_turn` when it hits the iteration limit. Resending continues it.
@@ -76,11 +84,20 @@ class AnthropicLLM(LLM):
     def __init__(self, model: str = "claude-sonnet-4-6") -> None:
         self.model = model
 
-    def _price(self, usage) -> float:
-        return (
-            usage.input_tokens * self.PRICES["in"]
-            + usage.output_tokens * self.PRICES["out"]
+    def _price(self, usage, model_id: str) -> float:
+        try:
+            p = self.PRICES[model_id]
+        except KeyError as exc:
+            raise UnknownModelPrice(model_id) from exc
+        cost = (
+            usage.input_tokens * p["in"] + usage.output_tokens * p["out"]
         ) / 1_000_000
+        # Cache tiers when the response reports them: writes 1.25x input,
+        # reads 0.1x input. Not every response carries these attributes.
+        cw = getattr(usage, "cache_creation_input_tokens", 0) or 0
+        cr = getattr(usage, "cache_read_input_tokens", 0) or 0
+        cost += (cw * p["in"] * 1.25 + cr * p["in"] * 0.1) / 1_000_000
+        return cost
 
     def complete(self, prompt: str, *, system=None, model=None, temperature=0.8,
                  max_tokens=4000, tools=None) -> Completion:
@@ -110,7 +127,7 @@ class AnthropicLLM(LLM):
                 kw["tools"] = tools
 
             msg = client.messages.create(**kw)
-            cost += self._price(msg.usage)
+            cost += self._price(msg.usage, model_id)
 
             # Check before reading content: a refusal can carry no text at all.
             if getattr(msg, "stop_reason", None) == "refusal":

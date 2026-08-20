@@ -186,3 +186,49 @@ def test_pipeline_records_spend_for_every_llm_step(tmp_db, channel, fake_llm, em
     assert "topic" in kinds, "topic batch spend not recorded"
     assert "script" in kinds, "script draft spend not recorded"
     assert "factcheck" in kinds, "fact-check spend not recorded"
+
+
+# --------------------------------------------------------------------------
+# Per-model pricing: a flat rate silently mispriced every non-default model
+# --------------------------------------------------------------------------
+
+
+def test_unknown_model_raises_rather_than_mispricing():
+    """A wrong cost is worse than a loud failure -- budget caps sit on this number."""
+    from engine.llm import AnthropicLLM, UnknownModelPrice
+
+    llm = AnthropicLLM()
+    usage = type("U", (), {"input_tokens": 1000, "output_tokens": 100})()
+    with pytest.raises(UnknownModelPrice):
+        llm._price(usage, "some-unpriced-model")
+
+
+def test_price_uses_the_model_specific_rate():
+    from engine.llm import AnthropicLLM
+
+    llm = AnthropicLLM()
+    usage = type("U", (), {"input_tokens": 1_000_000, "output_tokens": 0})()
+    assert llm._price(usage, "claude-sonnet-4-6") == 300.0
+
+
+def test_cache_tiers_priced_at_their_own_rate():
+    """Cache writes at 1.25x the input rate, cache reads at 0.1x."""
+    from engine.llm import AnthropicLLM
+
+    llm = AnthropicLLM()
+    usage = type("U", (), {
+        "input_tokens": 0, "output_tokens": 0,
+        "cache_creation_input_tokens": 1_000_000,
+        "cache_read_input_tokens": 1_000_000,
+    })()
+    # 1_000_000 * 300.0 * 1.25 / 1e6 + 1_000_000 * 300.0 * 0.1 / 1e6
+    assert llm._price(usage, "claude-sonnet-4-6") == pytest.approx(300.0 * 1.25 + 300.0 * 0.1)
+
+
+def test_price_without_cache_attributes_does_not_raise():
+    """Not every response carries cache token counts."""
+    from engine.llm import AnthropicLLM
+
+    llm = AnthropicLLM()
+    usage = type("U", (), {"input_tokens": 1_000_000, "output_tokens": 1_000_000})()
+    assert llm._price(usage, "claude-sonnet-4-6") == pytest.approx(300.0 + 1500.0)

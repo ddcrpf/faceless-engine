@@ -6,14 +6,20 @@ import AudioPlayer from '../components/ui/AudioPlayer'
 import VideoPlayer from '../components/ui/VideoPlayer'
 import PipelineProgress from '../components/ui/PipelineProgress'
 import PlatformIcon from '../components/ui/PlatformIcon'
-import { api, VideoSummary } from '../lib/api'
+import { api, ApiError, VideoSummary } from '../lib/api'
 
-async function tryAsset(videoId: string, kind: string): Promise<string | null> {
+type AssetResult =
+  | { kind: 'ok'; url: string }
+  | { kind: 'absent' }
+  | { kind: 'error'; message: string }
+
+async function tryAsset(videoId: string, assetKind: string): Promise<AssetResult> {
   try {
-    const result = await api.asset(videoId, kind)
-    return result.url
-  } catch {
-    return null
+    const r = await api.asset(videoId, assetKind)
+    return { kind: 'ok', url: r.url }
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return { kind: 'absent' }
+    return { kind: 'error', message: String(err) }
   }
 }
 
@@ -22,8 +28,8 @@ export default function Workspace() {
   const navigate = useNavigate()
 
   const [video, setVideo] = useState<VideoSummary | null>(null)
-  const [renderUrl, setRenderUrl] = useState<string | null>(null)
-  const [audioUrl, setAudioUrl] = useState<string | null>(null)
+  const [renderAsset, setRenderAsset] = useState<AssetResult>({ kind: 'absent' })
+  const [audioAsset, setAudioAsset] = useState<AssetResult>({ kind: 'absent' })
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
 
@@ -42,8 +48,8 @@ export default function Workspace() {
           setNotFound(true)
         } else {
           setVideo(found)
-          setRenderUrl(render)
-          setAudioUrl(audio)
+          setRenderAsset(render)
+          setAudioAsset(audio)
         }
       } catch {
         setNotFound(true)
@@ -106,9 +112,20 @@ export default function Workspace() {
           <div className="lg:col-span-8 space-y-6">
             <div>
               <h2 className="font-headline-md text-headline-md text-on-surface mb-3">Canvas Preview</h2>
-              {renderUrl ? (
+              {renderAsset.kind === 'ok' ? (
                 <div className="rounded-lg overflow-hidden border border-outline-variant">
-                  <VideoPlayer src={renderUrl} />
+                  <VideoPlayer src={renderAsset.url} />
+                </div>
+              ) : renderAsset.kind === 'error' ? (
+                <div
+                  role="alert"
+                  className="aspect-video bg-error-container/20 flex flex-col items-center justify-center rounded-lg border border-error/30 gap-2 text-center px-4"
+                >
+                  <span className="material-symbols-outlined text-4xl text-error">error</span>
+                  <p className="text-sm font-medium text-on-error-container">
+                    Asset exists but could not be loaded
+                  </p>
+                  <p className="text-xs text-error">{renderAsset.message}</p>
                 </div>
               ) : (
                 <div className="aspect-video bg-surface-container flex flex-col items-center justify-center rounded-lg border border-outline-variant gap-2">
@@ -118,10 +135,25 @@ export default function Workspace() {
               )}
             </div>
 
-            {audioUrl && (
+            {audioAsset.kind === 'ok' && (
               <div>
                 <h2 className="font-headline-md text-headline-md text-on-surface mb-3">Voice Track</h2>
-                <AudioPlayer src={audioUrl} />
+                <AudioPlayer src={audioAsset.url} />
+              </div>
+            )}
+
+            {audioAsset.kind === 'error' && (
+              <div>
+                <h2 className="font-headline-md text-headline-md text-on-surface mb-3">Voice Track</h2>
+                <div
+                  role="alert"
+                  className="rounded-lg border border-error/30 bg-error-container/20 px-4 py-3 flex items-center gap-2"
+                >
+                  <span className="material-symbols-outlined text-error">error</span>
+                  <p className="text-sm text-on-error-container">
+                    Asset exists but could not be loaded
+                  </p>
+                </div>
               </div>
             )}
           </div>

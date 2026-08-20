@@ -222,6 +222,16 @@ export interface CalendarResponse {
 
 // --- Fetch helper ---
 
+// Carries the HTTP status alongside the message so callers can distinguish
+// e.g. a 404 (resource absent) from a 503 (backend unreachable) without
+// parsing the message string. Does not override `name`, so String(err)
+// stays identical to a plain Error for the many callers that just stringify.
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'include', ...init })
   if (res.status === 401) {
@@ -230,7 +240,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const text = await res.text()
-    throw new Error(`${res.status}: ${text}`)
+    throw new ApiError(res.status, `${res.status}: ${text}`)
   }
   return res.json() as Promise<T>
 }

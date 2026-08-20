@@ -92,4 +92,44 @@ def test_channel_detail_without_credential_keys(client, monkeypatch):
     response = client.get("/api/channels/history-en")
 
     assert response.status_code == 200
-    assert response.json()["credentials"] == {"youtube": None}
+    assert response.json()["credentials"] == {"available": False}
+
+
+def _import_youtube_credential(client, channel_id):
+    return client.post(
+        f"/api/channels/{channel_id}/credentials/youtube/import",
+        json={
+            "client_id": "client-id",
+            "client_secret": "client-secret",
+            "refresh_token": "refresh-token",
+            "project_id": "project-1",
+            "account_id": "UC123",
+        },
+    )
+
+
+def test_unreadable_credentials_are_not_mistaken_for_absent_credentials(client, monkeypatch):
+    # niche_key is exclusive to one non-archived channel, so both cases below
+    # share a single channel rather than creating a second one.
+    created = client.post("/api/channels", json=_channel_payload())
+    assert created.status_code == 201
+
+    # Case (a): channel with no credential row at all, keys present.
+    absent = client.get("/api/channels/history-en")
+    assert absent.status_code == 200
+
+    # Case (b): channel WITH a credential row, but keys unset at read time.
+    imported = _import_youtube_credential(client, "history-en")
+    assert imported.status_code == 200
+
+    monkeypatch.delenv("CREDENTIAL_KEYS_JSON", raising=False)
+    monkeypatch.delenv("CREDENTIAL_ACTIVE_KEY_VERSION", raising=False)
+    unreadable = client.get("/api/channels/history-en")
+    assert unreadable.status_code == 200
+
+    # The two situations are meaningfully different -- a working credential
+    # this deployment cannot decrypt vs. no credential ever configured -- so
+    # their response bodies must not collapse to the same shape.
+    assert absent.json()["credentials"] != unreadable.json()["credentials"]
+    assert absent.json()["credentials"] == {"youtube": None}
+    assert unreadable.json()["credentials"] == {"available": False}

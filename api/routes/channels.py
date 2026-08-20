@@ -134,12 +134,15 @@ def get_channel(channel_id: str):
     result = _serialize(row)
     try:
         youtube_status = CredentialService().credential_status(channel_id, "youtube")
+        result["credentials"] = {"youtube": youtube_status}
     except CredentialKeyError:
         # Encryption keys are deployment configuration. Their absence makes
-        # credentials unreadable, not the channel unviewable -- degrade to the
-        # same "no credential" shape the frontend already handles.
-        youtube_status = None
-    result["credentials"] = {"youtube": youtube_status}
+        # credentials unreadable, not the channel unviewable -- but it must
+        # NOT collapse to the same {"youtube": None} shape as "no credential
+        # was ever configured": that would report a confident "not connected"
+        # when the truth is "we cannot tell". Use a distinct key so callers
+        # can't mistake "unreadable" for "absent".
+        result["credentials"] = {"available": False}
     result["preflight"] = [problem.__dict__ for problem in preflight.run(channel_id)]
     return result
 

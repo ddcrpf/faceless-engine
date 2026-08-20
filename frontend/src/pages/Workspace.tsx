@@ -94,7 +94,7 @@ export default function Workspace() {
     )
   }
 
-  const platforms = video.platform_accounts ? Object.keys(video.platform_accounts) : []
+  const platforms = video.connected_platforms
 
   return (
     <div className="flex flex-col h-full overflow-auto">

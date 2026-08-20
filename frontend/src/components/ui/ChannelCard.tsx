@@ -13,7 +13,7 @@ interface ChannelCardProps {
 export default function ChannelCard({ channel, onSetup, onPause, onResume, onArchive }: ChannelCardProps) {
   const [expanded, setExpanded] = useState(false)
 
-  const platforms = channel.platform_accounts ? Object.keys(channel.platform_accounts) : []
+  const platforms = channel.connected_platforms
   const platformCount = platforms.length
   const createdDate = new Date(channel.created_at).toLocaleDateString()
 
@@ -101,8 +101,7 @@ export default function ChannelCard({ channel, onSetup, onPause, onResume, onArc
                 <div key={platform} className="flex items-center gap-2 text-sm">
                   <PlatformIcon platform={platform} size={14} />
                   <span className="text-on-surface-variant font-mono text-xs truncate">
-                    {typeof channel.platform_accounts?.[platform] === 'string'
-                      ? String(channel.platform_accounts?.[platform]) : 'Configured'}
+                    Connected
                   </span>
                 </div>
               ))}

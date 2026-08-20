@@ -7,7 +7,7 @@ interface KanbanCardProps {
   channelName: string
   state: string
   formKey: string
-  platformAccounts: Record<string, string> | null
+  connectedPlatforms: string[]
   updatedAt: string
   channelColor: string
   onClick?: () => void
@@ -18,11 +18,11 @@ export default function KanbanCard({
   channelName,
   state,
   formKey,
-  platformAccounts,
+  connectedPlatforms,
   channelColor,
   onClick,
 }: KanbanCardProps) {
-  const platforms = platformAccounts ? Object.keys(platformAccounts) : []
+  const platforms = connectedPlatforms
 
   return (
     <div

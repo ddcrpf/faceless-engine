@@ -26,7 +26,7 @@ const video = {
   channel_name: 'Test Channel',
   updated_at: '2026-08-01T00:00:00Z',
   title: 'Test Video',
-  platform_accounts: {},
+  connected_platforms: [],
 }
 
 function renderWorkspace() {

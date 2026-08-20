@@ -12,7 +12,7 @@ export interface VideoSummary {
   channel_name: string
   updated_at: string
   title: string
-  platform_accounts: Record<string, string> | null
+  connected_platforms: string[]
 }
 
 export interface FactCheck {
@@ -96,7 +96,7 @@ export interface Channel {
   cadence: Record<string, unknown>
   monthly_budget_cents: number | null
   storage_prefix: string | null
-  platform_accounts: Record<string, unknown> | null
+  connected_platforms: string[]
   created_at: string
 }
 

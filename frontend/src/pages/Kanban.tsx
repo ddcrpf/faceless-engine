@@ -193,7 +193,7 @@ export default function Kanban() {
                       channelName={v.channel_name}
                       state={v.state}
                       formKey={v.form_key}
-                      platformAccounts={v.platform_accounts}
+                      connectedPlatforms={v.connected_platforms}
                       updatedAt={v.updated_at}
                       channelColor={channelColor(v.channel_id)}
                       isDraggable={v.state in GATE_DROP_TARGETS}

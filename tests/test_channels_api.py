@@ -108,6 +108,39 @@ def _import_youtube_credential(client, channel_id):
     )
 
 
+def test_connected_platforms_reflects_credentials(client):
+    # channel_credentials.status defaults to "connected", not "active" -- a
+    # filter on status == "active" would match nothing here and silently
+    # reproduce the zero-forever bug. This seeds a row without overriding
+    # status, so the assertion only passes if the derivation ignores the
+    # status vocabulary and keys off revoked_at instead.
+    created = client.post("/api/channels", json=_channel_payload())
+    assert created.status_code == 201
+    assert created.json()["connected_platforms"] == []
+
+    imported = _import_youtube_credential(client, "history-en")
+    assert imported.status_code == 200
+
+    listed = client.get("/api/channels")
+    assert listed.status_code == 200
+    channel = next(c for c in listed.json() if c["id"] == "history-en")
+    assert channel["connected_platforms"] == ["youtube"]
+
+
+def test_revoked_credential_is_not_a_connected_platform(client):
+    created = client.post("/api/channels", json=_channel_payload())
+    assert created.status_code == 201
+    imported = _import_youtube_credential(client, "history-en")
+    assert imported.status_code == 200
+
+    revoked = client.post("/api/channels/history-en/credentials/youtube/revoke")
+    assert revoked.status_code == 200
+
+    listed = client.get("/api/channels")
+    channel = next(c for c in listed.json() if c["id"] == "history-en")
+    assert channel["connected_platforms"] == []
+
+
 def test_unreadable_credentials_are_not_mistaken_for_absent_credentials(client, monkeypatch):
     # niche_key is exclusive to one non-archived channel, so both cases below
     # share a single channel rather than creating a second one.

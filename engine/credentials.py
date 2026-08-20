@@ -294,3 +294,31 @@ class CredentialService:
         return self.cipher.decrypt(
             channel_id, "youtube-oauth-attempt", self._payload(row)
         )
+
+
+def connected_platforms_by_channel(conn, channel_ids) -> dict[str, list[str]]:
+    """Group platforms with a live credential, keyed by channel_id.
+
+    channels.platform_accounts is written once as {} at channel creation and
+    never updated, so it cannot be used to answer "what's connected". This
+    reads the table that is actually maintained. status defaults to
+    "connected" (not "active") and isn't a reliable filter on its own --
+    revoked_at IS NULL is the one column the revoke flow always sets, so it's
+    the authoritative "still connected" test regardless of status vocabulary.
+    """
+    ids = list(channel_ids)
+    if not ids:
+        return {}
+    rows = conn.execute(
+        select(
+            schema.channel_credentials.c.channel_id,
+            schema.channel_credentials.c.platform,
+        ).where(
+            schema.channel_credentials.c.channel_id.in_(ids),
+            schema.channel_credentials.c.revoked_at.is_(None),
+        )
+    ).all()
+    result: dict[str, list[str]] = {}
+    for row in rows:
+        result.setdefault(row.channel_id, []).append(row.platform)
+    return result

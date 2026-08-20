@@ -119,6 +119,25 @@ def test_board_returns_counts(client):
     assert isinstance(body["counts"], dict)
 
 
+def test_videos_projection_carries_connected_platforms(seeded_channel):
+    # /api/videos derives platforms from channel_credentials (the row that is
+    # actually maintained), not the channels.platform_accounts column, which
+    # is written once as {} at channel creation and never updated again.
+    c, channel_id = seeded_channel
+    from engine import db
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(schema.channel_credentials.insert().values(
+            channel_id=channel_id, platform="youtube",
+            ciphertext=b"x", nonce=b"y", key_version="v1",
+        ))
+
+    resp = c.get("/api/videos")
+    assert resp.status_code == 200
+    video = next(v for v in resp.json() if v["id"] == video_id)
+    assert video["connected_platforms"] == ["youtube"]
+
+
 def test_gate1_returns_topic_proposed(seeded_channel):
     c, channel_id = seeded_channel
     from engine import db

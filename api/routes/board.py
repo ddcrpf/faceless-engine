@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from api.deps import require_auth
 from engine import pipeline, schema
+from engine.credentials import connected_platforms_by_channel
 from engine.db import tx
 from engine.states import State
 
@@ -38,10 +39,13 @@ def get_videos():
                 v.c.updated_at,
                 t.c.title,
                 c.c.display_name.label("channel_name"),
-                c.c.platform_accounts,
             )
             .select_from(v.join(t, v.c.topic_id == t.c.id).join(c, v.c.channel_id == c.c.id))
             .where(v.c.state.notin_(_SKIP))
             .order_by(v.c.updated_at.desc())
         ).all()
-    return [_serialize(r) for r in rows]
+        connected = connected_platforms_by_channel(conn, {r.channel_id for r in rows})
+    return [
+        {**_serialize(r), "connected_platforms": connected.get(r.channel_id, [])}
+        for r in rows
+    ]

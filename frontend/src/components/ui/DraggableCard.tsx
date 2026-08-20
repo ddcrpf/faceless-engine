@@ -8,7 +8,7 @@ interface DraggableCardProps {
   channelName: string
   state: string
   formKey: string
-  platformAccounts: Record<string, string> | null
+  connectedPlatforms: string[]
   updatedAt: string
   channelColor: string
   isDraggable: boolean

@@ -17,7 +17,7 @@ from engine.channel_platforms import (
     validate_enabled_platforms,
 )
 from engine.credential_crypto import CredentialKeyError
-from engine.credentials import CredentialService
+from engine.credentials import CredentialService, connected_platforms_by_channel
 from engine.db import tx
 from engine.pipeline import clear_channel_holds
 
@@ -69,6 +69,17 @@ def _serialize(row) -> dict:
     return result
 
 
+def _serialize_channel(conn, row) -> dict:
+    """Single-channel serialization with connected_platforms attached.
+
+    Single-row wrapper around connected_platforms_by_channel so every
+    endpoint that returns one channel agrees with the list endpoint on what
+    "connected" means, instead of each reinventing the query.
+    """
+    connected = connected_platforms_by_channel(conn, [row.id])
+    return {**_serialize(row), "connected_platforms": connected.get(row.id, [])}
+
+
 def _channel_or_404(conn, channel_id: str):
     row = conn.execute(
         select(schema.channels).where(schema.channels.c.id == channel_id)
@@ -92,7 +103,11 @@ def _assert_niche_available(conn, niche_key: str) -> None:
 def get_channels():
     with tx() as conn:
         rows = conn.execute(select(schema.channels)).all()
-    return [_serialize(row) for row in rows]
+        connected = connected_platforms_by_channel(conn, [row.id for row in rows])
+    return [
+        {**_serialize(row), "connected_platforms": connected.get(row.id, [])}
+        for row in rows
+    ]
 
 
 @router.post("/channels", status_code=status.HTTP_201_CREATED)
@@ -122,16 +137,17 @@ def create_channel(request: ChannelCreate):
             _assert_niche_available(conn, cfg.key)
             conn.execute(schema.channels.insert().values(**values))
             row = _channel_or_404(conn, channel_id)
+            result = _serialize_channel(conn, row)
     except IntegrityError:
         raise HTTPException(409, "channel id already exists") from None
-    return _serialize(row)
+    return result
 
 
 @router.get("/channels/{channel_id}")
 def get_channel(channel_id: str):
     with tx() as conn:
         row = _channel_or_404(conn, channel_id)
-    result = _serialize(row)
+        result = _serialize_channel(conn, row)
     try:
         youtube_status = CredentialService().credential_status(channel_id, "youtube")
         result["credentials"] = {"youtube": youtube_status}
@@ -167,7 +183,7 @@ def update_channel(channel_id: str, request: ChannelUpdate):
             schema.channels.update().where(schema.channels.c.id == channel_id).values(**values)
         )
         row = _channel_or_404(conn, channel_id)
-    return _serialize(row)
+        return _serialize_channel(conn, row)
 
 
 def _set_status(channel_id: str, lifecycle_status: str) -> dict:
@@ -182,7 +198,7 @@ def _set_status(channel_id: str, lifecycle_status: str) -> dict:
         if lifecycle_status == "ready":
             clear_channel_holds(conn, channel_id, "credential.")
         row = _channel_or_404(conn, channel_id)
-    return _serialize(row)
+        return _serialize_channel(conn, row)
 
 
 @router.post("/channels/{channel_id}/activate")

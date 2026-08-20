@@ -531,3 +531,8 @@ def test_calendar_published_wins_over_scheduled(client):
 
 def test_calendar_rejects_malformed_month(client):
     assert client.get("/api/calendar?month=nonsense").status_code == 422
+
+
+def test_gate_action_unknown_video_returns_404(client):
+    resp = client.post("/api/videos/v_nope/gate-action", json={"action": "approve"})
+    assert resp.status_code == 404

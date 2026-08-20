@@ -182,11 +182,12 @@ class GateActionBody(BaseModel):
 def gate_action(video_id: str, body: GateActionBody):
     # Capture src_state before calling gate_action to detect the SCRIPT_REVIEW case.
     with tx() as conn:
-        src_state = State(
-            conn.execute(
-                select(schema.videos.c.state).where(schema.videos.c.id == video_id)
-            ).scalar_one()
-        )
+        raw = conn.execute(
+            select(schema.videos.c.state).where(schema.videos.c.id == video_id)
+        ).scalar_one_or_none()
+    if raw is None:
+        raise HTTPException(status_code=404, detail=f"no video {video_id!r}")
+    src_state = State(raw)
     try:
         dst = pipeline.gate_action(
             video_id,

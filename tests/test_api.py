@@ -536,3 +536,21 @@ def test_calendar_rejects_malformed_month(client):
 def test_gate_action_unknown_video_returns_404(client):
     resp = client.post("/api/videos/v_nope/gate-action", json={"action": "approve"})
     assert resp.status_code == 404
+
+
+def test_asset_returns_503_when_storage_unconfigured(seeded_channel, monkeypatch):
+    """An unconfigured storage backend is an operator problem, not a missing
+    asset -- it must 503, not surface as a 404 (looks idle) or a raw 500."""
+    monkeypatch.delenv("STORAGE_ENDPOINT_URL", raising=False)
+    c, channel_id = seeded_channel
+    from engine import db
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(schema.assets.insert().values(
+            video_id=video_id, kind="voice", uri="s3://engine/voice.mp3",
+        ))
+
+    r = c.get(f"/api/videos/{video_id}/asset/voice")
+
+    assert r.status_code == 503
+    assert "storage" in r.json()["detail"].lower()

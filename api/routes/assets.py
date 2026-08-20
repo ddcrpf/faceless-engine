@@ -21,4 +21,12 @@ def get_asset(video_id: str, kind: str):
         ).first()
     if not row:
         raise HTTPException(status_code=404, detail="Asset not found")
-    return {"url": storage.presigned_url(row[0])}
+    try:
+        return {"url": storage.presigned_url(row[0])}
+    except KeyError as exc:
+        # storage.py reads os.environ[...] directly. An unconfigured backend is
+        # an operator problem, not a missing asset -- the UI must show them
+        # differently or a broken pipeline looks like an idle one.
+        raise HTTPException(
+            status_code=503, detail=f"storage not configured: {exc}"
+        ) from exc

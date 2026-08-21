@@ -20,7 +20,7 @@ enabling private-beta auth before both owners can sign in locks everyone out of 
 - `private-beta-bootstrap-user` never sets a Google subject. The subject binds on the user's first
   verified sign-in, so a bootstrap row cannot pre-claim an identity.
 
-## Required secret names
+## Required secret and configuration names
 
 Set these in the Northflank secret group `app-secrets` before step 7. Values never appear here.
 
@@ -30,10 +30,27 @@ GOOGLE_OAUTH_CLIENT_SECRET
 GOOGLE_OAUTH_REDIRECT_URI
 SECRET_KEY
 AUTH_MODE
+FRONTEND_ORIGINS
 ```
 
 `AUTH_MODE` stays at its current value until step 8. `AUTH_MODE=dev` is refused outside local
 SQLite development and must never be set on Northflank.
+
+`FRONTEND_ORIGINS` is a comma-separated origin list for CORS and defaults to
+`http://localhost:5173`. Sessions are cookie-borne, so it must name exact origins; a wildcard
+with credentials is neither accepted by browsers nor allowed here.
+
+These two must already be present on the API service, and now matter more than they did:
+
+```
+CREDENTIAL_KEYS_JSON
+CREDENTIAL_ACTIVE_KEY_VERSION
+```
+
+Session verification constructs the credential cipher on **every authenticated request**, not
+only during OAuth. If either is missing or malformed on the API service, every authenticated
+request fails — the symptom is a total outage, not a degraded credential screen. Confirm both
+are set and readable before step 8.
 
 ## Ordered actions
 
@@ -114,6 +131,11 @@ SQLite development and must never be set on Northflank.
    - Each reaches the dashboard and sees the migrated project.
    - A third, un-bootstrapped Google account is refused with 403 and creates no user row.
 
+   **There is no sign-in button in the shipped React UI yet.** The frontend still routes `/login`
+   to the old shared-password page, and that endpoint now returns 405. Start each sign-in by
+   opening `https://<host>/api/auth/google/start` directly. Building the real sign-in screen
+   belongs to the Lovable frontend work, not to this rollout.
+
    Only after all three hold, set `AUTH_MODE=private_beta` and redeploy. Confirm both owners can
    still sign in after the redeploy.
 
@@ -132,3 +154,27 @@ Roll back by configuration and image, never by database downgrade against produc
 
 Record in `MASTER_TRACKER.md` which step you reached, the snapshot identifier, and the result of
 the step 6 queries.
+
+## What the pre-rollout verification proved
+
+Run on a disposable SQLite database seeded with a legacy two-channel production shape
+(channels, topics, videos, `script_versions`, a live publication, and an encrypted credential
+row), on 2026-08-21:
+
+- `alembic upgrade head` reports `e2c4d6f8a1b3 (head)`.
+- Every legacy table survives; 2 channels, 0 with a NULL `project_id`, 2 distinct project IDs.
+- A second channel cannot claim an already-used `project_id` (`IntegrityError`), so the
+  one-project-per-channel bridge is enforced by the database, not by convention.
+- Both bootstrap commands are idempotent; the second `assign-legacy-projects` run reports
+  `0 legacy project(s)`.
+- After bootstrap, 0 channels have a project without a member, and no user row carries a
+  `google_subject`.
+- Streams: `youtube_short` enabled and `youtube_longform` disabled for every migrated project.
+- The publication (`op1`, `live`), the `script_versions` row, and the credential row are
+  unchanged.
+- Against the migrated database, a bootstrapped owner sees both projects and both channels; an
+  authenticated non-member sees an empty project list, empty channel list, 404 on a real channel
+  and asset, a zeroed board, and no channel name anywhere in the 404 body.
+
+This is evidence from a disposable copy. It does not substitute for step 6 against the real
+database.

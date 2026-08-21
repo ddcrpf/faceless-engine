@@ -29,7 +29,24 @@ GOOGLE_OAUTH_CLIENT_ID
 GOOGLE_OAUTH_CLIENT_SECRET
 GOOGLE_OAUTH_REDIRECT_URI
 SECRET_KEY
+FRONTEND_ORIGINS
 ```
+
+`FRONTEND_ORIGINS` is a comma-separated exact-origin list for CORS, defaulting to
+`http://localhost:5173`. Sessions are cookies, so a wildcard origin with
+credentials is not an option — name the deployed frontend origin explicitly.
+
+`AUTH_MODE=dev` is refused unless the database is SQLite and `ENVIRONMENT` is
+local/development/test. It creates a documented `dev-user` and must never reach
+Northflank.
+
+Turning an existing single-operator deployment into the private beta is a
+sequenced operation, not a redeploy: see
+[`docs/runbooks/private-beta-bootstrap.md`](../docs/runbooks/private-beta-bootstrap.md).
+Migration `e2c4d6f8a1b3` creates one project per existing channel but
+deliberately creates **no** memberships, so nobody can read a migrated project
+until `engine private-beta-bootstrap-user` and
+`engine private-beta-assign-legacy-projects` have been run for each owner.
 
 Dashboard is bound to `127.0.0.1:8501` on purpose. Reach it one of two ways:
 
@@ -134,9 +151,14 @@ YOUTUBE_OAUTH_REDIRECT_URI
 ```
 
 Use one 32-byte base64 key per version, for example
-`{"v1":"<base64-key>"}`. The API needs the keys for onboarding and the publish ticker needs them
-for uploads. Fast and media tickers must not receive these variables. The database stores only
-AES-GCM ciphertext, a nonce, and the key version.
+`{"v1":"<base64-key>"}`. The publish ticker needs them for uploads. Fast and media tickers must
+not receive these variables. The database stores only AES-GCM ciphertext, a nonce, and the key
+version.
+
+Since private-beta authentication landed, the API needs these keys for **every authenticated
+request**, not just channel onboarding: session verification builds the same cipher. A missing or
+malformed `CREDENTIAL_KEYS_JSON` on the API service is a full outage rather than a degraded
+credential screen. Verify it before enabling `AUTH_MODE=private_beta`.
 
 First-channel cutover:
 

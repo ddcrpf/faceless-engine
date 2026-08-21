@@ -1,0 +1,273 @@
+"""Transactional private-beta project, membership, invitation, and stream services."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+
+from sqlalchemy import select
+
+from engine import schema
+from engine.audit import write_audit_event
+from engine.db import tx
+
+_INVITATION_TTL = dt.timedelta(days=7)
+
+
+class ProjectAccessDenied(RuntimeError):
+    pass
+
+
+class ProjectValidationError(ValueError):
+    pass
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _normalize_email(email: str) -> str:
+    normalized = email.strip().lower()
+    if not normalized:
+        raise ProjectValidationError("email is required")
+    return normalized
+
+
+def _serialize(row) -> dict:
+    return dict(row._mapping)
+
+
+def require_project_member(*, user_id: str, project_id: str, conn):
+    member = conn.execute(
+        select(schema.project_members).where(
+            schema.project_members.c.user_id == user_id,
+            schema.project_members.c.project_id == project_id,
+        )
+    ).first()
+    if member is None:
+        raise ProjectAccessDenied("project membership is required")
+    return member
+
+
+def create_project(
+    *,
+    actor_user_id: str,
+    display_name: str,
+    platform: str,
+    timezone: str,
+    monthly_budget_cents: int | None,
+) -> dict:
+    if platform not in schema.PROJECT_PLATFORMS:
+        raise ProjectValidationError("unsupported project platform")
+    if not display_name.strip():
+        raise ProjectValidationError("display name is required")
+
+    project_id = str(uuid.uuid4())
+    now = _now()
+    with tx() as conn:
+        user = conn.execute(
+            select(schema.users.c.id).where(schema.users.c.id == actor_user_id)
+        ).first()
+        if user is None:
+            raise ProjectAccessDenied("project creator is unavailable")
+        conn.execute(
+            schema.projects.insert().values(
+                id=project_id,
+                display_name=display_name.strip(),
+                platform=platform,
+                timezone=timezone,
+                monthly_budget_cents=monthly_budget_cents,
+                status="active",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        conn.execute(
+            schema.project_members.insert().values(
+                id=str(uuid.uuid4()),
+                project_id=project_id,
+                user_id=actor_user_id,
+                invited_by_user_id=None,
+                joined_at=now,
+            )
+        )
+        for key in schema.STREAM_KEYS_BY_PLATFORM[platform]:
+            conn.execute(
+                schema.project_streams.insert().values(
+                    id=str(uuid.uuid4()),
+                    project_id=project_id,
+                    key=key,
+                    enabled=True,
+                    settings={},
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        write_audit_event(
+            conn,
+            actor_user_id=actor_user_id,
+            project_id=project_id,
+            kind="project.created",
+            target_type="project",
+            target_id=project_id,
+            detail={"platform": platform},
+        )
+        project = conn.execute(
+            select(schema.projects).where(schema.projects.c.id == project_id)
+        ).one()
+    return _serialize(project)
+
+
+def list_projects_for_user(user_id: str) -> list[dict]:
+    with tx() as conn:
+        projects = conn.execute(
+            select(schema.projects)
+            .join(
+                schema.project_members,
+                schema.project_members.c.project_id == schema.projects.c.id,
+            )
+            .where(schema.project_members.c.user_id == user_id)
+            .order_by(schema.projects.c.created_at, schema.projects.c.id)
+        ).all()
+    return [_serialize(project) for project in projects]
+
+
+def invite_project_member(*, actor_user_id: str, project_id: str, email: str) -> dict:
+    normalized_email = _normalize_email(email)
+    now = _now()
+    with tx() as conn:
+        require_project_member(user_id=actor_user_id, project_id=project_id, conn=conn)
+        existing = conn.execute(
+            select(schema.project_invitations).where(
+                schema.project_invitations.c.project_id == project_id,
+                schema.project_invitations.c.email == normalized_email,
+                schema.project_invitations.c.state == "pending",
+            )
+        ).first()
+        if existing is not None:
+            return _serialize(existing)
+        invitation_id = str(uuid.uuid4())
+        conn.execute(
+            schema.project_invitations.insert().values(
+                id=invitation_id,
+                project_id=project_id,
+                email=normalized_email,
+                invited_by_user_id=actor_user_id,
+                state="pending",
+                expires_at=now + _INVITATION_TTL,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        write_audit_event(
+            conn,
+            actor_user_id=actor_user_id,
+            project_id=project_id,
+            kind="project.member_invited",
+            target_type="project_invitation",
+            target_id=invitation_id,
+            detail={"email": normalized_email},
+        )
+        invitation = conn.execute(
+            select(schema.project_invitations).where(
+                schema.project_invitations.c.id == invitation_id
+            )
+        ).one()
+    return _serialize(invitation)
+
+
+def accept_pending_invitations(*, user_id: str, email: str) -> list[str]:
+    normalized_email = _normalize_email(email)
+    now = _now()
+    accepted_ids: list[str] = []
+    with tx() as conn:
+        user_email = conn.execute(
+            select(schema.users.c.email).where(schema.users.c.id == user_id)
+        ).scalar_one_or_none()
+        if user_email is None or _normalize_email(user_email) != normalized_email:
+            return accepted_ids
+        invitations = conn.execute(
+            select(schema.project_invitations).where(
+                schema.project_invitations.c.email == normalized_email,
+                schema.project_invitations.c.state == "pending",
+                schema.project_invitations.c.expires_at > now,
+            )
+        ).all()
+        for invitation in invitations:
+            member = conn.execute(
+                select(schema.project_members.c.id).where(
+                    schema.project_members.c.project_id == invitation.project_id,
+                    schema.project_members.c.user_id == user_id,
+                )
+            ).first()
+            if member is None:
+                conn.execute(
+                    schema.project_members.insert().values(
+                        id=str(uuid.uuid4()),
+                        project_id=invitation.project_id,
+                        user_id=user_id,
+                        invited_by_user_id=invitation.invited_by_user_id,
+                        joined_at=now,
+                    )
+                )
+            result = conn.execute(
+                schema.project_invitations.update()
+                .where(
+                    schema.project_invitations.c.id == invitation.id,
+                    schema.project_invitations.c.state == "pending",
+                )
+                .values(state="accepted", accepted_at=now, updated_at=now)
+            )
+            if result.rowcount != 1:
+                continue
+            write_audit_event(
+                conn,
+                actor_user_id=user_id,
+                project_id=invitation.project_id,
+                kind="project.invitation_accepted",
+                target_type="project_invitation",
+                target_id=invitation.id,
+                detail={},
+            )
+            accepted_ids.append(invitation.id)
+    return accepted_ids
+
+
+def set_stream_enabled(
+    *, actor_user_id: str, project_id: str, key: str, enabled: bool
+) -> dict:
+    with tx() as conn:
+        require_project_member(user_id=actor_user_id, project_id=project_id, conn=conn)
+        project = conn.execute(
+            select(schema.projects).where(schema.projects.c.id == project_id)
+        ).first()
+        if project is None:
+            raise ProjectAccessDenied("project is unavailable")
+        if key not in schema.STREAM_KEYS_BY_PLATFORM[project.platform]:
+            raise ProjectValidationError("stream key is not supported by this platform")
+        result = conn.execute(
+            schema.project_streams.update()
+            .where(
+                schema.project_streams.c.project_id == project_id,
+                schema.project_streams.c.key == key,
+            )
+            .values(enabled=enabled, updated_at=_now())
+        )
+        if result.rowcount != 1:
+            raise ProjectValidationError("project stream is unavailable")
+        stream = conn.execute(
+            select(schema.project_streams).where(
+                schema.project_streams.c.project_id == project_id,
+                schema.project_streams.c.key == key,
+            )
+        ).one()
+        write_audit_event(
+            conn,
+            actor_user_id=actor_user_id,
+            project_id=project_id,
+            kind="project.stream_enabled",
+            target_type="project_stream",
+            target_id=stream.id,
+            detail={"key": key, "enabled": enabled},
+        )
+    return _serialize(stream)

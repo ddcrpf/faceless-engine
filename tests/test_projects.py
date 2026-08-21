@@ -1,9 +1,23 @@
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from engine import schema
+from engine.audit import write_audit_event
+from engine.projects import (
+    ProjectAccessDenied,
+    ProjectValidationError,
+    accept_pending_invitations,
+    create_project,
+    invite_project_member,
+    list_projects_for_user,
+    require_project_member,
+    set_stream_enabled,
+)
 
 
 def test_private_beta_tables_have_project_scoping_constraints():
@@ -58,8 +72,6 @@ def test_a_channel_maps_to_at_most_one_project(tmp_db):
 
 
 def test_only_one_pending_invitation_per_project_and_email(tmp_db):
-    import datetime as dt
-
     expires = dt.datetime(2026, 9, 1, tzinfo=dt.timezone.utc)
     with tmp_db.tx() as conn:
         conn.execute(schema.users.insert().values(
@@ -83,3 +95,213 @@ def test_only_one_pending_invitation_per_project_and_email(tmp_db):
                 id="inv-c", project_id="project-a", email="sister@example.com",
                 invited_by_user_id="user-a", state="pending", expires_at=expires,
             ))
+
+
+def _seed_user(tmp_db, *, user_id: str = "user-a", email: str = "me@example.com"):
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.users.insert().values(id=user_id, email=email, display_name="Member")
+        )
+
+
+def test_creator_becomes_full_member_and_gets_platform_streams(tmp_db):
+    _seed_user(tmp_db)
+
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Reels",
+        platform="instagram",
+        timezone="Asia/Kolkata",
+        monthly_budget_cents=None,
+    )
+
+    assert project["platform"] == "instagram"
+    with tmp_db.tx() as conn:
+        streams = conn.execute(
+            select(schema.project_streams.c.key).where(
+                schema.project_streams.c.project_id == project["id"]
+            )
+        ).scalars().all()
+        member = require_project_member(user_id="user-a", project_id=project["id"], conn=conn)
+        event = conn.execute(
+            select(schema.audit_events.c.kind).where(
+                schema.audit_events.c.project_id == project["id"]
+            )
+        ).scalar_one()
+
+    assert set(streams) == {"instagram_reel", "instagram_feed", "instagram_story"}
+    assert member.user_id == "user-a"
+    assert event == "project.created"
+
+
+def test_invitation_is_email_bound_and_idempotent(tmp_db):
+    _seed_user(tmp_db)
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Shorts",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+
+    first = invite_project_member(
+        actor_user_id="user-a", project_id=project["id"], email=" SISTER@EXAMPLE.COM "
+    )
+    second = invite_project_member(
+        actor_user_id="user-a", project_id=project["id"], email="sister@example.com"
+    )
+
+    assert first["id"] == second["id"]
+    assert first["email"] == "sister@example.com"
+    with tmp_db.tx() as conn:
+        assert conn.execute(
+            select(schema.audit_events.c.kind).where(
+                schema.audit_events.c.target_id == first["id"]
+            )
+        ).scalar_one() == "project.member_invited"
+
+
+def test_member_cannot_read_another_project(tmp_db):
+    _seed_user(tmp_db)
+    with tmp_db.tx() as conn:
+        with pytest.raises(ProjectAccessDenied):
+            require_project_member(user_id="user-a", project_id="project-b", conn=conn)
+
+
+def test_accept_pending_invitations_matches_normalized_email_and_expiry(tmp_db):
+    _seed_user(tmp_db)
+    _seed_user(tmp_db, user_id="user-b", email="sister@example.com")
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Shorts",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+    invitation = invite_project_member(
+        actor_user_id="user-a", project_id=project["id"], email="SISTER@EXAMPLE.COM"
+    )
+    expired_project = create_project(
+        actor_user_id="user-a",
+        display_name="Expired invitation project",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.project_invitations.insert().values(
+                id="expired", project_id=expired_project["id"], email="sister@example.com",
+                invited_by_user_id="user-a", state="pending",
+                expires_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1),
+            )
+        )
+
+    accepted = accept_pending_invitations(user_id="user-b", email=" SISTER@example.com ")
+
+    assert accepted == [invitation["id"]]
+    with tmp_db.tx() as conn:
+        membership = require_project_member(user_id="user-b", project_id=project["id"], conn=conn)
+        accepted_at = conn.execute(
+            select(schema.project_invitations.c.accepted_at).where(
+                schema.project_invitations.c.id == invitation["id"]
+            )
+        ).scalar_one()
+    assert membership.invited_by_user_id == "user-a"
+    assert accepted_at is not None
+    with tmp_db.tx() as conn:
+        with pytest.raises(ProjectAccessDenied):
+            require_project_member(user_id="user-b", project_id=expired_project["id"], conn=conn)
+
+
+def test_accept_pending_invitations_requires_the_users_own_email(tmp_db):
+    _seed_user(tmp_db)
+    _seed_user(tmp_db, user_id="user-b", email="sister@example.com")
+    _seed_user(tmp_db, user_id="user-c", email="other@example.com")
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Shorts",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+    invite_project_member(
+        actor_user_id="user-a", project_id=project["id"], email="sister@example.com"
+    )
+
+    assert accept_pending_invitations(user_id="user-c", email="sister@example.com") == []
+    with tmp_db.tx() as conn:
+        with pytest.raises(ProjectAccessDenied):
+            require_project_member(user_id="user-c", project_id=project["id"], conn=conn)
+
+
+def test_member_can_only_toggle_platform_stream_keys(tmp_db):
+    _seed_user(tmp_db)
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Shorts",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+
+    stream = set_stream_enabled(
+        actor_user_id="user-a", project_id=project["id"], key="youtube_longform", enabled=True
+    )
+
+    assert stream["enabled"] is True
+    with pytest.raises(ProjectValidationError):
+        set_stream_enabled(
+            actor_user_id="user-a", project_id=project["id"], key="instagram_reel", enabled=True
+        )
+
+
+def test_audit_writer_redacts_sensitive_keys_and_ignores_malformed_detail(tmp_db):
+    _seed_user(tmp_db)
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Shorts",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+    with tmp_db.tx() as conn:
+        event_id = write_audit_event(
+            conn,
+            actor_user_id="user-a",
+            project_id=project["id"],
+            kind="project.settings_updated",
+            target_type="project",
+            target_id=project["id"],
+            detail={"kept": "value", "access_token": "redact", "nested": {"password": "redact"}},
+        )
+        malformed = write_audit_event(
+            conn,
+            actor_user_id="user-a",
+            project_id=project["id"],
+            kind="project.settings_updated",
+            target_type="project",
+            target_id=project["id"],
+            detail={"not_json": object()},
+        )
+        detail = conn.execute(
+            select(schema.audit_events.c.detail).where(schema.audit_events.c.id == event_id)
+        ).scalar_one()
+
+    assert detail == {"kept": "value", "nested": {}}
+    assert malformed is None
+
+
+def test_project_list_only_contains_memberships(tmp_db):
+    _seed_user(tmp_db)
+    _seed_user(tmp_db, user_id="user-b", email="other@example.com")
+    own_project = create_project(
+        actor_user_id="user-a", display_name="Owned", platform="youtube", timezone="UTC",
+        monthly_budget_cents=None,
+    )
+    create_project(
+        actor_user_id="user-b", display_name="Other", platform="instagram", timezone="UTC",
+        monthly_budget_cents=None,
+    )
+
+    assert [project["id"] for project in list_projects_for_user("user-a")] == [own_project["id"]]

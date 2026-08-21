@@ -3,17 +3,18 @@ from __future__ import annotations
 import datetime as dt
 
 from fastapi import APIRouter
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from api.deps import require_auth
-from engine import niche, pipeline, schema
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import visible_channel_ids
+from engine import niche, schema
 from engine.credentials import connected_platforms_by_channel
 from engine.db import tx
 from engine.phases import phase_of
 from engine.stage_stats import classify, medians, next_gate_estimate
 from engine.states import State
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 _SKIP = {State.TOPIC_REJECTED.value, State.KILLED.value}
 
@@ -27,12 +28,26 @@ def _serialize(row) -> dict:
 
 
 @router.get("/board")
-def get_board():
-    return {"counts": pipeline.board()}
+def get_board(user: CurrentUserDep):
+    """Kanban counts, scoped to the caller's projects.
+
+    Deliberately not `pipeline.board()`: that counts every video in the
+    database, which is right for the CLI and wrong for a multi-project API.
+    """
+    v = schema.videos
+    with tx() as conn:
+        rows = conn.execute(
+            select(v.c.state, func.count())
+            .where(v.c.channel_id.in_(visible_channel_ids(user.id)))
+            .group_by(v.c.state)
+        ).all()
+    counts = {state.value: 0 for state in State}
+    counts.update({row[0]: int(row[1]) for row in rows})
+    return {"counts": counts}
 
 
 @router.get("/videos")
-def get_videos():
+def get_videos(user: CurrentUserDep):
     v, t, c, w = schema.videos, schema.topics, schema.channels, schema.worker_runs
     with tx() as conn:
         rows = conn.execute(
@@ -45,7 +60,10 @@ def get_videos():
                 c.c.display_name.label("channel_name"),
             )
             .select_from(v.join(t, v.c.topic_id == t.c.id).join(c, v.c.channel_id == c.c.id))
-            .where(v.c.state.notin_(_SKIP))
+            .where(
+                v.c.state.notin_(_SKIP),
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
             .order_by(v.c.updated_at.desc())
         ).all()
         connected = connected_platforms_by_channel(conn, {r.channel_id for r in rows})

@@ -5,11 +5,12 @@ import datetime as dt
 from fastapi import APIRouter, Query
 from sqlalchemy import or_, select
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import visible_channel_ids
 from engine import schema
 from engine.db import tx
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 
 def _month_bounds(month: str | None) -> tuple[dt.datetime, dt.datetime]:
@@ -44,7 +45,10 @@ def _event(row) -> dict:
 
 
 @router.get("/calendar")
-def get_calendar(month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$")):
+def get_calendar(
+    user: CurrentUserDep,
+    month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
+):
     """Publication schedule for one month, as flat dated events.
 
     Backs the Production Calendar on Overview. Grouping by day is left to the
@@ -69,7 +73,10 @@ def get_calendar(month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$
                 .join(t, v.c.topic_id == t.c.id)
                 .join(c, v.c.channel_id == c.c.id)
             )
-            .where(or_(*in_range))
+            .where(
+                or_(*in_range),
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
         ).all()
     events = [_event(r) for r in rows]
     events.sort(key=lambda e: (e["date"], e["channel_name"], e["platform"]))

@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from engine import schema
 from engine.states import State
+from tests.conftest import own_channel
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -64,6 +65,7 @@ def seeded_channel(tmp_path, monkeypatch):
             id="ch1", display_name="Test Channel", niche_key=cfg.key,
             platform_accounts={},
         ))
+        own_channel(conn, "ch1")
 
     from api.app import app
     with TestClient(app, raise_server_exceptions=True) as c:
@@ -557,6 +559,8 @@ def _seed_publication(platform, *, scheduled_for=None, published_at=None, suffix
             id="ch1", display_name="Test Channel", niche_key="history-animation",
             platform_accounts={},
         ).prefix_with("OR IGNORE"))
+        if suffix == "1":
+            own_channel(conn, "ch1")
         conn.execute(schema.topics.insert().values(
             id=f"t{suffix}", channel_id="ch1", batch_id="b1",
             title=f"Antikythera Gears{suffix}", angle="a", form_key="f1",

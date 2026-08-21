@@ -25,21 +25,32 @@ from api.routes import (
     metrics,
     ops,
     pipeline,
+    projects,
     publication_ops,
 )
 
 app = FastAPI(title="Faceless Engine API")
 auth.validate_auth_configuration()
 
+# Sessions are cookie-borne, so the origin list must stay explicit. Wildcard
+# origins with credentials is rejected by browsers and would be a session-theft
+# hole if it were not.
+_origins = [
+    origin.strip()
+    for origin in os.environ.get("FRONTEND_ORIGINS", "http://localhost:5173").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(auth.router, prefix="/api/auth")
+app.include_router(projects.router, prefix="/api")
 app.include_router(board.router, prefix="/api")
 app.include_router(pipeline.router, prefix="/api")
 app.include_router(costs.router, prefix="/api")
@@ -57,7 +68,7 @@ app.include_router(ops.router, prefix="/api")
 # catch-all below (which would otherwise swallow it and return index.html).
 #
 # The container healthcheck used to probe /api/board, which sits behind
-# require_auth: the moment DASHBOARD_PASSWORD was set the probe got a 401, the
+# require_current_user: the moment authentication was required the probe got a 401, the
 # container was marked unhealthy, and the orchestrator restart-looped it. A
 # healthcheck must not depend on being logged in.
 @app.get("/healthz", include_in_schema=False)

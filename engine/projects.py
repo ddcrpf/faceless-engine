@@ -49,6 +49,81 @@ def require_project_member(*, user_id: str, project_id: str, conn):
     return member
 
 
+def create_project_in(
+    conn,
+    *,
+    actor_user_id: str,
+    display_name: str,
+    platform: str,
+    timezone: str,
+    monthly_budget_cents: int | None,
+) -> dict:
+    """Create a project on an open transaction.
+
+    Callers that must create a project and something else atomically -- a
+    channel, for instance -- need to share one transaction, or a later failure
+    leaves an ownerless project behind.
+    """
+    if platform not in schema.PROJECT_PLATFORMS:
+        raise ProjectValidationError("unsupported project platform")
+    if not display_name.strip():
+        raise ProjectValidationError("display name is required")
+
+    project_id = str(uuid.uuid4())
+    now = _now()
+    user = conn.execute(
+        select(schema.users.c.id).where(schema.users.c.id == actor_user_id)
+    ).first()
+    if user is None:
+        raise ProjectAccessDenied("project creator is unavailable")
+    conn.execute(
+        schema.projects.insert().values(
+            id=project_id,
+            display_name=display_name.strip(),
+            platform=platform,
+            timezone=timezone,
+            monthly_budget_cents=monthly_budget_cents,
+            status="active",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    conn.execute(
+        schema.project_members.insert().values(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            user_id=actor_user_id,
+            invited_by_user_id=None,
+            joined_at=now,
+        )
+    )
+    for key in schema.STREAM_KEYS_BY_PLATFORM[platform]:
+        conn.execute(
+            schema.project_streams.insert().values(
+                id=str(uuid.uuid4()),
+                project_id=project_id,
+                key=key,
+                enabled=True,
+                settings={},
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    write_audit_event(
+        conn,
+        actor_user_id=actor_user_id,
+        project_id=project_id,
+        kind="project.created",
+        target_type="project",
+        target_id=project_id,
+        detail={"platform": platform},
+    )
+    project = conn.execute(
+        select(schema.projects).where(schema.projects.c.id == project_id)
+    ).one()
+    return _serialize(project)
+
+
 def create_project(
     *,
     actor_user_id: str,
@@ -57,65 +132,15 @@ def create_project(
     timezone: str,
     monthly_budget_cents: int | None,
 ) -> dict:
-    if platform not in schema.PROJECT_PLATFORMS:
-        raise ProjectValidationError("unsupported project platform")
-    if not display_name.strip():
-        raise ProjectValidationError("display name is required")
-
-    project_id = str(uuid.uuid4())
-    now = _now()
     with tx() as conn:
-        user = conn.execute(
-            select(schema.users.c.id).where(schema.users.c.id == actor_user_id)
-        ).first()
-        if user is None:
-            raise ProjectAccessDenied("project creator is unavailable")
-        conn.execute(
-            schema.projects.insert().values(
-                id=project_id,
-                display_name=display_name.strip(),
-                platform=platform,
-                timezone=timezone,
-                monthly_budget_cents=monthly_budget_cents,
-                status="active",
-                created_at=now,
-                updated_at=now,
-            )
-        )
-        conn.execute(
-            schema.project_members.insert().values(
-                id=str(uuid.uuid4()),
-                project_id=project_id,
-                user_id=actor_user_id,
-                invited_by_user_id=None,
-                joined_at=now,
-            )
-        )
-        for key in schema.STREAM_KEYS_BY_PLATFORM[platform]:
-            conn.execute(
-                schema.project_streams.insert().values(
-                    id=str(uuid.uuid4()),
-                    project_id=project_id,
-                    key=key,
-                    enabled=True,
-                    settings={},
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        write_audit_event(
+        return create_project_in(
             conn,
             actor_user_id=actor_user_id,
-            project_id=project_id,
-            kind="project.created",
-            target_type="project",
-            target_id=project_id,
-            detail={"platform": platform},
+            display_name=display_name,
+            platform=platform,
+            timezone=timezone,
+            monthly_budget_cents=monthly_budget_cents,
         )
-        project = conn.execute(
-            select(schema.projects).where(schema.projects.c.id == project_id)
-        ).one()
-    return _serialize(project)
 
 
 def list_projects_for_user(user_id: str) -> list[dict]:

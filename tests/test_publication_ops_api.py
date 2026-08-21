@@ -11,6 +11,7 @@ from sqlalchemy import select
 from engine import schema
 from engine.credential_crypto import CredentialCipher
 from engine.platforms.youtube import UploadResult, VerifiedYouTubeIdentity
+from tests.conftest import own_channel
 
 
 @pytest.fixture()
@@ -35,6 +36,7 @@ def ops_client(tmp_path, monkeypatch):
                 platform_accounts={},
             )
         )
+        own_channel(conn, "ch1")
         conn.execute(
             schema.topics.insert().values(
                 id="topic-1",

@@ -6,10 +6,12 @@ import json
 import pytest
 
 from engine import pipeline, schema
+from engine.authentication import CurrentUser
 from engine.credential_crypto import CredentialCipher
 from engine.credentials import CredentialService
 from engine.platforms.youtube import UploadMetadata, YouTubeClient, YouTubeIdentityMismatch
 from engine.states import State
+from tests.conftest import own_channel
 
 
 class Transport:
@@ -47,6 +49,7 @@ def test_two_channels_keep_credentials_work_and_history_isolated(tmp_db, monkeyp
                 topic_id=f"topic-{channel_id}", state=State.SCRIPTING.value,
                 form_key=f"form-{channel_id}",
             ))
+            own_channel(conn, channel_id)
     service.put_youtube(
         channel_id="alpha", client_id="client-a", client_secret="secret-a",
         refresh_token="refresh-a", project_id="project-a", account_id="UC-A",
@@ -84,8 +87,9 @@ def test_two_channels_keep_credentials_work_and_history_isolated(tmp_db, monkeyp
 
     from api.routes.channels import get_channel
 
-    alpha = get_channel("alpha")
-    beta = get_channel("beta")
+    operator = CurrentUser(id="dev-user", email="dev-user@localhost", display_name=None)
+    alpha = get_channel(operator, "alpha")
+    beta = get_channel(operator, "beta")
     serialized = json.dumps(alpha)
     assert alpha["credentials"]["youtube"]["account_id"] == "UC-A"
     assert beta["credentials"]["youtube"]["account_id"] == "UC-B"

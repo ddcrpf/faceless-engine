@@ -6,14 +6,15 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import desc, select
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import video_project_or_404, visible_channel_ids
 from engine import pipeline, schema, storage
 from engine.db import tx
 from engine.states import State
 from engine.workers import factcheck
 from engine.workers import script as script_worker
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 _SKELETON_SKIP = [
     State.TOPIC_PROPOSED.value, State.SCRIPTING.value,
@@ -31,7 +32,7 @@ def _serialize(row) -> dict:
 
 
 @router.get("/gate/1")
-def gate1():
+def gate1(user: CurrentUserDep):
     v, t = schema.videos, schema.topics
     with tx() as conn:
         rows = conn.execute(
@@ -40,14 +41,17 @@ def gate1():
                 t.c.title, t.c.angle, t.c.why_now,
             )
             .select_from(v.join(t, v.c.topic_id == t.c.id))
-            .where(v.c.state == State.TOPIC_PROPOSED.value)
+            .where(
+                v.c.state == State.TOPIC_PROPOSED.value,
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
             .order_by(v.c.created_at)
         ).all()
     return [_serialize(r) for r in rows]
 
 
 @router.get("/gate/2")
-def gate2():
+def gate2(user: CurrentUserDep):
     v, t, sv_table, fc_table = (
         schema.videos, schema.topics, schema.script_versions, schema.fact_checks
     )
@@ -58,7 +62,10 @@ def gate2():
                 t.c.title, t.c.angle, t.c.why_now,
             )
             .select_from(v.join(t, v.c.topic_id == t.c.id))
-            .where(v.c.state == State.SCRIPT_REVIEW.value)
+            .where(
+                v.c.state == State.SCRIPT_REVIEW.value,
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
             .order_by(v.c.created_at)
         ).all()
 
@@ -87,7 +94,10 @@ def gate2():
         skel_vids = conn.execute(
             select(v.c.id, v.c.form_key, t.c.title)
             .select_from(v.join(t, v.c.topic_id == t.c.id))
-            .where(v.c.state.notin_(_SKELETON_SKIP))
+            .where(
+                v.c.state.notin_(_SKELETON_SKIP),
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
             .order_by(desc(v.c.updated_at)).limit(5)
         ).all()
         skeletons = []
@@ -108,7 +118,7 @@ def gate2():
 
 
 @router.get("/gate/25")
-def gate25():
+def gate25(user: CurrentUserDep):
     v, t, a = schema.videos, schema.topics, schema.assets
     with tx() as conn:
         rows = conn.execute(
@@ -117,7 +127,10 @@ def gate25():
                 t.c.title, t.c.angle, t.c.why_now,
             )
             .select_from(v.join(t, v.c.topic_id == t.c.id))
-            .where(v.c.state == State.VOICE_REVIEW.value)
+            .where(
+                v.c.state == State.VOICE_REVIEW.value,
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
             .order_by(v.c.created_at)
         ).all()
         out = []
@@ -140,7 +153,7 @@ def gate25():
 
 
 @router.get("/gate/3")
-def gate3():
+def gate3(user: CurrentUserDep):
     v, t, a = schema.videos, schema.topics, schema.assets
     with tx() as conn:
         rows = conn.execute(
@@ -149,7 +162,10 @@ def gate3():
                 t.c.title, t.c.angle, t.c.why_now,
             )
             .select_from(v.join(t, v.c.topic_id == t.c.id))
-            .where(v.c.state == State.RENDER_REVIEW.value)
+            .where(
+                v.c.state == State.RENDER_REVIEW.value,
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
             .order_by(v.c.created_at)
         ).all()
         out = []
@@ -179,15 +195,11 @@ class GateActionBody(BaseModel):
 
 
 @router.post("/videos/{video_id}/gate-action")
-def gate_action(video_id: str, body: GateActionBody):
+def gate_action(user: CurrentUserDep, video_id: str, body: GateActionBody):
     # Capture src_state before calling gate_action to detect the SCRIPT_REVIEW case.
     with tx() as conn:
-        raw = conn.execute(
-            select(schema.videos.c.state).where(schema.videos.c.id == video_id)
-        ).scalar_one_or_none()
-    if raw is None:
-        raise HTTPException(status_code=404, detail=f"no video {video_id!r}")
-    src_state = State(raw)
+        video = video_project_or_404(conn, user_id=user.id, video_id=video_id)
+    src_state = State(video.state)
     try:
         dst = pipeline.gate_action(
             video_id,

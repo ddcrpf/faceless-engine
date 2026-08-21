@@ -21,6 +21,7 @@ from engine.platforms.youtube import (
     YouTubeClient,
     YouTubeIdentityMismatch,
 )
+from tests.conftest import own_channel
 
 
 def _key(byte: int) -> str:
@@ -58,6 +59,7 @@ def client(tmp_path, monkeypatch):
             id="ch1", display_name="Test Channel", niche_key=cfg.key,
             platform_accounts={},
         ))
+        own_channel(conn, "ch1")
 
     from api.app import app
     with TestClient(app, raise_server_exceptions=True) as c:

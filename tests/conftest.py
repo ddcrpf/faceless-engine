@@ -5,6 +5,39 @@ import json
 import pytest
 
 
+def own_channel(conn, channel_id: str, *, user_id: str = "dev-user") -> str:
+    """Bridge a directly-seeded channel to a project the given user owns.
+
+    Tests that INSERT a channel row bypass the API's project creation, so
+    without this the channel is ownerless and every project-scoped endpoint
+    correctly answers 404.
+    """
+    from sqlalchemy import select
+
+    from engine import schema
+
+    project_id = f"project-{channel_id}"
+    if conn.execute(
+        select(schema.users.c.id).where(schema.users.c.id == user_id)
+    ).first() is None:
+        conn.execute(schema.users.insert().values(
+            id=user_id, email=f"{user_id}@localhost", display_name=user_id,
+        ))
+    conn.execute(schema.projects.insert().values(
+        id=project_id, display_name=channel_id, platform="youtube",
+        timezone="UTC", status="active",
+    ))
+    conn.execute(schema.project_members.insert().values(
+        id=f"member-{channel_id}", project_id=project_id, user_id=user_id,
+    ))
+    conn.execute(
+        schema.channels.update()
+        .where(schema.channels.c.id == channel_id)
+        .values(project_id=project_id)
+    )
+    return project_id
+
+
 @pytest.fixture()
 def tmp_db(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path/'t.db'}")
@@ -26,6 +59,7 @@ def channel(tmp_db):
             id="ch1", display_name="Test", niche_key=cfg.key, platform_accounts={},
             status="ready",
         ))
+        own_channel(conn, "ch1")
     return "ch1", cfg, vid
 
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from api.deps import require_auth
+from api.deps import require_current_user
 from engine.phases import PHASES
 from engine.states import GATES, TERMINAL
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 
 @router.get("/pipeline/shape")

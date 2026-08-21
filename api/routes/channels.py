@@ -9,9 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import (
+    channel_project_or_404,
+    project_or_404,
+    visible_project_ids,
+)
 from engine import niche as niche_mod
 from engine import preflight, schema
+from engine import projects as projects_service
 from engine.channel_platforms import (
     PlatformConfigurationError,
     validate_enabled_platforms,
@@ -21,7 +27,7 @@ from engine.credentials import CredentialService, connected_platforms_by_channel
 from engine.db import tx
 from engine.pipeline import clear_channel_holds
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 
 class ChannelCreate(BaseModel):
@@ -34,6 +40,8 @@ class ChannelCreate(BaseModel):
     cadence: dict = Field(default_factory=dict)
     monthly_budget_cents: int | None = Field(default=None, ge=0)
     enabled_platforms: list[str] = Field(default_factory=lambda: ["youtube"])
+    # Omitted means "make me one". A channel is never created ownerless.
+    project_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class ChannelUpdate(BaseModel):
@@ -80,13 +88,22 @@ def _serialize_channel(conn, row) -> dict:
     return {**_serialize(row), "connected_platforms": connected.get(row.id, [])}
 
 
-def _channel_or_404(conn, channel_id: str):
-    row = conn.execute(
-        select(schema.channels).where(schema.channels.c.id == channel_id)
-    ).first()
-    if row is None:
-        raise HTTPException(404, "channel not found")
-    return row
+def _channel_or_404(conn, user_id: str, channel_id: str):
+    return channel_project_or_404(conn, user_id=user_id, channel_id=channel_id)
+
+
+def _resolve_project(conn, user_id: str, request: ChannelCreate) -> str:
+    """A supplied project must be one the caller belongs to; otherwise make one."""
+    if request.project_id:
+        return project_or_404(conn, user_id=user_id, project_id=request.project_id).id
+    return projects_service.create_project_in(
+        conn,
+        actor_user_id=user_id,
+        display_name=request.display_name,
+        platform="youtube",
+        timezone=request.timezone,
+        monthly_budget_cents=request.monthly_budget_cents,
+    )["id"]
 
 
 def _assert_niche_available(conn, niche_key: str) -> None:
@@ -100,9 +117,13 @@ def _assert_niche_available(conn, niche_key: str) -> None:
 
 
 @router.get("/channels")
-def get_channels():
+def get_channels(user: CurrentUserDep):
     with tx() as conn:
-        rows = conn.execute(select(schema.channels)).all()
+        rows = conn.execute(
+            select(schema.channels).where(
+                schema.channels.c.project_id.in_(visible_project_ids(user.id))
+            )
+        ).all()
         connected = connected_platforms_by_channel(conn, [row.id for row in rows])
     return [
         {**_serialize(row), "connected_platforms": connected.get(row.id, [])}
@@ -111,7 +132,7 @@ def get_channels():
 
 
 @router.post("/channels", status_code=status.HTTP_201_CREATED)
-def create_channel(request: ChannelCreate):
+def create_channel(user: CurrentUserDep, request: ChannelCreate):
     channel_id = _slug(request.id)
     _timezone(request.timezone)
     try:
@@ -135,8 +156,9 @@ def create_channel(request: ChannelCreate):
     try:
         with tx() as conn:
             _assert_niche_available(conn, cfg.key)
+            values["project_id"] = _resolve_project(conn, user.id, request)
             conn.execute(schema.channels.insert().values(**values))
-            row = _channel_or_404(conn, channel_id)
+            row = _channel_or_404(conn, user.id, channel_id)
             result = _serialize_channel(conn, row)
     except IntegrityError:
         raise HTTPException(409, "channel id already exists") from None
@@ -144,9 +166,9 @@ def create_channel(request: ChannelCreate):
 
 
 @router.get("/channels/{channel_id}")
-def get_channel(channel_id: str):
+def get_channel(user: CurrentUserDep, channel_id: str):
     with tx() as conn:
-        row = _channel_or_404(conn, channel_id)
+        row = _channel_or_404(conn, user.id, channel_id)
         result = _serialize_channel(conn, row)
     try:
         youtube_status = CredentialService().credential_status(channel_id, "youtube")
@@ -164,12 +186,12 @@ def get_channel(channel_id: str):
 
 
 @router.patch("/channels/{channel_id}")
-def update_channel(channel_id: str, request: ChannelUpdate):
+def update_channel(user: CurrentUserDep, channel_id: str, request: ChannelUpdate):
     values = request.model_dump(exclude_unset=True)
     if "timezone" in values:
         _timezone(values["timezone"])
     with tx() as conn:
-        current = _channel_or_404(conn, channel_id)
+        current = _channel_or_404(conn, user.id, channel_id)
         if "enabled_platforms" in values:
             try:
                 cfg = niche_mod.load(current.niche_key)
@@ -182,13 +204,13 @@ def update_channel(channel_id: str, request: ChannelUpdate):
         conn.execute(
             schema.channels.update().where(schema.channels.c.id == channel_id).values(**values)
         )
-        row = _channel_or_404(conn, channel_id)
+        row = _channel_or_404(conn, user.id, channel_id)
         return _serialize_channel(conn, row)
 
 
-def _set_status(channel_id: str, lifecycle_status: str) -> dict:
+def _set_status(user_id: str, channel_id: str, lifecycle_status: str) -> dict:
     with tx() as conn:
-        _channel_or_404(conn, channel_id)
+        _channel_or_404(conn, user_id, channel_id)
         conn.execute(
             schema.channels.update().where(schema.channels.c.id == channel_id).values(
                 status=lifecycle_status, active=lifecycle_status == "ready",
@@ -197,30 +219,30 @@ def _set_status(channel_id: str, lifecycle_status: str) -> dict:
         )
         if lifecycle_status == "ready":
             clear_channel_holds(conn, channel_id, "credential.")
-        row = _channel_or_404(conn, channel_id)
+        row = _channel_or_404(conn, user_id, channel_id)
         return _serialize_channel(conn, row)
 
 
 @router.post("/channels/{channel_id}/activate")
-def activate_channel(channel_id: str):
+def activate_channel(user: CurrentUserDep, channel_id: str):
     with tx() as conn:
-        _channel_or_404(conn, channel_id)
+        _channel_or_404(conn, user.id, channel_id)
     blocking = [problem.__dict__ for problem in preflight.errors(preflight.run(channel_id))]
     if blocking:
         raise HTTPException(409, {"message": "channel is not ready", "problems": blocking})
-    return _set_status(channel_id, "ready")
+    return _set_status(user.id, channel_id, "ready")
 
 
 @router.post("/channels/{channel_id}/pause")
-def pause_channel(channel_id: str):
-    return _set_status(channel_id, "paused")
+def pause_channel(user: CurrentUserDep, channel_id: str):
+    return _set_status(user.id, channel_id, "paused")
 
 
 @router.post("/channels/{channel_id}/resume")
-def resume_channel(channel_id: str):
-    return activate_channel(channel_id)
+def resume_channel(user: CurrentUserDep, channel_id: str):
+    return activate_channel(user, channel_id)
 
 
 @router.post("/channels/{channel_id}/archive")
-def archive_channel(channel_id: str):
-    return _set_status(channel_id, "archived")
+def archive_channel(user: CurrentUserDep, channel_id: str):
+    return _set_status(user.id, channel_id, "archived")

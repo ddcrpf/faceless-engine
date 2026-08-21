@@ -9,7 +9,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import publication_project_or_404, visible_channel_ids
 from engine import schema
 from engine.credential_crypto import load_cipher
 from engine.credentials import CredentialUnavailable
@@ -25,7 +26,7 @@ from engine.publication_resolutions import abandon, resolve_remote, retry_with_r
 from engine.publications import OperationConflict
 from engine.reconciliation import Found, Resumable, Unresolved
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 
 class RiskRetryRequest(BaseModel):
@@ -64,7 +65,7 @@ def _iso(value: dt.datetime | None) -> str | None:
 
 
 @router.get("/ops/publications/reconciliation")
-def reconciliation_queue():
+def reconciliation_queue(user: CurrentUserDep):
     p = schema.publications
     c = schema.channels
     v = schema.videos
@@ -94,7 +95,10 @@ def reconciliation_queue():
                     & (cc.c.platform == p.c.platform),
                 )
             )
-            .where(p.c.state == "reconciliation_required")
+            .where(
+                p.c.state == "reconciliation_required",
+                p.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
             .order_by(p.c.upload_started_at, p.c.id)
         ).all()
     result = []
@@ -122,18 +126,11 @@ def _conflict(exc: OperationConflict):
     raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
-def _operation_context(publication_id: int):
+def _operation_context(user_id: str, publication_id: int):
     with tx() as conn:
-        row = conn.execute(
-            select(
-                schema.publications.c.id,
-                schema.publications.c.channel_id,
-                schema.publications.c.operation_marker,
-                schema.publications.c.state,
-            ).where(schema.publications.c.id == publication_id)
-        ).first()
-    if row is None:
-        raise HTTPException(status_code=404, detail="publication not found")
+        row = publication_project_or_404(
+            conn, user_id=user_id, publication_id=publication_id
+        )
     if row.state != "reconciliation_required":
         raise HTTPException(status_code=409, detail="publication is not awaiting reconciliation")
     return row
@@ -155,8 +152,8 @@ def _client(channel_id: str) -> YouTubeClient:
 
 
 @router.post("/ops/publications/{publication_id}/reconcile")
-def reconcile_publication(publication_id: int):
-    operation = _operation_context(publication_id)
+def reconcile_publication(user: CurrentUserDep, publication_id: int):
+    operation = _operation_context(user.id, publication_id)
     client = _client(operation.channel_id)
     try:
         result = run_operator_reconciliation(
@@ -178,8 +175,8 @@ def reconcile_publication(publication_id: int):
 
 
 @router.post("/ops/publications/{publication_id}/resolve-found")
-def resolve_found(publication_id: int, request: ResolveFoundRequest):
-    operation = _operation_context(publication_id)
+def resolve_found(user: CurrentUserDep, publication_id: int, request: ResolveFoundRequest):
+    operation = _operation_context(user.id, publication_id)
     client = _client(operation.channel_id)
     try:
         remote = client.find_upload_by_id(
@@ -208,8 +205,8 @@ def resolve_found(publication_id: int, request: ResolveFoundRequest):
 
 
 @router.post("/ops/publications/{publication_id}/retry-with-risk")
-def authorize_retry(publication_id: int, request: RiskRetryRequest):
-    operation = _operation_context(publication_id)
+def authorize_retry(user: CurrentUserDep, publication_id: int, request: RiskRetryRequest):
+    operation = _operation_context(user.id, publication_id)
     identity = _client(operation.channel_id).verify_identity()
     if request.confirmed_account_id != identity.account_id:
         raise HTTPException(
@@ -230,9 +227,12 @@ def authorize_retry(publication_id: int, request: RiskRetryRequest):
 
 
 @router.post("/ops/publications/{publication_id}/abandon")
-def abandon_publication(publication_id: int, request: AbandonRequest):
+def abandon_publication(user: CurrentUserDep, publication_id: int, request: AbandonRequest):
     try:
         with tx() as conn:
+            publication_project_or_404(
+                conn, user_id=user.id, publication_id=publication_id
+            )
             abandon(conn, publication_id, note=request.note.strip())
     except OperationConflict as exc:
         _conflict(exc)

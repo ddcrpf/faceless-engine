@@ -8,9 +8,9 @@ import requests
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import select
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import channel_project_or_404
 from engine import schema
 from engine.credentials import (
     CredentialService,
@@ -21,7 +21,7 @@ from engine.db import tx
 from engine.platforms.youtube import YouTubeClient, YouTubeCredentialError, YouTubeIdentityMismatch
 from engine.spend import DryRunViolation
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 log = logging.getLogger(__name__)
 
 
@@ -99,13 +99,9 @@ def _youtube_identity(configuration: dict, refresh_token: str) -> tuple[str, str
     return account_id, str(raw.get("handle", ""))
 
 
-def _require_channel(channel_id: str) -> None:
+def _require_channel(user_id: str, channel_id: str) -> None:
     with tx() as conn:
-        exists = conn.execute(
-            select(schema.channels.c.id).where(schema.channels.c.id == channel_id)
-        ).first()
-    if exists is None:
-        raise HTTPException(404, "channel not found")
+        channel_project_or_404(conn, user_id=user_id, channel_id=channel_id)
 
 
 def _status(channel_id: str) -> dict:
@@ -116,14 +112,14 @@ def _status(channel_id: str) -> dict:
 
 
 @router.get("/channels/{channel_id}/credentials/youtube")
-def youtube_status(channel_id: str):
-    _require_channel(channel_id)
+def youtube_status(user: CurrentUserDep, channel_id: str):
+    _require_channel(user.id, channel_id)
     return _status(channel_id)
 
 
 @router.post("/channels/{channel_id}/credentials/youtube/import")
-def import_youtube(channel_id: str, request: YouTubeCredentialImport):
-    _require_channel(channel_id)
+def import_youtube(user: CurrentUserDep, channel_id: str, request: YouTubeCredentialImport):
+    _require_channel(user.id, channel_id)
     CredentialService().put_youtube(
         channel_id=channel_id, client_id=request.client_id,
         client_secret=request.client_secret.get_secret_value(),
@@ -135,8 +131,8 @@ def import_youtube(channel_id: str, request: YouTubeCredentialImport):
 
 
 @router.post("/channels/{channel_id}/credentials/youtube/oauth/start")
-def start_youtube_oauth(channel_id: str, request: YouTubeOAuthStart):
-    _require_channel(channel_id)
+def start_youtube_oauth(user: CurrentUserDep, channel_id: str, request: YouTubeOAuthStart):
+    _require_channel(user.id, channel_id)
     redirect_uri = _redirect_uri()
     configuration = {
         "client_id": request.client_id,
@@ -159,8 +155,8 @@ def start_youtube_oauth(channel_id: str, request: YouTubeOAuthStart):
 
 
 @router.get("/channels/{channel_id}/credentials/youtube/oauth/callback")
-def youtube_oauth_callback(channel_id: str, state: str, code: str):
-    _require_channel(channel_id)
+def youtube_oauth_callback(user: CurrentUserDep, channel_id: str, state: str, code: str):
+    _require_channel(user.id, channel_id)
     service = CredentialService()
     try:
         configuration = service.consume_youtube_attempt(channel_id, state)
@@ -187,8 +183,8 @@ def youtube_oauth_callback(channel_id: str, state: str, code: str):
 
 
 @router.post("/channels/{channel_id}/credentials/youtube/verify")
-def verify_youtube(channel_id: str):
-    _require_channel(channel_id)
+def verify_youtube(user: CurrentUserDep, channel_id: str):
+    _require_channel(user.id, channel_id)
     try:
         YouTubeClient.for_channel(channel_id).verify_identity()
     except DryRunViolation as exc:
@@ -202,8 +198,8 @@ def verify_youtube(channel_id: str):
 
 
 @router.post("/channels/{channel_id}/credentials/youtube/revoke")
-def revoke_youtube(channel_id: str):
-    _require_channel(channel_id)
+def revoke_youtube(user: CurrentUserDep, channel_id: str):
+    _require_channel(user.id, channel_id)
     try:
         CredentialService().revoke(channel_id, "youtube")
     except CredentialUnavailable:

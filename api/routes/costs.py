@@ -7,15 +7,18 @@ import datetime as dt
 from fastapi import APIRouter
 from sqlalchemy import func, select
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import visible_channel_ids
 from engine import schema
 from engine.db import tx
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 
-def _filters(channel_id: str | None, since: dt.datetime | None):
-    filters = []
+def _filters(user_id: str, channel_id: str | None, since: dt.datetime | None):
+    # The membership filter is always applied, so an explicit ?channel_id= can
+    # only ever narrow the caller's own projects, never reach outside them.
+    filters = [schema.cost_events.c.channel_id.in_(visible_channel_ids(user_id))]
     if channel_id is not None:
         filters.append(schema.cost_events.c.channel_id == channel_id)
     if since is not None:
@@ -24,9 +27,13 @@ def _filters(channel_id: str | None, since: dt.datetime | None):
 
 
 @router.get("/costs")
-def costs(channel_id: str | None = None, since: dt.datetime | None = None) -> dict:
+def costs(
+    user: CurrentUserDep,
+    channel_id: str | None = None,
+    since: dt.datetime | None = None,
+) -> dict:
     e, v, t = schema.cost_events, schema.videos, schema.topics
-    filters = _filters(channel_id, since)
+    filters = _filters(user.id, channel_id, since)
     cents = func.sum(e.c.cents).label("cents")
     calls = func.count().label("calls")
 

@@ -3,17 +3,19 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import desc, select
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import video_project_or_404
 from engine import schema, storage
 from engine.db import tx
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 
 @router.get("/videos/{video_id}/asset/{kind}")
-def get_asset(video_id: str, kind: str):
+def get_asset(user: CurrentUserDep, video_id: str, kind: str):
     a = schema.assets
     with tx() as conn:
+        video_project_or_404(conn, user_id=user.id, video_id=video_id)
         row = conn.execute(
             select(a.c.uri)
             .where(a.c.video_id == video_id, a.c.kind == kind)

@@ -167,3 +167,40 @@ def test_unreadable_credentials_are_not_mistaken_for_absent_credentials(client, 
     assert absent.json()["credentials"] != unreadable.json()["credentials"]
     assert absent.json()["credentials"] == {"youtube": None}
     assert unreadable.json()["credentials"] == {"available": False}
+
+
+def test_created_channel_is_bridged_to_a_project_owned_by_the_creator(client):
+    created = client.post("/api/channels", json=_channel_payload())
+    assert created.status_code == 201
+
+    projects = client.get("/api/projects").json()
+    assert [project["display_name"] for project in projects] == ["History EN"]
+
+    detail = client.get(f"/api/projects/{projects[0]['id']}").json()
+    assert detail["platform"] == "youtube"
+    assert {stream["key"] for stream in detail["streams"]} == {
+        "youtube_short", "youtube_longform"
+    }
+
+
+def test_channel_can_reuse_a_project_the_creator_already_belongs_to(client):
+    project = client.post("/api/projects", json={
+        "display_name": "Existing Shorts", "platform": "youtube", "timezone": "UTC",
+    })
+    assert project.status_code == 201
+
+    created = client.post(
+        "/api/channels", json=_channel_payload(project_id=project.json()["id"])
+    )
+
+    assert created.status_code == 201
+    assert [p["id"] for p in client.get("/api/projects").json()] == [project.json()["id"]]
+
+
+def test_channel_cannot_be_attached_to_an_unknown_project(client):
+    response = client.post(
+        "/api/channels", json=_channel_payload(project_id="project-somebody-else")
+    )
+
+    assert response.status_code == 404
+    assert client.get("/api/channels").json() == []

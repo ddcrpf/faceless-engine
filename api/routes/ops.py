@@ -5,12 +5,13 @@ import datetime as dt
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import desc, select
 
-from api.deps import require_auth
+from api.deps import CurrentUserDep, require_current_user
+from api.project_access import video_project_or_404, visible_channel_ids
 from engine import pipeline, schema
 from engine.db import tx
 from engine.states import State
 
-router = APIRouter(dependencies=[require_auth])
+router = APIRouter(dependencies=[require_current_user])
 
 
 def _serialize(row) -> dict:
@@ -22,30 +23,37 @@ def _serialize(row) -> dict:
 
 
 @router.get("/ops/failed")
-def get_failed():
+def get_failed(user: CurrentUserDep):
     v = schema.videos
     with tx() as conn:
         rows = conn.execute(
             select(v.c.id, v.c.state_before_failure, v.c.attempts, v.c.last_error)
-            .where(v.c.state == State.FAILED.value)
+            .where(
+                v.c.state == State.FAILED.value,
+                v.c.channel_id.in_(visible_channel_ids(user.id)),
+            )
         ).all()
     return [_serialize(r) for r in rows]
 
 
 @router.get("/ops/worker-runs")
-def get_worker_runs():
-    wr = schema.worker_runs
+def get_worker_runs(user: CurrentUserDep):
+    wr, v = schema.worker_runs, schema.videos
     with tx() as conn:
         rows = conn.execute(
-            select(wr).order_by(desc(wr.c.started_at)).limit(50)
+            select(wr)
+            .select_from(wr.join(v, wr.c.video_id == v.c.id))
+            .where(v.c.channel_id.in_(visible_channel_ids(user.id)))
+            .order_by(desc(wr.c.started_at)).limit(50)
         ).all()
     return [_serialize(r) for r in rows]
 
 
 @router.post("/ops/{video_id}/retry")
-def retry_video(video_id: str):
+def retry_video(user: CurrentUserDep, video_id: str):
     try:
         with tx() as conn:
+            video_project_or_404(conn, user_id=user.id, video_id=video_id)
             pipeline.retry(conn, video_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

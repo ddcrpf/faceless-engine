@@ -74,11 +74,6 @@ def require_current_user(engine_session: str | None = Cookie(default=None)) -> C
         raise HTTPException(status_code=401, detail="Invalid or expired session") from exc
 
 
-def require_auth(engine_session: str | None = Cookie(default=None)) -> None:
-    """Legacy route guard retained until routes gain typed users in Task 5."""
-    require_current_user(engine_session)
-
-
 @router.get("/google/start")
 def google_start():
     if _auth_mode() != "private_beta":

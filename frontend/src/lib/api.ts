@@ -264,6 +264,72 @@ export interface CalendarResponse {
   events: CalendarEvent[]
 }
 
+export interface CurrentUser {
+  id: string
+  email: string
+  display_name: string | null
+}
+
+export type ProjectPlatform = 'instagram' | 'youtube'
+
+export interface Project {
+  id: string
+  display_name: string
+  platform: ProjectPlatform
+  timezone: string
+  monthly_budget_cents: number | null
+  status: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ProjectMember {
+  user_id: string
+  invited_by_user_id: string | null
+  joined_at: string
+  email: string
+  display_name: string | null
+}
+
+export type ProjectInvitationState = 'pending' | 'accepted' | 'revoked' | 'expired'
+
+export interface ProjectInvitation {
+  id: string
+  project_id: string
+  email: string
+  invited_by_user_id: string
+  state: ProjectInvitationState
+  expires_at: string
+  accepted_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type ProjectStreamKey =
+  | 'instagram_reel'
+  | 'instagram_feed'
+  | 'instagram_story'
+  | 'youtube_short'
+  | 'youtube_longform'
+
+export interface ProjectStream {
+  id: string
+  project_id: string
+  key: ProjectStreamKey
+  enabled: boolean
+  settings: Record<string, unknown>
+  monthly_budget_cents: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ProjectCreateRequest {
+  display_name: string
+  platform: ProjectPlatform
+  timezone?: string
+  monthly_budget_cents?: number | null
+}
+
 // --- Fetch helper ---
 
 // Carries the HTTP status alongside the message so callers can distinguish
@@ -278,10 +344,6 @@ export class ApiError extends Error {
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'include', ...init })
-  if (res.status === 401) {
-    window.location.href = '/login'
-    throw new Error('Unauthenticated')
-  }
   if (!res.ok) {
     const text = await res.text()
     throw new ApiError(res.status, `${res.status}: ${text}`)
@@ -293,6 +355,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   // Auth
+  me: () => apiFetch<CurrentUser>('/api/me'),
   login: (password: string) =>
     apiFetch<{ ok: boolean }>('/api/auth/login', {
       method: 'POST',
@@ -301,6 +364,27 @@ export const api = {
     }),
 
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout'),
+
+  // Projects
+  listProjects: () => apiFetch<Project[]>('/api/projects'),
+  createProject: (body: ProjectCreateRequest) =>
+    apiFetch<Project>('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  inviteProjectMember: (projectId: string, email: string) =>
+    apiFetch<ProjectInvitation>(`/api/projects/${projectId}/invitations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    }),
+  setStreamEnabled: (projectId: string, key: ProjectStreamKey, enabled: boolean) =>
+    apiFetch<ProjectStream>(`/api/projects/${projectId}/streams/${key}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }),
 
   // Board
   board: () => apiFetch<BoardCounts>('/api/board'),

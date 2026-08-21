@@ -43,6 +43,169 @@ def _ts(name: str, **kw):
 
 
 # --------------------------------------------------------------------------
+# Identity & projects (private beta)
+# --------------------------------------------------------------------------
+
+# A project is exactly one connected social account. It is the authorization
+# boundary for the whole product; channels stay as the worker-facing handle and
+# are bridged to a project by channels.project_id.
+
+PROJECT_PLATFORMS = ("instagram", "youtube")
+
+STREAM_KEYS_BY_PLATFORM = {
+    "instagram": ("instagram_reel", "instagram_feed", "instagram_story"),
+    "youtube": ("youtube_short", "youtube_longform"),
+}
+
+STREAM_KEYS = tuple(k for keys in STREAM_KEYS_BY_PLATFORM.values() for k in keys)
+
+INVITATION_STATES = ("pending", "accepted", "revoked", "expired")
+
+
+def _in_list(column: str, values) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+# Invitation-only. There is no signup row to create; a user exists because an
+# operator bootstrapped them or an invitation was accepted.
+users = Table(
+    "users",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("email", String, nullable=False),          # stored strip().lower()
+    Column("google_subject", String),                 # set on first Google sign-in
+    Column("display_name", String),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("last_login_at"),
+    _ts("disabled_at"),
+    UniqueConstraint("email", name="uq_users_email"),
+    UniqueConstraint("google_subject", name="uq_users_google_subject"),
+)
+
+projects = Table(
+    "projects",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("display_name", String, nullable=False),
+    Column("platform", String, nullable=False),
+    Column("timezone", String, nullable=False, default="UTC"),
+    Column("monthly_budget_cents", Integer),
+    Column("status", String, nullable=False, default="active"),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(_in_list("platform", PROJECT_PLATFORMS), name="ck_projects_platform"),
+)
+
+# Private beta membership is all-or-nothing: a row here means full access.
+# invited_by_user_id is kept so ownership history survives into a later role
+# model without reconstructing it.
+project_members = Table(
+    "project_members",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
+    Column("user_id", String, ForeignKey("users.id"), nullable=False, index=True),
+    Column("invited_by_user_id", String, ForeignKey("users.id")),
+    _ts("joined_at", nullable=False, default=_now),
+    UniqueConstraint("project_id", "user_id", name="uq_project_member"),
+)
+
+project_invitations = Table(
+    "project_invitations",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
+    Column("email", String, nullable=False),           # stored strip().lower()
+    Column("invited_by_user_id", String, ForeignKey("users.id"), nullable=False),
+    Column("state", String, nullable=False, default="pending"),
+    _ts("expires_at", nullable=False),
+    _ts("accepted_at"),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(_in_list("state", INVITATION_STATES), name="ck_project_invitation_state"),
+)
+
+# Partial unique index rather than a plain constraint: re-inviting after a
+# revoked or expired invitation must stay possible, so only pending rows collide.
+Index(
+    "uq_project_invitation_pending",
+    project_invitations.c.project_id,
+    project_invitations.c.email,
+    unique=True,
+    sqlite_where=project_invitations.c.state == "pending",
+    postgresql_where=project_invitations.c.state == "pending",
+)
+
+project_streams = Table(
+    "project_streams",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
+    Column("key", String, nullable=False),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("settings", JSON, nullable=False, default=dict),
+    Column("monthly_budget_cents", Integer),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(_in_list("key", STREAM_KEYS), name="ck_project_stream_key"),
+    UniqueConstraint("project_id", "key", name="uq_project_stream"),
+)
+
+# Connection identity and health only. Encrypted tokens stay in the credential
+# service; nothing secret may land in `metadata` or `capabilities`.
+project_connections = Table(
+    "project_connections",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
+    Column("platform", String, nullable=False),
+    Column("external_account_id", String),
+    Column("handle", String),
+    Column("status", String, nullable=False, default="disconnected"),
+    Column("capabilities", JSON, nullable=False, default=list),
+    Column("metadata", JSON, nullable=False, default=dict),
+    _ts("verified_at"),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(
+        _in_list("platform", PROJECT_PLATFORMS), name="ck_project_connection_platform"
+    ),
+    UniqueConstraint("external_account_id", name="uq_project_connection_account"),
+    UniqueConstraint("project_id", "platform", name="uq_project_connection_platform"),
+)
+
+# Sign-in handshake state. Same shape as channel_connection_attempts: the raw
+# state, code, and ID token are never persisted -- only a hash and a sealed blob.
+auth_oauth_attempts = Table(
+    "auth_oauth_attempts",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("state_hash", String, nullable=False),
+    Column("ciphertext", LargeBinary, nullable=False),
+    Column("nonce", LargeBinary, nullable=False),
+    Column("key_version", String, nullable=False),
+    _ts("expires_at", nullable=False),
+    _ts("consumed_at"),
+    _ts("created_at", nullable=False, default=_now),
+    UniqueConstraint("state_hash", name="uq_auth_oauth_attempt_state"),
+)
+
+# Append-only. Who did what to which project, with redacted before/after detail.
+audit_events = Table(
+    "audit_events",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("actor_user_id", String, ForeignKey("users.id"), index=True),
+    Column("project_id", String, ForeignKey("projects.id"), index=True),
+    Column("kind", String, nullable=False),           # project.created|project.member_invited
+    Column("target_type", String, nullable=False),
+    Column("target_id", String, nullable=False),
+    Column("detail", JSON, nullable=False, default=dict),
+    _ts("created_at", nullable=False, default=_now, index=True),
+)
+
+
+# --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
 
@@ -63,8 +226,12 @@ channels = Table(
     Column("storage_prefix", String),
     Column("platform_accounts", JSON, nullable=False, default=dict),
     Column("enabled_platforms", JSON, nullable=False, default=lambda: ["youtube"]),
+    # Compatibility bridge to the project domain, not a second authorization
+    # source: workers still resolve everything by channel_id.
+    Column("project_id", String, ForeignKey("projects.id")),
     _ts("created_at", nullable=False, default=_now),
     _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    UniqueConstraint("project_id", name="uq_channels_project"),
 )
 
 channel_credentials = Table(

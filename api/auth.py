@@ -1,77 +1,129 @@
-"""Authentication via signed httpOnly cookie.
-
-DASHBOARD_PASSWORD not set → dev mode, all requests pass through.
-DASHBOARD_PASSWORD set → POST /api/auth/login must succeed first.
-"""
+"""Invitation-only Google authentication and signed internal-user sessions."""
 
 from __future__ import annotations
 
-import logging
 import os
+from typing import Annotated
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Cookie, HTTPException, Response
+import requests
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
-from pydantic import BaseModel
+
+from engine import authentication
+from engine.authentication import (
+    AuthConfigurationError,
+    AuthenticationService,
+    CurrentUser,
+    IdentityNotAllowed,
+    OAuthAttemptUnavailable,
+    dev_current_user,
+    is_local_environment,
+    validate_dev_mode,
+)
 
 router = APIRouter()
-_log = logging.getLogger(__name__)
+_SESSION_MAX_AGE = 60 * 60 * 24 * 7
+_SESSION_SALT = "private-beta-session:v1"
 
-_DEV_SECRET = "dev-secret"
+
+def _auth_mode() -> str:
+    mode = os.environ.get("AUTH_MODE", "private_beta")
+    if mode not in {"dev", "private_beta"}:
+        raise AuthConfigurationError("AUTH_MODE must be dev or private_beta")
+    return mode
+
+
+def _required_env(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        raise AuthConfigurationError(f"{name} is required for private-beta authentication")
+    return value
 
 
 def _signer() -> TimestampSigner:
-    secret = os.environ.get("SECRET_KEY", _DEV_SECRET)
-    if secret == _DEV_SECRET and _password():
-        # Refuse, don't warn. The default is published in this repo, so anyone
-        # who can read it can forge a session cookie -- a warning in a log
-        # nobody tails is not a control. Auth being on is the signal that this
-        # deployment is meant to be protected.
-        raise RuntimeError(
-            "SECRET_KEY is the insecure default while DASHBOARD_PASSWORD is set. "
-            "Session cookies would be forgeable by anyone with this source. "
-            "Set SECRET_KEY to a strong random value."
-        )
-    return TimestampSigner(secret)
+    return TimestampSigner(_required_env("SECRET_KEY"), salt=_SESSION_SALT)
 
 
-def _password() -> str:
-    return os.environ.get("DASHBOARD_PASSWORD", "")
+def validate_auth_configuration() -> None:
+    if _auth_mode() == "dev":
+        validate_dev_mode()
 
 
-class LoginBody(BaseModel):
-    password: str
-
-
-@router.post("/login")
-def login(body: LoginBody, response: Response):
-    pw = _password()
-    if pw and body.password != pw:
-        raise HTTPException(status_code=401, detail="Wrong password")
-    token = _signer().sign("authenticated").decode()
+def _set_session(response: Response, user_id: str) -> None:
     response.set_cookie(
         key="engine_session",
-        value=token,
+        value=_signer().sign(user_id).decode(),
         httponly=True,
         samesite="lax",
-        secure=bool(_password()),  # only enforce HTTPS when auth is active
-        max_age=60 * 60 * 24 * 7,  # 7 days
+        secure=not is_local_environment(),
+        max_age=_SESSION_MAX_AGE,
     )
-    return {"ok": True}
+
+
+def require_current_user(engine_session: str | None = Cookie(default=None)) -> CurrentUser:
+    if _auth_mode() == "dev":
+        return dev_current_user()
+    if not engine_session:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        user_id = _signer().unsign(engine_session, max_age=_SESSION_MAX_AGE).decode()
+        return AuthenticationService().current_user(user_id)
+    except (BadSignature, SignatureExpired, IdentityNotAllowed, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired session") from exc
+
+
+def require_auth(engine_session: str | None = Cookie(default=None)) -> None:
+    """Legacy route guard retained until routes gain typed users in Task 5."""
+    require_current_user(engine_session)
+
+
+@router.get("/google/start")
+def google_start():
+    if _auth_mode() != "private_beta":
+        raise HTTPException(status_code=404, detail="Google authentication is unavailable")
+    redirect_uri = _required_env("GOOGLE_OAUTH_REDIRECT_URI")
+    state = AuthenticationService().create_oauth_attempt(redirect_uri=redirect_uri)
+    query = urlencode(
+        {
+            "client_id": _required_env("GOOGLE_OAUTH_CLIENT_ID"),
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+        }
+    )
+    return RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{query}")
+
+
+@router.get("/google/callback")
+def google_callback(state: str, code: str):
+    if _auth_mode() != "private_beta":
+        raise HTTPException(status_code=404, detail="Google authentication is unavailable")
+    try:
+        attempt = AuthenticationService().consume_oauth_attempt(state)
+    except OAuthAttemptUnavailable as exc:
+        raise HTTPException(status_code=400, detail="OAuth attempt is unavailable") from exc
+    try:
+        claims = authentication.verify_google_id_token(code, attempt["redirect_uri"])
+        user = AuthenticationService().resolve_google_identity(claims)
+    except (IdentityNotAllowed, KeyError) as exc:
+        raise HTTPException(status_code=403, detail="Google account is not allowed") from exc
+    except (AuthConfigurationError, requests.RequestException, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="Google authentication failed") from exc
+    response = RedirectResponse(url="/", status_code=303)
+    _set_session(response, user.id)
+    return response
+
+
+@router.get("/me")
+def me(user: Annotated[CurrentUser, Depends(require_current_user)]):
+    return {"id": user.id, "email": user.email, "display_name": user.display_name}
 
 
 @router.get("/logout")
 def logout(response: Response):
     response.delete_cookie("engine_session")
-    return {"ok": True}
-
-
-def require_auth(engine_session: str | None = Cookie(default=None)) -> None:
-    """FastAPI dependency. Passes through in dev mode (no DASHBOARD_PASSWORD set)."""
-    if not _password():
-        return
-    if not engine_session:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    try:
-        _signer().unsign(engine_session, max_age=60 * 60 * 24 * 7)
-    except (BadSignature, SignatureExpired) as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired session") from exc
+    return {"ok": True
+}

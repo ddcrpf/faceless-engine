@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'channels.db'}")
-    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    monkeypatch.setenv("AUTH_MODE", "dev")
+    monkeypatch.setenv("ENVIRONMENT", "local")
     key = base64.urlsafe_b64encode(b"c" * 32).decode()
     monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": key}))
     monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")

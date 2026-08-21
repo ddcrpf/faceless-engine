@@ -16,7 +16,8 @@ from engine.platforms.youtube import UploadResult, VerifiedYouTubeIdentity
 @pytest.fixture()
 def ops_client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'ops.db'}")
-    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    monkeypatch.setenv("AUTH_MODE", "dev")
+    monkeypatch.setenv("ENVIRONMENT", "local")
     raw_key = b"o" * 32
     key = base64.urlsafe_b64encode(raw_key).decode()
     monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": key}))
@@ -216,8 +217,7 @@ def test_resolution_notes_must_not_be_whitespace(ops_client):
 
 def test_reconciliation_routes_require_auth(ops_client, monkeypatch):
     client, _, _ = ops_client
-    monkeypatch.setenv("DASHBOARD_PASSWORD", "password")
-    monkeypatch.setenv("SECRET_KEY", "test-secret-key")
+    monkeypatch.setenv("AUTH_MODE", "private_beta")
 
     response = client.get("/api/ops/publications/reconciliation")
 

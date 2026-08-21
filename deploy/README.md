@@ -20,8 +20,18 @@ docker compose exec app python -m engine.cli init \
     --channel hist-en --niche history-animation
 ```
 
-Dashboard is bound to `127.0.0.1:8501` on purpose — **it has no authentication**,
-because the audience is one person. Reach it one of two ways:
+The API uses invitation-only Google sign-in. Configure these private-beta
+environment variables in the deployment secret store; do not commit values:
+
+```text
+AUTH_MODE
+GOOGLE_OAUTH_CLIENT_ID
+GOOGLE_OAUTH_CLIENT_SECRET
+GOOGLE_OAUTH_REDIRECT_URI
+SECRET_KEY
+```
+
+Dashboard is bound to `127.0.0.1:8501` on purpose. Reach it one of two ways:
 
 ```bash
 ssh -L 8501:localhost:8501 you@your-box      # tunnel, zero setup

@@ -29,6 +29,7 @@ from api.routes import (
 )
 
 app = FastAPI(title="Faceless Engine API")
+auth.validate_auth_configuration()
 
 app.add_middleware(
     CORSMiddleware,

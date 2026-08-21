@@ -41,7 +41,8 @@ def client(tmp_path, monkeypatch):
     own CredentialService().
     """
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'creds_api.db'}")
-    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    monkeypatch.setenv("AUTH_MODE", "dev")
+    monkeypatch.setenv("ENVIRONMENT", "local")
     monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": _key(1)}))
     monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
 

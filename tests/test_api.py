@@ -1,8 +1,7 @@
 """API integration tests.
 
-Uses FastAPI TestClient with a fresh SQLite DB per test. Auth is disabled by
-default (DASHBOARD_PASSWORD not set). Tests that need auth explicitly monkeypatch
-the env var.
+Uses FastAPI TestClient with a fresh SQLite DB per test and the explicit local
+development authentication bypass. Private-beta authentication has separate tests.
 """
 
 from __future__ import annotations
@@ -27,7 +26,8 @@ from engine.states import State
 def client(tmp_path, monkeypatch):
     """TestClient backed by a fresh SQLite DB with auth disabled."""
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 't.db'}")
-    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    monkeypatch.setenv("AUTH_MODE", "dev")
+    monkeypatch.setenv("ENVIRONMENT", "local")
     key = base64.urlsafe_b64encode(b"k" * 32).decode()
     monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": key}))
     monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
@@ -49,7 +49,8 @@ def client(tmp_path, monkeypatch):
 def seeded_channel(tmp_path, monkeypatch):
     """Channel + DB, returns (client, channel_id)."""
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 't.db'}")
-    monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
+    monkeypatch.setenv("AUTH_MODE", "dev")
+    monkeypatch.setenv("ENVIRONMENT", "local")
 
     from engine import db
     from engine import niche as niche_mod
@@ -510,7 +511,7 @@ def test_verify_then_activate_clears_only_channel_credential_holds(client, monke
 
 def test_unauth_401(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 't.db'}")
-    monkeypatch.setenv("DASHBOARD_PASSWORD", "secret")
+    monkeypatch.setenv("AUTH_MODE", "private_beta")
 
     from engine import db
     db.reset_engine()
@@ -523,15 +524,11 @@ def test_unauth_401(tmp_path, monkeypatch):
             assert resp.status_code == 401
     finally:
         db.reset_engine()
-        monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
 
 
-def test_login_sets_cookie(tmp_path, monkeypatch):
+def test_password_login_is_not_available(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 't.db'}")
-    monkeypatch.setenv("DASHBOARD_PASSWORD", "secret")
-    # Required now: signing with the published default is refused, because
-    # anyone reading this repo could forge a session cookie.
-    monkeypatch.setenv("SECRET_KEY", "test-secret-not-the-default")
+    monkeypatch.setenv("AUTH_MODE", "private_beta")
 
     from engine import db
     db.reset_engine()
@@ -541,12 +538,9 @@ def test_login_sets_cookie(tmp_path, monkeypatch):
     try:
         with TestClient(app, raise_server_exceptions=True) as c:
             resp = c.post("/api/auth/login", json={"password": "secret"})
-            assert resp.status_code == 200
-            assert resp.json() == {"ok": True}
-            assert "engine_session" in resp.cookies
+            assert resp.status_code == 405
     finally:
         db.reset_engine()
-        monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
 
 
 # ---------------------------------------------------------------------------

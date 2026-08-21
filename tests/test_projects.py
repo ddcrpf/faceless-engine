@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from engine import schema
+from engine import cli, schema
 from engine.audit import write_audit_event
 from engine.projects import (
     ProjectAccessDenied,
@@ -305,3 +305,118 @@ def test_project_list_only_contains_memberships(tmp_db):
     )
 
     assert [project["id"] for project in list_projects_for_user("user-a")] == [own_project["id"]]
+
+
+def _seed_legacy_project(
+    tmp_db, *, channel_id: str = "ch1", project_id: str = "project-legacy"
+) -> str:
+    """Reproduce the post-migration shape: a bridged channel whose project has no members."""
+    with tmp_db.tx() as conn:
+        conn.execute(schema.projects.insert().values(
+            id=project_id, display_name="History, Animated", platform="youtube",
+            timezone="UTC", status="active",
+        ))
+        conn.execute(schema.channels.insert().values(
+            id=channel_id, display_name="History, Animated",
+            niche_key="history-animation", platform_accounts={}, project_id=project_id,
+        ))
+    return project_id
+
+
+def _user_by_email(tmp_db, email: str):
+    with tmp_db.tx() as conn:
+        return conn.execute(
+            select(schema.users).where(schema.users.c.email == email)
+        ).first()
+
+
+def _is_member(tmp_db, *, user_id: str, project_id: str) -> bool:
+    with tmp_db.tx() as conn:
+        try:
+            require_project_member(user_id=user_id, project_id=project_id, conn=conn)
+        except ProjectAccessDenied:
+            return False
+    return True
+
+
+def test_bootstrap_user_is_idempotent_and_does_not_create_public_signup(tmp_db, capsys):
+    assert cli.main(["private-beta-bootstrap-user", "--email", " Me@Example.com ",
+                     "--display-name", "Me"]) == 0
+    assert cli.main(["private-beta-bootstrap-user", "--email", "ME@example.com",
+                     "--display-name", "Me"]) == 0
+
+    with tmp_db.tx() as conn:
+        users = conn.execute(select(schema.users)).all()
+    assert len(users) == 1
+    assert users[0].email == "me@example.com"
+    # An operator-created row is not a signed-in identity; the subject binds at first login.
+    assert users[0].google_subject is None
+    assert "me@example.com" in capsys.readouterr().out
+
+
+def test_assign_legacy_projects_adds_member_without_changing_channel(tmp_db):
+    legacy_project = _seed_legacy_project(tmp_db)
+    cli.main(["private-beta-bootstrap-user", "--email", "me@example.com",
+              "--display-name", "Me"])
+
+    assert cli.main(["private-beta-assign-legacy-projects", "--email", "me@example.com"]) == 0
+
+    user = _user_by_email(tmp_db, "me@example.com")
+    assert _is_member(tmp_db, user_id=user.id, project_id=legacy_project)
+    with tmp_db.tx() as conn:
+        channel_project = conn.execute(
+            select(schema.channels.c.project_id).where(schema.channels.c.id == "ch1")
+        ).scalar_one()
+    assert channel_project == legacy_project
+
+
+def test_assign_legacy_projects_is_idempotent_and_audits_each_assignment(tmp_db):
+    legacy_project = _seed_legacy_project(tmp_db)
+    cli.main(["private-beta-bootstrap-user", "--email", "me@example.com",
+              "--display-name", "Me"])
+
+    assert cli.main(["private-beta-assign-legacy-projects", "--email", "me@example.com"]) == 0
+    assert cli.main(["private-beta-assign-legacy-projects", "--email", "me@example.com"]) == 0
+
+    with tmp_db.tx() as conn:
+        memberships = conn.execute(
+            select(schema.project_members).where(
+                schema.project_members.c.project_id == legacy_project
+            )
+        ).all()
+        assignments = conn.execute(
+            select(schema.audit_events.c.kind).where(
+                schema.audit_events.c.project_id == legacy_project
+            )
+        ).scalars().all()
+    assert len(memberships) == 1
+    assert assignments == ["project.legacy_member_assigned"]
+
+
+def test_assign_legacy_projects_requires_a_bootstrapped_user(tmp_db, capsys):
+    legacy_project = _seed_legacy_project(tmp_db)
+
+    assert cli.main(["private-beta-assign-legacy-projects", "--email", "me@example.com"]) == 1
+
+    with tmp_db.tx() as conn:
+        assert conn.execute(
+            select(schema.project_members).where(
+                schema.project_members.c.project_id == legacy_project
+            )
+        ).all() == []
+    assert "me@example.com" in capsys.readouterr().err
+
+
+def test_assign_legacy_projects_ignores_projects_with_no_channel(tmp_db):
+    _seed_user(tmp_db, user_id="user-b", email="other@example.com")
+    unbridged = create_project(
+        actor_user_id="user-b", display_name="New project", platform="instagram",
+        timezone="UTC", monthly_budget_cents=None,
+    )
+    cli.main(["private-beta-bootstrap-user", "--email", "me@example.com",
+              "--display-name", "Me"])
+
+    assert cli.main(["private-beta-assign-legacy-projects", "--email", "me@example.com"]) == 0
+
+    user = _user_by_email(tmp_db, "me@example.com")
+    assert not _is_member(tmp_db, user_id=user.id, project_id=unbridged["id"])

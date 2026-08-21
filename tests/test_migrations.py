@@ -5,7 +5,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
 from alembic import command
-from engine import db
+from engine import cli, db
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -300,3 +300,31 @@ def test_private_beta_downgrade_keeps_channel_and_publication_history(migration_
     assert [(row["id"], row["state"]) for row in videos] == [("v1", "published")]
     assert scripts == ["the original draft"]
     assert [(row["operation_id"], row["state"]) for row in publications] == [("op1", "live")]
+
+
+def test_bootstrap_assigns_every_migrated_channel_project_to_an_owner(migration_db):
+    command.upgrade(_config(), "0122b688c35b")
+    _seed_legacy_channels(migration_db)
+    command.upgrade(_config(), "head")
+
+    assert cli.main(["private-beta-bootstrap-user", "--email", "owner@example.com",
+                     "--display-name", "Owner"]) == 0
+    assert cli.main(["private-beta-assign-legacy-projects",
+                     "--email", "owner@example.com"]) == 0
+
+    with migration_db.connect() as conn:
+        unowned = conn.execute(
+            text(
+                "SELECT COUNT(*) FROM channels c "
+                "LEFT JOIN project_members m ON m.project_id = c.project_id "
+                "WHERE m.id IS NULL"
+            )
+        ).scalar_one()
+        publications = conn.execute(
+            text("SELECT operation_id, state FROM publications")
+        ).mappings().all()
+        scripts = conn.execute(text("SELECT body FROM script_versions")).scalars().all()
+
+    assert unowned == 0
+    assert [(row["operation_id"], row["state"]) for row in publications] == [("op1", "live")]
+    assert scripts == ["the original draft"]

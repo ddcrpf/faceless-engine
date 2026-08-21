@@ -280,6 +280,29 @@ def cmd_credentials_rotate(args) -> int:
     return 0
 
 
+def cmd_private_beta_bootstrap_user(args) -> int:
+    """Operator-only. There is no HTTP surface for creating a private-beta user."""
+    from engine.projects import bootstrap_user
+
+    user = bootstrap_user(email=args.email, display_name=args.display_name)
+    print(f"private-beta user {user['email']} id={user['id']}")
+    return 0
+
+
+def cmd_private_beta_assign_legacy_projects(args) -> int:
+    from engine.projects import ProjectValidationError, assign_legacy_projects
+
+    try:
+        assigned = assign_legacy_projects(email=args.email)
+    except ProjectValidationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    for project_id in assigned:
+        print(f"  project {project_id}")
+    print(f"assigned {args.email.strip().lower()} to {len(assigned)} legacy project(s)")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -356,6 +379,21 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("credentials-rotate", help="reencrypt credentials with active key")
     s.set_defaults(fn=cmd_credentials_rotate)
+
+    s = sub.add_parser(
+        "private-beta-bootstrap-user",
+        help="create one invitation-allowlisted private-beta user",
+    )
+    s.add_argument("--email", required=True)
+    s.add_argument("--display-name", required=True)
+    s.set_defaults(fn=cmd_private_beta_bootstrap_user)
+
+    s = sub.add_parser(
+        "private-beta-assign-legacy-projects",
+        help="give a bootstrapped user membership of every channel-bridged project",
+    )
+    s.add_argument("--email", required=True)
+    s.set_defaults(fn=cmd_private_beta_assign_legacy_projects)
 
     args = p.parse_args(argv)
     return args.fn(args)

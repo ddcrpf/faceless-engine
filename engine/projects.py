@@ -271,3 +271,97 @@ def set_stream_enabled(
             detail={"key": key, "enabled": enabled},
         )
     return _serialize(stream)
+
+
+def bootstrap_user(*, email: str, display_name: str | None = None) -> dict:
+    """Operator-only account creation. There is no public signup path.
+
+    Deliberately never sets `google_subject`: the subject binds on the user's
+    first verified Google sign-in, so a bootstrap row cannot pre-claim someone
+    else's identity. Re-running leaves an existing row untouched.
+    """
+    normalized_email = _normalize_email(email)
+    now = _now()
+    with tx() as conn:
+        existing = conn.execute(
+            select(schema.users).where(schema.users.c.email == normalized_email)
+        ).first()
+        if existing is not None:
+            return _serialize(existing)
+        user_id = str(uuid.uuid4())
+        conn.execute(
+            schema.users.insert().values(
+                id=user_id,
+                email=normalized_email,
+                display_name=display_name,
+                created_at=now,
+            )
+        )
+        write_audit_event(
+            conn,
+            actor_user_id=user_id,
+            project_id=None,
+            kind="user.bootstrapped",
+            target_type="user",
+            target_id=user_id,
+            detail={"email": normalized_email},
+        )
+        user = conn.execute(
+            select(schema.users).where(schema.users.c.id == user_id)
+        ).one()
+    return _serialize(user)
+
+
+def assign_legacy_projects(*, email: str) -> list[str]:
+    """Give one bootstrapped owner membership of every channel-bridged project.
+
+    The channel-to-project migration deliberately creates no memberships, so
+    this is the only path by which a migrated project gains an owner. Channels
+    are read, never written: the bridge column stays exactly as migrated.
+    """
+    normalized_email = _normalize_email(email)
+    now = _now()
+    assigned: list[str] = []
+    with tx() as conn:
+        user_id = conn.execute(
+            select(schema.users.c.id).where(schema.users.c.email == normalized_email)
+        ).scalar_one_or_none()
+        if user_id is None:
+            raise ProjectValidationError(
+                f"no bootstrapped private-beta user for {normalized_email}"
+            )
+        project_ids = conn.execute(
+            select(schema.channels.c.project_id)
+            .where(schema.channels.c.project_id.is_not(None))
+            .order_by(schema.channels.c.id)
+        ).scalars().all()
+        for project_id in project_ids:
+            member = conn.execute(
+                select(schema.project_members.c.id).where(
+                    schema.project_members.c.project_id == project_id,
+                    schema.project_members.c.user_id == user_id,
+                )
+            ).first()
+            if member is not None:
+                continue
+            member_id = str(uuid.uuid4())
+            conn.execute(
+                schema.project_members.insert().values(
+                    id=member_id,
+                    project_id=project_id,
+                    user_id=user_id,
+                    invited_by_user_id=None,
+                    joined_at=now,
+                )
+            )
+            write_audit_event(
+                conn,
+                actor_user_id=user_id,
+                project_id=project_id,
+                kind="project.legacy_member_assigned",
+                target_type="project_member",
+                target_id=member_id,
+                detail={"email": normalized_email},
+            )
+            assigned.append(project_id)
+    return assigned

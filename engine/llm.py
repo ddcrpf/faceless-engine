@@ -84,6 +84,16 @@ class Refusal(RuntimeError):
     """The model declined the request. Not retryable with the same prompt."""
 
 
+class Truncated(RuntimeError):
+    """The response hit max_tokens. The text is partial, so it is not a result.
+
+    Raised rather than returned because every caller here parses the text as
+    a whole document. A partial fact-check list is the dangerous case: it
+    reads as a complete one, so claims that were never checked would be
+    recorded as though they had been.
+    """
+
+
 class UnknownModelPrice(RuntimeError):
     """No price entry for this model. Better than silently billing it wrong."""
 
@@ -179,14 +189,19 @@ class AnthropicLLM(LLM):
             web_searches += getattr(stu, "web_search_requests", 0) or 0
 
             # Check before reading content: a refusal can carry no text at all.
-            if getattr(msg, "stop_reason", None) == "refusal":
+            stop_reason = getattr(msg, "stop_reason", None)
+            if stop_reason == "refusal":
                 raise Refusal(f"{model_id} declined the request")
+            if stop_reason == "max_tokens":
+                raise Truncated(
+                    f"{model_id} hit max_tokens={max_tokens}; response is partial"
+                )
 
             chunks.append(
                 "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
             )
 
-            if getattr(msg, "stop_reason", None) != "pause_turn":
+            if stop_reason != "pause_turn":
                 break
 
             # Server-side tool loop paused. Resend with the partial assistant

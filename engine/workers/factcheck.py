@@ -42,7 +42,17 @@ def check(claim: WorkClaim, *, llm=None) -> None:
     prompt = prompts.render(body, script=latest.body)
 
     # Give this one web search; a fact-checker without retrieval is a vibes check.
-    out = llm.complete(prompt, temperature=0.0, tools=cfg.get("factcheck_tools"))
+    # Retrieval is also why the output budget is four times the shim default:
+    # web-search tool blocks are billed as output alongside the claims, and
+    # every claim carries evidence plus a sources array. At the default the
+    # response came back cut mid-string. 16000 is the ceiling that stays
+    # comfortably inside the SDK's non-streaming request timeout.
+    out = llm.complete(
+        prompt,
+        temperature=0.0,
+        max_tokens=16000,
+        tools=cfg.get("factcheck_tools"),
+    )
     parsed = out.json()
     claims = parsed.get("claims", parsed) if isinstance(parsed, dict) else parsed
 

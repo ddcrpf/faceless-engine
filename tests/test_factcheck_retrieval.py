@@ -297,3 +297,29 @@ def test_refusal_is_raised_not_silently_empty(live):
     with patch("anthropic.Anthropic", return_value=FakeClient()):
         with pytest.raises(llm_mod.Refusal):
             llm_mod.AnthropicLLM().complete("x")
+
+def test_factcheck_asks_for_more_output_room_than_the_shim_default(
+    tmp_db, channel, fake_llm
+):
+    """The default budget cannot hold a real claims list.
+
+    Every claim carries evidence and a sources array, and the checker also
+    spends output tokens on web-search tool blocks before it writes any of
+    them. On the first live run the response was cut mid-string; the caller
+    saw `JSONDecodeError: Unterminated string`, which names the parser rather
+    than the token budget, and each retry paid full price to fail the same way.
+    """
+    import inspect
+
+    from engine import pipeline
+    from engine.workers import factcheck  # noqa: F401
+
+    shim_default = inspect.signature(llm_mod.LLM.complete).parameters["max_tokens"].default
+
+    _factcheck_video(tmp_db, channel)
+    fake_llm.responses["fact-checking"] = '{"claims": []}'
+    pipeline.tick(limit=1)
+
+    fc_calls = [c for c in fake_llm.calls if "fact-checking" in c["prompt"]]
+    assert fc_calls, "fact-check worker never ran"
+    assert fc_calls[0]["max_tokens"] > shim_default

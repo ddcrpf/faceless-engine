@@ -79,3 +79,29 @@ def test_temperature_still_reaches_the_request_body(live):
         llm_mod.AnthropicLLM().complete("check this", temperature=0.0)
 
     assert calls[0]["extra_body"] == {"temperature": 0.0}
+
+
+def test_truncated_output_raises_instead_of_returning_partial_text(live):
+    """A response cut off at max_tokens is not a result, it is a failure.
+
+    Returning the partial text hands the caller a truncated JSON document,
+    which surfaces three layers away as `JSONDecodeError: Unterminated
+    string` -- a message that points at the parser rather than the token
+    budget. Worse for fact-checking: a half-read claims list would look like
+    a complete one, and a claim that was never checked would be recorded as
+    though it had been.
+    """
+    class FakeClient:
+        class messages:  # noqa: N801
+            @staticmethod
+            def create(*, model, max_tokens, messages, system=None, tools=None,
+                       thinking=None, output_config=None, extra_body=None):
+                return SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text='{"claims": [{"clai')],
+                    stop_reason="max_tokens",
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=4000),
+                )
+
+    with patch("anthropic.Anthropic", return_value=FakeClient()):
+        with pytest.raises(llm_mod.Truncated, match="max_tokens"):
+            llm_mod.AnthropicLLM().complete("check this", max_tokens=4000)

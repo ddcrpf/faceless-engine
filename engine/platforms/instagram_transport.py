@@ -1,0 +1,228 @@
+"""Transport seam for Instagram Reels publishing.
+
+Reels publishing is a three-step dance rather than an upload: create a media
+container from a publicly-fetchable URL, poll it until Meta finishes processing,
+then publish the container by ID. The container is the durable handle -- it
+lives on Meta's side, which makes it a stronger recovery anchor than YouTube's
+resumable session, which lives in our own encrypted blob.
+
+The exception vocabulary is the important part. Reconciliation cannot do its job
+unless a failed publish says which of three things happened:
+
+  PublishDefinitelyRejected -- no post exists, and retrying the same container
+      will not create one. Safe to fail the video.
+  PublishOutcomeUnknown     -- a post may exist. Never retry blindly; the
+      container status and the media listing are the evidence.
+  InstagramAuthorizationFailed -- the credential is the problem, not the video.
+
+`FakeInstagramTransport` exists so the adapter, the publisher registry, and the
+reconciliation strategy are all testable offline, per `make test`'s no-network
+rule. Its most important capability is `lose_publish_response`: the post went
+out and the caller never learned it did.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+from enum import Enum
+from typing import Protocol, runtime_checkable
+
+from engine import spend
+
+GRAPH_API_VERSION = "v21.0"
+GRAPH_API_ROOT = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+
+
+class ContainerStatus(str, Enum):
+    IN_PROGRESS = "IN_PROGRESS"
+    FINISHED = "FINISHED"
+    ERROR = "ERROR"
+    EXPIRED = "EXPIRED"
+    PUBLISHED = "PUBLISHED"
+
+
+class InstagramTransportError(RuntimeError):
+    pass
+
+
+class InstagramAuthorizationFailed(InstagramTransportError):
+    """The token or account is unusable. Not a fault of the video."""
+
+
+class PublishDefinitelyRejected(InstagramTransportError):
+    """No public post exists and this container cannot produce one."""
+
+
+class PublishOutcomeUnknown(InstagramTransportError):
+    """A public post may exist. Interrogate before retrying, never assume."""
+
+
+@runtime_checkable
+class InstagramTransport(Protocol):
+    """Raw Graph API surface. Returns provider dicts; the adapter types them."""
+
+    def account(self, ig_user_id: str) -> dict: ...
+
+    def create_container(self, ig_user_id: str, *, video_url: str, caption: str) -> dict: ...
+
+    def container_status(self, container_id: str) -> dict: ...
+
+    def publish(self, ig_user_id: str, *, creation_id: str) -> dict: ...
+
+    def recent_media(self, ig_user_id: str, *, limit: int = 25) -> dict: ...
+
+
+class FakeInstagramTransport:
+    """Deterministic in-memory Graph API. Test double for every offline test.
+
+    `processing_polls` is how many status checks report IN_PROGRESS before the
+    container finishes, so polling can be exercised without a real wait.
+    """
+
+    def __init__(
+        self,
+        *,
+        ig_user_id: str = "17841400000000000",
+        username: str = "testaccount",
+        processing_polls: int = 0,
+        lose_publish_response: bool = False,
+    ):
+        self.ig_user_id = ig_user_id
+        self.username = username
+        self.lose_publish_response = lose_publish_response
+        self._processing_polls = processing_polls
+        self._containers: dict[str, dict] = {}
+        self._media: list[dict] = []
+        self._ids = itertools.count(1)
+        self.calls: list[tuple[str, str]] = []
+
+    # -- test controls ----------------------------------------------------
+
+    def fail_container(self, container_id: str) -> None:
+        """Mark a container as having failed Meta-side processing."""
+        self._containers[container_id]["status"] = ContainerStatus.ERROR
+
+    @property
+    def published_count(self) -> int:
+        return len(self._media)
+
+    # -- transport surface ------------------------------------------------
+
+    def account(self, ig_user_id: str) -> dict:
+        self.calls.append(("account", ig_user_id))
+        if ig_user_id != self.ig_user_id:
+            raise InstagramAuthorizationFailed("token does not grant this account")
+        return {"id": self.ig_user_id, "username": self.username}
+
+    def create_container(self, ig_user_id: str, *, video_url: str, caption: str) -> dict:
+        self.calls.append(("create_container", ig_user_id))
+        if ig_user_id != self.ig_user_id:
+            raise InstagramAuthorizationFailed("token does not grant this account")
+        container_id = f"container-{next(self._ids)}"
+        self._containers[container_id] = {
+            "status": ContainerStatus.IN_PROGRESS,
+            "polls_remaining": self._processing_polls,
+            "video_url": video_url,
+            "caption": caption,
+        }
+        return {"id": container_id}
+
+    def container_status(self, container_id: str) -> dict:
+        self.calls.append(("container_status", container_id))
+        container = self._containers.get(container_id)
+        if container is None:
+            raise PublishDefinitelyRejected("no such container")
+        if container["status"] is ContainerStatus.IN_PROGRESS:
+            if container["polls_remaining"] > 0:
+                container["polls_remaining"] -= 1
+            else:
+                container["status"] = ContainerStatus.FINISHED
+        return {"id": container_id, "status_code": container["status"].value}
+
+    def publish(self, ig_user_id: str, *, creation_id: str) -> dict:
+        self.calls.append(("publish", creation_id))
+        if ig_user_id != self.ig_user_id:
+            raise InstagramAuthorizationFailed("token does not grant this account")
+        container = self._containers.get(creation_id)
+        if container is None:
+            raise PublishDefinitelyRejected("no such container")
+        status = container["status"]
+        if status is ContainerStatus.PUBLISHED:
+            # Meta consumes the container on publish. This is the property that
+            # makes a blind retry safe to refuse rather than duplicate.
+            raise PublishDefinitelyRejected("container was already published")
+        if status is not ContainerStatus.FINISHED:
+            raise PublishDefinitelyRejected(f"container is {status.value}")
+
+        media_id = f"media-{next(self._ids)}"
+        self._media.insert(0, {
+            "id": media_id,
+            "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "permalink": f"https://www.instagram.com/reel/{media_id}/",
+        })
+        container["status"] = ContainerStatus.PUBLISHED
+
+        if self.lose_publish_response:
+            # The post exists; the caller will never see this id.
+            raise PublishOutcomeUnknown("publish response was lost")
+        return {"id": media_id}
+
+    def recent_media(self, ig_user_id: str, *, limit: int = 25) -> dict:
+        self.calls.append(("recent_media", ig_user_id))
+        if ig_user_id != self.ig_user_id:
+            raise InstagramAuthorizationFailed("token does not grant this account")
+        return {"data": self._media[:limit]}
+
+
+class GraphTransport:
+    """Real Graph API calls.
+
+    Constructing this is treated as intent to spend, exactly as
+    `GoogleYouTubeTransport` does: a Reel is a public, irreversible side effect,
+    so the guard belongs at construction rather than at the call site.
+    """
+
+    def __init__(self, *, access_token: str, ig_user_id: str, timeout_s: float = 60.0):
+        spend.assert_live("instagram")
+        self._token = access_token
+        self.ig_user_id = ig_user_id
+        self._timeout_s = timeout_s
+
+    def _request(self, method: str, path: str, **params) -> dict:
+        import requests
+
+        params["access_token"] = self._token
+        response = requests.request(
+            method, f"{GRAPH_API_ROOT}/{path}", params=params, timeout=self._timeout_s
+        )
+        if response.status_code in (401, 403):
+            raise InstagramAuthorizationFailed(
+                f"graph api rejected the token ({response.status_code})"
+            )
+        if response.status_code >= 500 or response.status_code == 429:
+            # Server-side or throttled: the outcome of a publish is unknowable.
+            raise PublishOutcomeUnknown(f"graph api returned {response.status_code}")
+        if not response.ok:
+            raise PublishDefinitelyRejected(f"graph api returned {response.status_code}")
+        return response.json()
+
+    def account(self, ig_user_id: str) -> dict:
+        return self._request("GET", ig_user_id, fields="id,username")
+
+    def create_container(self, ig_user_id: str, *, video_url: str, caption: str) -> dict:
+        return self._request(
+            "POST", f"{ig_user_id}/media",
+            media_type="REELS", video_url=video_url, caption=caption,
+        )
+
+    def container_status(self, container_id: str) -> dict:
+        return self._request("GET", container_id, fields="id,status_code")
+
+    def publish(self, ig_user_id: str, *, creation_id: str) -> dict:
+        return self._request("POST", f"{ig_user_id}/media_publish", creation_id=creation_id)
+
+    def recent_media(self, ig_user_id: str, *, limit: int = 25) -> dict:
+        return self._request(
+            "GET", f"{ig_user_id}/media", fields="id,timestamp,permalink", limit=limit
+        )

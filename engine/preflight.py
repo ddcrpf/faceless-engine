@@ -15,6 +15,7 @@ because validating them costs money and quota.
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 from dataclasses import dataclass
 
@@ -124,7 +125,41 @@ def check_publishing(
                 Problem("error", "youtube", "channel YouTube identity is not verified")
             )
     if "instagram" in platforms:
-        _env(problems, "IG_ACCESS_TOKEN", where="instagram")
+        with tx() as conn:
+            credential = conn.execute(
+                select(
+                    schema.channel_credentials.c.status,
+                    schema.channel_credentials.c.verified_at,
+                    schema.channel_credentials.c.expires_at,
+                ).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == "instagram",
+                )
+            ).first()
+        if credential is None:
+            problems.append(
+                Problem("error", "instagram", "channel has no connected Instagram credential")
+            )
+        elif credential.status != "connected":
+            problems.append(
+                Problem(
+                    "error",
+                    "instagram",
+                    f"channel Instagram credential status is {credential.status}",
+                )
+            )
+        elif credential.verified_at is None:
+            problems.append(
+                Problem("error", "instagram", "channel Instagram identity is not verified")
+            )
+        elif credential.expires_at is not None:
+            expires_at = credential.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=dt.timezone.utc)
+            if expires_at <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=7):
+                problems.append(
+                    Problem("warning", "instagram", "channel Instagram token expires within 7 days")
+                )
 
 
 def check_channel(problems: list[Problem], channel_id: str) -> list[str]:

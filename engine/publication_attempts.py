@@ -60,6 +60,13 @@ _SAFE_ERROR_CODES = {
     "youtube.chunk_rejected",
     "youtube.probe_rejected",
     "youtube.incomplete_without_response",
+    "instagram.rejected",
+    "instagram.outcome_unknown",
+    "instagram.no_container",
+    "instagram.container_in_progress",
+    "instagram.container_error",
+    "instagram.container_expired",
+    "instagram.published_media_missing",
 }
 
 

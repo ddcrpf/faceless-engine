@@ -150,3 +150,136 @@ def test_publish_dispatches_to_the_registered_platform_publisher(
         ).scalar_one()
     assert row == State.PUBLISHED.value
     assert platform == "demo"
+
+
+# --------------------------------------------------------------------------
+# Instagram Reels
+# --------------------------------------------------------------------------
+
+
+def _instagram_ready(tmp_db, channel, fake_storage, tmp_path, monkeypatch, **fake_kwargs):
+    """A channel with a verified Instagram credential and a video ready to publish."""
+    import base64
+    import json as _json
+
+    from engine.credential_crypto import CredentialCipher
+    from engine.credentials import CredentialService
+    from engine.platforms.instagram import InstagramClient
+    from engine.platforms.instagram_transport import FakeInstagramTransport
+
+    account_id = "17841400000000000"
+    key = base64.urlsafe_b64encode(b"g" * 32).decode()
+    monkeypatch.setenv("CREDENTIAL_KEYS_JSON", _json.dumps({"v1": key}))
+    monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
+    cipher = CredentialCipher.from_strings({"v1": key}, "v1")
+    service = CredentialService(cipher)
+
+    channel_id, _, _ = channel
+    service.put_instagram(
+        channel_id=channel_id, access_token="token", account_id=account_id,
+        account_handle="history.animated",
+    )
+    video_id = _video_ready_to_publish(tmp_db, channel, fake_storage, tmp_path)
+
+    transport = FakeInstagramTransport(ig_user_id=account_id, **fake_kwargs)
+    # Build the client BEFORE patching for_channel; patching the class attribute
+    # would otherwise make the replacement call itself.
+    client = InstagramClient.for_channel(channel_id, service=service, transport=transport)
+    monkeypatch.setattr(
+        publishing, "validate_enabled_platforms", lambda cfg, requested: ["instagram"]
+    )
+    monkeypatch.setattr(
+        publishing.InstagramClient,
+        "for_channel",
+        classmethod(lambda cls, cid, **kw: client),
+    )
+    monkeypatch.setattr(publishing.InstagramClient, "POLL_INTERVAL_S", 0)
+    return video_id, transport
+
+
+def _publication(tmp_db, video_id):
+    with tmp_db.tx() as conn:
+        return conn.execute(
+            select(
+                schema.publications.c.state,
+                schema.publications.c.platform,
+                schema.publications.c.platform_video_id,
+            ).where(schema.publications.c.video_id == video_id)
+        ).one()
+
+
+def _container_ids(tmp_db, video_id):
+    with tmp_db.tx() as conn:
+        return conn.execute(
+            select(schema.publication_attempts.c.provider_request_id)
+            .select_from(
+                schema.publication_attempts.join(
+                    schema.publications,
+                    schema.publications.c.id == schema.publication_attempts.c.publication_id,
+                )
+            )
+            .where(schema.publications.c.video_id == video_id)
+        ).scalars().all()
+
+
+def test_instagram_publish_records_the_container_then_goes_live(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path, monkeypatch
+):
+    video_id, transport = _instagram_ready(
+        tmp_db, channel, fake_storage, tmp_path, monkeypatch
+    )
+
+    assert pipeline.tick(limit=1, ticker_id="ig-publish") == 1
+
+    row = _publication(tmp_db, video_id)
+    assert row.platform == "instagram"
+    assert row.state == "live"
+    assert row.platform_video_id
+    assert transport.published_count == 1
+    # The container id must be durable, because it is the only handle that can
+    # answer "did this already post?" after a crash.
+    assert [c for c in _container_ids(tmp_db, video_id) if c]
+
+
+def test_a_lost_instagram_publish_response_never_duplicates(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path, monkeypatch
+):
+    """The scenario the whole design exists for.
+
+    The Reel posts, the response is lost. The video must not be marked live on
+    a guess, and the retry must resolve the existing post rather than create a
+    second one.
+    """
+    video_id, transport = _instagram_ready(
+        tmp_db, channel, fake_storage, tmp_path, monkeypatch, lose_publish_response=True
+    )
+
+    assert pipeline.tick(limit=1, ticker_id="ig-lost") == 0
+    assert transport.published_count == 1
+    assert _publication(tmp_db, video_id).state in ("reconciling", "reconciliation_required")
+
+    # Recovery: the same operation resolves to the post that already exists.
+    transport.lose_publish_response = False
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == video_id)
+            .values(hold_reason=None, held_at=None, next_attempt_at=None)
+        )
+    pipeline.tick(limit=1, ticker_id="ig-recover")
+
+    row = _publication(tmp_db, video_id)
+    assert transport.published_count == 1, "recovery must not create a second Reel"
+    assert row.state == "live"
+    assert row.platform_video_id
+
+
+def test_the_platform_gate_and_the_publisher_registry_stay_in_step():
+    """A platform a channel may enable must have somewhere to publish to.
+
+    Allowing one without the other is silent: the channel looks configured and
+    the video never leaves PUBLISHING.
+    """
+    from engine.channel_platforms import SUPPORTED_PLATFORMS
+
+    assert set(SUPPORTED_PLATFORMS) == set(publishing.PUBLISHERS)

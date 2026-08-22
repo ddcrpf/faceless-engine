@@ -41,14 +41,27 @@ def test_new_channel_defaults_to_youtube_only(client):
     assert response.json()["enabled_platforms"] == ["youtube"]
 
 
-def test_channel_rejects_instagram_until_safe_adapter_exists(client):
+def test_channel_accepts_instagram_now_that_the_adapter_exists(client):
+    """The gate named its own exit condition: a channel-scoped credential and a
+    publication-operation adapter. Both now exist, so the block is lifted."""
     response = client.post(
         "/api/channels",
         json=_channel_payload(enabled_platforms=["youtube", "instagram"]),
     )
 
+    assert response.status_code == 201
+    assert response.json()["enabled_platforms"] == ["youtube", "instagram"]
+
+
+def test_channel_still_rejects_a_platform_with_no_adapter(client):
+    """Lifting one gate must not open the door to every platform."""
+    response = client.post(
+        "/api/channels",
+        json=_channel_payload(enabled_platforms=["youtube", "tiktok"]),
+    )
+
     assert response.status_code == 422
-    assert "instagram publishing is not available" in response.json()["detail"]
+    assert "not declared by niche" in response.json()["detail"]
 
 
 def test_channel_rejects_platform_not_declared_by_niche(client):

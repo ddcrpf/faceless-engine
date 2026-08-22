@@ -22,6 +22,16 @@ from engine.pipeline import (
     transition,
     worker,
 )
+from engine.platforms.instagram import (
+    InstagramClient,
+    InstagramCredentialError,
+    InstagramIdentityMismatch,
+)
+from engine.platforms.instagram_transport import (
+    InstagramAuthorizationFailed,
+    PublishDefinitelyRejected,
+    PublishOutcomeUnknown,
+)
 from engine.platforms.youtube import (
     UploadMetadata,
     YouTubeClient,
@@ -41,6 +51,7 @@ from engine.publication_attempts import (
     mark_live,
     mark_reconciling,
 )
+from engine.publication_containers import load_container, record_container
 from engine.publication_progress import record_progress
 from engine.publication_sessions import load_session_uri, store_session_uri
 from engine.publications import (
@@ -49,7 +60,13 @@ from engine.publications import (
     RemotePublication,
     ensure_operation,
 )
-from engine.reconciliation import Resumable, Unresolved, reconcile_publication
+from engine.reconciliation import (
+    Found,
+    Resumable,
+    Unresolved,
+    reconcile_instagram_publication,
+    reconcile_publication,
+)
 from engine.states import State
 
 
@@ -351,3 +368,98 @@ def _publish_youtube(context: PublishContext) -> None:
 def _build_description(angle: str, script: str) -> str:
     first_line = script.split("\n")[0][:200]
     return f"{angle}\n\n{first_line}"
+
+
+# --------------------------------------------------------------------------
+# Instagram Reels
+# --------------------------------------------------------------------------
+
+
+def _instagram_client(channel_id: str) -> InstagramClient:
+    try:
+        client = InstagramClient.for_channel(channel_id)
+        client.verify_identity()
+        return client
+    except CredentialUnavailable as exc:
+        reason = "credential.revoked" if "revoked" in str(exc) else "credential.missing"
+        raise ChannelHoldRequired(channel_id, reason) from None
+    except InstagramIdentityMismatch:
+        raise ChannelHoldRequired(channel_id, "credential.identity_mismatch") from None
+    except (InstagramCredentialError, InstagramAuthorizationFailed):
+        raise ChannelHoldRequired(channel_id, "credential.error") from None
+
+
+def _reel_caption(context: PublishContext) -> str:
+    """No operation marker. Design decision 4: the caption is read by humans."""
+    return f"{context.title}\n\n{context.description}"
+
+
+def _create_reel_container(context: PublishContext, client, attempt) -> str:
+    """Create the container and persist it before anything can publish.
+
+    The ordering is the safety property: a container recorded after a lost
+    publish response would be unrecoverable.
+    """
+    claim, operation = context.claim, context.operation
+    video_url = storage.presigned_url(context.render_uri)
+    container_id = client.create_container(
+        video_url=video_url, caption=_reel_caption(context)
+    )
+    with tx() as conn:
+        record_container(conn, claim, operation.id, attempt.id, container_id)
+    _renew(claim)
+    client.await_container(container_id)
+    return container_id
+
+
+def _finish_reel(context: PublishContext, client, attempt, container_id: str) -> None:
+    claim, operation = context.claim, context.operation
+    try:
+        reel = client.publish(container_id)
+    except PublishDefinitelyRejected:
+        with tx() as conn:
+            mark_definite_failure(
+                conn, claim, operation.id, attempt.id, "instagram.rejected"
+            )
+        raise RuntimeError("instagram.rejected") from None
+    except PublishOutcomeUnknown:
+        # A Reel may be live. Never retry blindly from here.
+        with tx() as conn:
+            mark_reconciling(
+                conn, claim, operation.id, attempt.id, "instagram.outcome_unknown"
+            )
+        raise RuntimeError("instagram.outcome_unknown") from None
+    with tx() as conn:
+        mark_live(
+            conn,
+            claim,
+            operation.id,
+            attempt.id,
+            RemotePublication(reel.platform_video_id, reel.url),
+        )
+
+
+@publisher("instagram")
+def _publish_instagram(context: PublishContext) -> None:
+    claim, operation = context.claim, context.operation
+    client = _instagram_client(context.channel_id)
+
+    if operation.state in (PublicationState.UPLOADING, PublicationState.RECONCILING):
+        result = reconcile_instagram_publication(
+            operation.id, claim=claim, client=client
+        )
+        if isinstance(result, Found):
+            return
+        if not isinstance(result, Resumable):
+            raise ChannelHoldRequired(
+                context.channel_id, "publication.reconciliation_required"
+            )
+        with tx() as conn:
+            container_id = load_container(conn, operation.id)
+            attempt = begin_attempt(conn, claim, operation.id, "resume")
+    else:
+        with tx() as conn:
+            attempt = begin_attempt(conn, claim, operation.id, "new_upload")
+        container_id = _create_reel_container(context, client, attempt)
+
+    _finish_reel(context, client, attempt, container_id)

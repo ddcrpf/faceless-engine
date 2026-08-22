@@ -8,6 +8,7 @@ from engine import schema
 from engine.credential_crypto import CredentialCipher
 from engine.db import tx
 from engine.pipeline import WorkClaim
+from engine.platforms.instagram_transport import ContainerStatus
 from engine.platforms.youtube import UploadResult
 from engine.platforms.youtube_resumable import (
     UploadOutcomeUnknown,
@@ -19,6 +20,7 @@ from engine.publication_attempts import (
     mark_live,
     require_reconciliation,
 )
+from engine.publication_containers import load_container
 from engine.publication_progress import mark_resumable
 from engine.publication_sessions import load_session_uri
 from engine.publications import PublicationState, RemotePublication
@@ -167,3 +169,55 @@ def reconcile_publication(
         prepared.attempt_id,
         "youtube.marker_not_found",
     )
+
+
+# --------------------------------------------------------------------------
+# Instagram
+# --------------------------------------------------------------------------
+#
+# Container-first rather than session-first. Meta holds the container state, so
+# unlike YouTube there is no encrypted session to resume and no marker to search
+# for -- the container itself answers the question. There is deliberately no
+# caption marker: an Instagram caption is the copy the audience reads.
+
+
+def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, client):
+    with tx() as conn:
+        row = conn.execute(
+            select(schema.publications).where(schema.publications.c.id == publication_id)
+        ).one()
+        existing = _existing_result(row)
+        if existing is not None:
+            return existing
+        container_id = load_container(conn, publication_id)
+
+    if not container_id:
+        # No container was ever recorded, so no Reel can exist for this
+        # operation. Refusing to guess is the whole point.
+        return Unresolved("instagram.no_container")
+
+    status = client.container_status(container_id)
+
+    if status == ContainerStatus.PUBLISHED.value:
+        media = client.find_recent_media()
+        if not media:
+            return Unresolved("instagram.published_media_missing")
+        item = media[0]
+        media_id = str(item["id"])
+        url = str(item.get("permalink") or f"https://www.instagram.com/reel/{media_id}/")
+        with tx() as conn:
+            attempt = begin_attempt(conn, claim, publication_id, "automatic_reconcile")
+            mark_live(
+                conn, claim, publication_id, attempt.id, RemotePublication(media_id, url)
+            )
+        return Found(media_id, url)
+
+    if status == ContainerStatus.FINISHED.value:
+        # Processed but never published. Publishing it is safe: the container is
+        # consumed on first publish, so it cannot produce a second post.
+        return Resumable(0)
+
+    if status in (ContainerStatus.ERROR.value, ContainerStatus.EXPIRED.value):
+        return DefinitelyAbsent(f"instagram.container_{status.lower()}")
+
+    return Unresolved("instagram.container_in_progress")

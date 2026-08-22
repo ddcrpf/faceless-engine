@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+#: Platforms with both a channel-scoped credential and a registered publisher.
+#: Adding a name here without both is how a channel silently publishes nowhere,
+#: so keep it in step with `engine.workers.publishing.PUBLISHERS`.
+SUPPORTED_PLATFORMS = ("youtube", "instagram")
+
 
 class PlatformConfigurationError(ValueError):
     pass
@@ -21,12 +26,7 @@ def validate_enabled_platforms(cfg, requested: list[str] | None) -> list[str]:
         raise PlatformConfigurationError(
             f"platform is not declared by niche: {', '.join(undeclared)}"
         )
-    if "instagram" in platforms:
-        raise PlatformConfigurationError(
-            "instagram publishing is not available until its channel-scoped "
-            "credential and publication-operation adapter is implemented"
-        )
-    unsupported = sorted(set(platforms) - {"youtube"})
+    unsupported = sorted(set(platforms) - set(SUPPORTED_PLATFORMS))
     if unsupported:
         raise PlatformConfigurationError(
             f"platform is not available: {', '.join(unsupported)}"

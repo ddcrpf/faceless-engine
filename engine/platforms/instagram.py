@@ -90,7 +90,9 @@ class InstagramClient:
         if self._identity is not None:
             return self._identity
         raw = self._transport.account(self.credential.account_id)
-        verified_id = str(raw.get("id", ""))
+        # `user_id` is the Instagram professional account id. `id` is app-scoped
+        # and never equals it, so comparing `id` rejects every valid token.
+        verified_id = str(raw.get("user_id") or raw.get("id", ""))
         if not verified_id:
             raise InstagramCredentialError("instagram identity was unavailable")
         if verified_id != self.credential.account_id:

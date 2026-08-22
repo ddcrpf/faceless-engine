@@ -183,3 +183,19 @@ def test_find_recent_media_supports_reconciliation(connected):
     recent = client.find_recent_media()
 
     assert [item["id"] for item in recent] == [reel.platform_video_id]
+
+
+def test_identity_compares_the_professional_account_id_not_the_app_scoped_id(connected):
+    """Instagram Login returns both. Comparing the wrong one rejects every
+    valid token, which is exactly what happened against the real API."""
+    channel_id, service = connected
+    transport = FakeInstagramTransport(
+        ig_user_id=ACCOUNT_ID, username="ma.ple9884", app_scoped_id="28132018579793300"
+    )
+
+    raw = transport.account(ACCOUNT_ID)
+    assert raw["id"] != raw["user_id"], "the fake must model both identifiers"
+
+    identity = _client(channel_id, service, transport).verify_identity()
+
+    assert identity.account_id == ACCOUNT_ID

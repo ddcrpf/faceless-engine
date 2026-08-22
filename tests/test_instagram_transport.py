@@ -103,7 +103,9 @@ def test_account_reports_the_verifiable_identity():
 
     account = transport.account("17841400000000000")
 
-    assert account["id"] == "17841400000000000"
+    # user_id is the professional account id; id is app-scoped and differs.
+    assert account["user_id"] == "17841400000000000"
+    assert account["id"] != account["user_id"]
     assert account["username"] == "history.animated"
 
 

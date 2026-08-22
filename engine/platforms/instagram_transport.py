@@ -99,9 +99,15 @@ class FakeInstagramTransport:
         processing_polls: int = 0,
         lose_publish_response: bool = False,
         reports_account_id: str | None = None,
+        app_scoped_id: str = "28100000000000000",
     ):
         self.ig_user_id = ig_user_id
         self.username = username
+        # Instagram Login returns TWO identifiers: `id` is app-scoped and differs
+        # per app, while `user_id` is the Instagram professional account id that
+        # the dashboard shows and every endpoint path uses. Modelling them as the
+        # same value is what let a real identity bug pass the test suite.
+        self.app_scoped_id = app_scoped_id
         # The id the API reports back. Defaults to the granted account; set it
         # differently to model stored metadata drifting from reality, which is
         # a mismatch rather than an authorization failure.
@@ -129,7 +135,11 @@ class FakeInstagramTransport:
         self.calls.append(("account", ig_user_id))
         if ig_user_id != self.ig_user_id:
             raise InstagramAuthorizationFailed("token does not grant this account")
-        return {"id": self.reports_account_id, "username": self.username}
+        return {
+            "id": self.app_scoped_id,
+            "user_id": self.reports_account_id,
+            "username": self.username,
+        }
 
     def create_container(
         self,
@@ -236,7 +246,9 @@ class GraphTransport:
         return response.json()
 
     def account(self, ig_user_id: str) -> dict:
-        return self._request("GET", ig_user_id, fields="id,username")
+        # `me` rather than the id path: only `me` returns `user_id` alongside the
+        # app-scoped `id`, and `user_id` is what identity verification compares.
+        return self._request("GET", "me", fields="id,user_id,username")
 
     def create_container(
         self,

@@ -67,8 +67,29 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
         ),
         recent_titles="\n".join(f"- {t}" for t in _recent_titles(channel_id, 40)) or "(none yet)",
     )
-    out = llm.complete(prompt, temperature=1.0, max_tokens=8000)
-    candidates = out.json()
+    try:
+        out = llm.complete(prompt, temperature=1.0, max_tokens=8000)
+    except llm_mod.IncompleteResponse as exc:
+        # No video exists yet, so this spend belongs to the channel. It was
+        # still spent.
+        with tx() as conn:
+            cost.record_completion(
+                conn, channel_id=channel_id, kind="topic", out=exc.completion,
+                detail=f"{exc.completion.model} (incomplete)",
+            )
+        raise
+    try:
+        candidates = out.json()
+    except ValueError:
+        # The batch row below carries the useful detail (batch id, kept count)
+        # and only exists on the happy path, so the unparseable case records
+        # here instead of duplicating it.
+        with tx() as conn:
+            cost.record_completion(
+                conn, channel_id=channel_id, kind="topic", out=out,
+                detail=f"{out.model} (unparseable)",
+            )
+        raise
     if isinstance(candidates, dict):
         candidates = candidates.get("topics", [])
 

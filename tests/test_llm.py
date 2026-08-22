@@ -47,11 +47,17 @@ def _client(calls: list):
                 tools=None,
                 thinking=None,
                 output_config=None,
+                cache_control=None,
                 extra_body=None,
             ):
                 """The anthropic 1.0.0 signature. Deliberately no **kwargs."""
                 calls.append(
-                    {"model": model, "messages": messages, "extra_body": extra_body}
+                    {
+                        "model": model,
+                        "messages": messages,
+                        "extra_body": extra_body,
+                        "cache_control": cache_control,
+                    }
                 )
                 return _msg()
 
@@ -95,7 +101,8 @@ def test_truncated_output_raises_instead_of_returning_partial_text(live):
         class messages:  # noqa: N801
             @staticmethod
             def create(*, model, max_tokens, messages, system=None, tools=None,
-                       thinking=None, output_config=None, extra_body=None):
+                       thinking=None, output_config=None, cache_control=None,
+                       extra_body=None):
                 return SimpleNamespace(
                     content=[SimpleNamespace(type="text", text='{"claims": [{"clai')],
                     stop_reason="max_tokens",
@@ -120,7 +127,8 @@ def test_exhausted_continuations_raise_instead_of_returning_partial_text(live):
         class messages:  # noqa: N801
             @staticmethod
             def create(*, model, max_tokens, messages, system=None, tools=None,
-                       thinking=None, output_config=None, extra_body=None):
+                       thinking=None, output_config=None, cache_control=None,
+                       extra_body=None):
                 return SimpleNamespace(
                     content=[SimpleNamespace(type="text", text="[")],
                     stop_reason="pause_turn",
@@ -130,3 +138,20 @@ def test_exhausted_continuations_raise_instead_of_returning_partial_text(live):
     with patch("anthropic.Anthropic", return_value=FakeClient()):
         with pytest.raises(llm_mod.Truncated, match="pause"):
             llm_mod.AnthropicLLM().complete("check this", tools=[{"name": "web_search"}])
+
+
+def test_continuations_read_a_cached_prefix_instead_of_re_paying_for_it(live):
+    """Every pause_turn resend carries the whole assistant turn back as input,
+    web-search result blocks included.
+
+    The first live fact-check paid 247,134 input tokens to check a 139-word
+    script -- 84% of its 88.49c -- because that repeated prefix was billed at
+    full price on every leg. Cache reads are a tenth of input price, and
+    `_price` already accounts for both cache tiers, so the only thing missing
+    was asking for the cache.
+    """
+    calls: list = []
+    with patch("anthropic.Anthropic", return_value=_client(calls)):
+        llm_mod.AnthropicLLM().complete("check this", tools=[{"name": "web_search"}])
+
+    assert calls[0]["cache_control"] == {"type": "ephemeral"}

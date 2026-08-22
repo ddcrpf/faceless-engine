@@ -263,3 +263,49 @@ def test_record_tokens_and_model_default_to_null(tmp_db, channel):
         cost.record(conn, channel_id=ch_id, kind="render", provider="ffmpeg", cents=1.0)
         row = conn.execute(schema.cost_events.select()).first()
     assert (row.input_tokens, row.output_tokens, row.model) == (None, None, None)
+
+
+# --------------------------------------------------------------------------
+# Spend that happened but produced no usable answer
+# --------------------------------------------------------------------------
+
+
+def test_unparseable_response_still_lands_in_the_ledger(tmp_db, channel, fake_llm):
+    """The provider bills the moment it answers, not when we manage to parse it.
+
+    Every worker recorded cost *after* `out.json()`, so a malformed or
+    truncated response was billed by Anthropic and invisible here. The first
+    live fact-check burned two such attempts -- real tokens, real web searches,
+    zero ledger rows -- and left the video's cost reading far below the truth,
+    wrong in the reassuring direction, which is the direction that matters when
+    budget caps get built on it.
+    """
+    from engine.workers import factcheck  # noqa: F401
+
+    ch_id, _, _ = channel
+    vid = _video(tmp_db, channel)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.script_versions.insert().values(
+            video_id=vid, n=1, source="ai_draft", body="Rome fell in 476.",
+            word_count=4, est_duration_s=2.0,
+        ))
+        conn.execute(schema.videos.update().where(schema.videos.c.id == vid).values(
+            state=State.FACT_CHECKING.value
+        ))
+
+    # A truncated claims list: billed in full, parses to nothing.
+    fake_llm.responses["fact-checking"] = "[{"
+    fake_llm.cost_cents = 88.49
+    fake_llm.web_searches = 8
+
+    pipeline.tick(limit=1)
+
+    with tmp_db.tx() as conn:
+        rows = conn.execute(
+            select(schema.cost_events.c.kind, schema.cost_events.c.cents,
+                   schema.cost_events.c.detail)
+            .where(schema.cost_events.c.video_id == vid)
+        ).all()
+
+    assert rows, "spend happened and nothing recorded it"
+    assert sum(r.cents for r in rows) == pytest.approx(88.49 + 8 * 1.0)

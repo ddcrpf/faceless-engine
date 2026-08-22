@@ -40,6 +40,31 @@ def start_scripting(claim: WorkClaim) -> None:
         transition(conn, claim, State.SCRIPTING)
 
 
+
+def _billed(call, *, channel_id: str, video_id: str, detail: str | None):
+    """Run an LLM call and record its spend before anyone parses the text.
+
+    Both paths write a row. A call that answers and then fails to parse, and
+    a call that gives up partway, cost the same real money as one that works.
+    """
+    try:
+        out = call()
+    except llm_mod.IncompleteResponse as exc:
+        with tx() as conn:
+            cost.record_completion(
+                conn, channel_id=channel_id, video_id=video_id, kind="script",
+                out=exc.completion,
+                detail=f"{detail or exc.completion.model} (incomplete)",
+            )
+        raise
+    with tx() as conn:
+        cost.record_completion(
+            conn, channel_id=channel_id, video_id=video_id, kind="script",
+            out=out, detail=f"{detail} ({out.model})" if detail else None,
+        )
+    return out
+
+
 @worker(State.SCRIPTING)
 def draft(claim: WorkClaim, *, llm=None) -> None:
     video_id = claim.video_id
@@ -63,7 +88,12 @@ def draft(claim: WorkClaim, *, llm=None) -> None:
         target_words=cfg["prompts"].get("target_words", 130),
         examples="\n\n---\n\n".join(b for _, b in examples) or "(no examples yet)",
     )
-    out = llm.complete(prompt, temperature=float(cfg["prompts"].get("temperature", 0.9)))
+    out = _billed(
+        lambda: llm.complete(
+            prompt, temperature=float(cfg["prompts"].get("temperature", 0.9))
+        ),
+        channel_id=row.channel_id, video_id=video_id, detail=None,
+    )
     parsed = out.json()
 
     with tx() as conn:
@@ -73,12 +103,6 @@ def draft(claim: WorkClaim, *, llm=None) -> None:
             hook=parsed.get("hook"), beats=parsed.get("beats"),
             prompt_version_id=pv_id, example_ids=[i for i, _ in examples],
             cost_cents=out.cost_cents,
-        )
-        cost.record(
-            conn, channel_id=row.channel_id, video_id=video_id,
-            kind="script", provider="anthropic", cents=out.cost_cents,
-            detail=out.model,
-            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
         )
         transition(conn, claim, State.FACT_CHECKING)
 
@@ -110,19 +134,16 @@ def revise(claim: WorkClaim, *, llm=None) -> None:
         form_constraints="", target_words=cfg["prompts"].get("target_words", 130),
         examples="", current_script=latest.body, notes=notes,
     )
-    out = llm.complete(prompt, temperature=0.7)
+    out = _billed(
+        lambda: llm.complete(prompt, temperature=0.7),
+        channel_id=row.channel_id, video_id=video_id, detail="revision",
+    )
     parsed = out.json()
     with tx() as conn:
         append_script_version(
             conn, video_id, body=parsed["script"], source="ai_revision",
             hook=parsed.get("hook"), beats=parsed.get("beats"),
             prompt_version_id=pv_id, cost_cents=out.cost_cents,
-        )
-        cost.record(
-            conn, channel_id=row.channel_id, video_id=video_id,
-            kind="script", provider="anthropic", cents=out.cost_cents,
-            detail=f"revision ({out.model})",
-            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
         )
         transition(conn, claim, State.FACT_CHECKING)
 

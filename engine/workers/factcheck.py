@@ -47,12 +47,30 @@ def check(claim: WorkClaim, *, llm=None) -> None:
     # every claim carries evidence plus a sources array. At the default the
     # response came back cut mid-string. 16000 is the ceiling that stays
     # comfortably inside the SDK's non-streaming request timeout.
-    out = llm.complete(
-        prompt,
-        temperature=0.0,
-        max_tokens=16000,
-        tools=cfg.get("factcheck_tools"),
-    )
+    try:
+        out = llm.complete(
+            prompt,
+            temperature=0.0,
+            max_tokens=16000,
+            tools=cfg.get("factcheck_tools"),
+        )
+    except llm_mod.IncompleteResponse as exc:
+        # Billed but unusable. Record before re-raising, or a retrieval-heavy
+        # attempt disappears from the ledger entirely.
+        with tx() as conn:
+            cost.record_completion(
+                conn, channel_id=channel_id, video_id=video_id, kind="factcheck",
+                out=exc.completion, detail=f"{exc.completion.model} (incomplete)",
+            )
+        raise
+
+    # Before parsing: the spend is already incurred, and unparseable text is
+    # exactly the case that used to vanish from the ledger.
+    with tx() as conn:
+        cost.record_completion(
+            conn, channel_id=channel_id, video_id=video_id, kind="factcheck", out=out,
+        )
+
     parsed = out.json()
     claims = parsed.get("claims", parsed) if isinstance(parsed, dict) else parsed
 
@@ -68,22 +86,6 @@ def check(claim: WorkClaim, *, llm=None) -> None:
                     sources=c.get("sources"),
                 )
             )
-        cost.record(
-            conn, channel_id=channel_id, video_id=video_id,
-            kind="factcheck", provider="anthropic", cents=out.cost_cents,
-            detail=out.model,
-            input_tokens=out.input_tokens, output_tokens=out.output_tokens, model=out.model,
-        )
-        # Anthropic bills web search separately from tokens. Its own event
-        # (rather than folded into the row above) so it's attributable --
-        # record() no-ops when out.web_searches is 0, so a search-free
-        # fact-check writes nothing extra.
-        cost.record(
-            conn, channel_id=channel_id, video_id=video_id,
-            kind="factcheck", provider="anthropic",
-            cents=out.web_searches * llm_mod.WEB_SEARCH_CENTS,
-            detail=f"web_search:{out.web_searches}",
-        )
         # Always lands at Gate 2 -- the checker advises, you decide.
         transition(conn, claim, State.SCRIPT_REVIEW)
 

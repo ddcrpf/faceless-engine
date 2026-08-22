@@ -17,12 +17,49 @@ import logging
 from sqlalchemy import func, select
 
 from engine import schema
+from engine.llm import WEB_SEARCH_CENTS
 
 log = logging.getLogger(__name__)
 
 # Recognised so a typo shows up as a lint-able constant rather than a silent
 # new category in the ledger.
 KINDS = frozenset({"topic", "script", "factcheck", "voice", "image", "render", "shot_plan"})
+
+
+def record_completion(
+    conn,
+    *,
+    channel_id: str,
+    kind: str,
+    out,
+    video_id: str | None = None,
+    detail: str | None = None,
+    provider: str = "anthropic",
+) -> None:
+    """Record one LLM call's spend. Call this BEFORE parsing the response.
+
+    The provider bills the moment it answers. Every worker used to record
+    after `out.json()`, so a malformed or truncated response was charged for
+    and left no row here -- and the two failure modes that produce unparseable
+    text (a cut-off response, an unfinished server-tool loop) are exactly the
+    expensive ones, because they burn a full retrieval pass before giving up.
+
+    Web search bills separately from tokens, so it gets its own attributable
+    row rather than being folded into the token cost. `record` no-ops at zero,
+    so a search-free call writes nothing extra.
+    """
+    record(
+        conn, channel_id=channel_id, video_id=video_id, kind=kind,
+        provider=provider, cents=out.cost_cents, detail=detail or out.model,
+        input_tokens=out.input_tokens, output_tokens=out.output_tokens,
+        model=out.model,
+    )
+    record(
+        conn, channel_id=channel_id, video_id=video_id, kind=kind,
+        provider=provider,
+        cents=out.web_searches * WEB_SEARCH_CENTS,
+        detail=f"web_search:{out.web_searches}",
+    )
 
 
 def record(

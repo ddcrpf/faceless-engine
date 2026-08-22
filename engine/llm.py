@@ -80,11 +80,25 @@ class FakeLLM(LLM):
                            web_searches=self.web_searches)
 
 
-class Refusal(RuntimeError):
+class IncompleteResponse(RuntimeError):
+    """A call that billed but produced no usable answer.
+
+    Carries the spend accumulated before it gave up, because the provider
+    charges the moment it answers. Without this the caller has an exception
+    and no way to say what it cost, so the money leaves the account and never
+    reaches the ledger.
+    """
+
+    def __init__(self, message: str, completion: Completion):
+        super().__init__(message)
+        self.completion = completion
+
+
+class Refusal(IncompleteResponse):
     """The model declined the request. Not retryable with the same prompt."""
 
 
-class Truncated(RuntimeError):
+class Truncated(IncompleteResponse):
     """The response hit max_tokens. The text is partial, so it is not a result.
 
     Raised rather than returned because every caller here parses the text as
@@ -176,6 +190,13 @@ class AnthropicLLM(LLM):
                 # and re-tune factcheck determinism deliberately rather than
                 # inheriting the API default of 1.0 by accident.
                 "extra_body": {"temperature": temperature},
+                # Every pause_turn resend carries the previous assistant turn
+                # -- including its web-search result blocks -- back as input.
+                # Uncached, a retrieval-heavy fact-check billed 247k input
+                # tokens for a 139-word script. Auto-caching marks the last
+                # cacheable block, so the next leg reads that prefix at a
+                # tenth of input price instead of re-paying for it.
+                "cache_control": {"type": "ephemeral"},
             }
             if system:
                 kw["system"] = system
@@ -193,11 +214,20 @@ class AnthropicLLM(LLM):
 
             # Check before reading content: a refusal can carry no text at all.
             stop_reason = getattr(msg, "stop_reason", None)
-            if stop_reason == "refusal":
-                raise Refusal(f"{model_id} declined the request")
-            if stop_reason == "max_tokens":
+
+            if stop_reason in ("refusal", "max_tokens"):
+                # What was billed before giving up. Built here rather than in a
+                # closure so it captures this iteration's totals, not the last.
+                spent = Completion(
+                    text="".join(chunks), cost_cents=cost, model=model_id, raw=msg,
+                    input_tokens=input_tokens, output_tokens=output_tokens,
+                    web_searches=web_searches,
+                )
+                if stop_reason == "refusal":
+                    raise Refusal(f"{model_id} declined the request", spent)
                 raise Truncated(
-                    f"{model_id} hit max_tokens={max_tokens}; response is partial"
+                    f"{model_id} hit max_tokens={max_tokens}; response is partial",
+                    spent,
                 )
 
             chunks.append(
@@ -219,7 +249,12 @@ class AnthropicLLM(LLM):
             # it is the same silent-partial trap as max_tokens.
             raise Truncated(
                 f"{model_id} was still paused after "
-                f"{self.MAX_CONTINUATIONS} continuations; response is partial"
+                f"{self.MAX_CONTINUATIONS} continuations; response is partial",
+                Completion(
+                    text="".join(chunks), cost_cents=cost, model=model_id, raw=msg,
+                    input_tokens=input_tokens, output_tokens=output_tokens,
+                    web_searches=web_searches,
+                ),
             )
 
         return Completion(

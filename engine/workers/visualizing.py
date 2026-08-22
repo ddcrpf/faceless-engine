@@ -20,6 +20,7 @@ import requests
 from sqlalchemy import desc, select
 
 from engine import cost, schema, spend, storage
+from engine import llm as llm_mod
 from engine import niche as niche_mod
 from engine import renderers as renderer_mod
 from engine.db import tx
@@ -111,7 +112,19 @@ def visualize(claim: WorkClaim) -> None:
     }
 
     _renew(claim)
-    plan = renderer.plan_shots(script_row.body, captions, style_cfg)
+    try:
+        plan = renderer.plan_shots(script_row.body, captions, style_cfg)
+    except llm_mod.IncompleteResponse as exc:
+        # The planner bills through the renderer, so a plan that never arrives
+        # would otherwise spend silently -- the shot_plan row below only runs
+        # on the happy path.
+        with tx() as conn:
+            cost.record_completion(
+                conn, channel_id=row.channel_id, video_id=video_id,
+                kind="shot_plan", out=exc.completion,
+                detail=f"{exc.completion.model} (incomplete)",
+            )
+        raise
     shots = plan.shots
 
     visual_cfg = cfg["visual"]

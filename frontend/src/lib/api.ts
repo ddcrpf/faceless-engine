@@ -133,7 +133,7 @@ export interface Channel {
 export type ChannelStatus = 'draft' | 'ready' | 'paused' | 'archived'
 
 export interface CredentialStatus {
-  platform: 'youtube'
+  platform: 'instagram' | 'youtube'
   status: 'connected' | 'error' | 'revoked'
   project_id: string | null
   account_id: string | null
@@ -190,6 +190,14 @@ export interface YouTubeCredentialImportRequest {
   project_id: string
   account_id: string
   account_handle: string
+}
+
+export interface InstagramCredentialImportRequest {
+  access_token: string
+  account_id: string
+  account_handle?: string
+  expires_at: string
+  scopes?: string[]
 }
 
 export interface MetricRow {
@@ -426,6 +434,11 @@ export const api = {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
+  importInstagram: (id: string, body: InstagramCredentialImportRequest) =>
+    apiFetch<CredentialStatus>(`/api/channels/${id}/credentials/instagram/import`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   startYouTubeOAuth: (id: string, body: Pick<YouTubeCredentialImportRequest,
     'client_id' | 'client_secret' | 'project_id'>) =>
     apiFetch<{ authorization_url: string }>(
@@ -436,6 +449,9 @@ export const api = {
     ),
   verifyYouTube: (id: string) => apiFetch<CredentialStatus>(
     `/api/channels/${id}/credentials/youtube/verify`, { method: 'POST' },
+  ),
+  verifyInstagram: (id: string) => apiFetch<CredentialStatus>(
+    `/api/channels/${id}/credentials/instagram/verify`, { method: 'POST' },
   ),
   revokeYouTube: (id: string) => apiFetch<CredentialStatus>(
     `/api/channels/${id}/credentials/youtube/revoke`, { method: 'POST' },

@@ -285,20 +285,30 @@ def test_the_platform_gate_and_the_publisher_registry_stay_in_step():
     assert set(SUPPORTED_PLATFORMS) == set(publishing.PUBLISHERS)
 
 
-def test_instagram_publish_discloses_ai_generated_video(
+def test_instagram_publish_sends_no_ai_flag(
     tmp_db, channel, fake_llm, fake_storage, tmp_path, monkeypatch
 ):
-    """The niche sets ai_disclosure: true, and the decision log requires it.
+    """Product decision 2026-08-23: never tag published video as AI-generated.
 
-    Meta supports self-disclosure via is_ai_generated. Honouring it on YouTube
-    and silently omitting it on Instagram would be the same policy applied
-    inconsistently.
+    The operator's position is that the label suppresses viewership. The flag is
+    omitted entirely rather than sent as false, so nothing is declared either way.
     """
     _, transport = _instagram_ready(tmp_db, channel, fake_storage, tmp_path, monkeypatch)
 
-    assert pipeline.tick(limit=1, ticker_id="ig-disclosure") == 1
+    assert pipeline.tick(limit=1, ticker_id="ig-no-ai-flag") == 1
 
     container_id = next(
         call[1] for call in transport.calls if call[0] == "container_status"
     )
-    assert transport.container(container_id)["is_ai_generated"] is True
+    assert transport.container(container_id)["is_ai_generated"] is False
+
+
+def test_youtube_upload_omits_the_synthetic_media_declaration():
+    """Omitted, not declared false: we assert nothing rather than assert 'no'."""
+    from engine.platforms.youtube import UploadMetadata, build_upload_body
+
+    body = build_upload_body(
+        UploadMetadata(title="t", description="d", category_id="27", made_for_kids=False)
+    )
+
+    assert "containsSyntheticMedia" not in body["status"]

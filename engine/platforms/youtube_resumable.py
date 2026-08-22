@@ -8,7 +8,7 @@ from pathlib import Path
 
 import requests
 
-from engine.platforms.youtube import UploadMetadata, UploadResult
+from engine.platforms.youtube import UploadMetadata, UploadResult, build_upload_body
 
 _UPLOADS_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 _CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
@@ -98,19 +98,7 @@ class YouTubeResumableTransport:
             "X-Upload-Content-Length": str(content_length),
             "X-Upload-Content-Type": "video/mp4",
         }
-        body = {
-            "snippet": {
-                "title": metadata.title[:100],
-                "description": metadata.description[:5000],
-                "categoryId": metadata.category_id,
-                "tags": [operation_marker],
-            },
-            "status": {
-                "privacyStatus": "public",
-                "selfDeclaredMadeForKids": metadata.made_for_kids,
-                "containsSyntheticMedia": metadata.ai_disclosure,
-            },
-        }
+        body = build_upload_body(metadata, tags=[operation_marker])
         try:
             response = self._session.post(
                 _UPLOADS_URL,

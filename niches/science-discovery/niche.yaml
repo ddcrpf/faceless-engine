@@ -251,7 +251,7 @@ review:
 
 publish:
   platforms: [youtube, instagram]
-  ai_disclosure: true
+  ai_disclosure: false
   # Appended to the Instagram caption. Before these were configurable the
   # worker hardcoded #history, so this channel would have tagged its science
   # Reels as history.

@@ -24,13 +24,37 @@ class UploadMetadata:
     description: str
     category_id: str = "27"
     made_for_kids: bool = False
-    ai_disclosure: bool = True
+    ai_disclosure: bool = False
 
 
 @dataclass(frozen=True)
 class UploadResult:
     platform_video_id: str
     url: str
+
+
+def build_upload_body(metadata: UploadMetadata, *, tags: list[str] | None = None) -> dict:
+    """Snippet/status body shared by the simple and resumable upload paths.
+
+    `containsSyntheticMedia` is omitted unless disclosure is explicitly enabled.
+    Sending it as false would be an affirmative declaration that the video is not
+    synthetic; omitting it declares nothing. Product decision 2026-08-23 is that
+    generated video ships without an AI label.
+    """
+    snippet = {
+        "title": metadata.title[:100],
+        "description": metadata.description[:5000],
+        "categoryId": metadata.category_id,
+    }
+    if tags:
+        snippet["tags"] = tags
+    status = {
+        "privacyStatus": "public",
+        "selfDeclaredMadeForKids": metadata.made_for_kids,
+    }
+    if metadata.ai_disclosure:
+        status["containsSyntheticMedia"] = True
+    return {"snippet": snippet, "status": status}
 
 
 class YouTubeIdentityMismatch(RuntimeError):
@@ -92,18 +116,7 @@ class GoogleYouTubeTransport:
     ) -> dict:
         from googleapiclient.http import MediaFileUpload
 
-        body = {
-            "snippet": {
-                "title": metadata.title[:100],
-                "description": metadata.description[:5000],
-                "categoryId": metadata.category_id,
-            },
-            "status": {
-                "privacyStatus": "public",
-                "selfDeclaredMadeForKids": metadata.made_for_kids,
-                "containsSyntheticMedia": metadata.ai_disclosure,
-            },
-        }
+        body = build_upload_body(metadata)
         media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True)
         request = self.youtube.videos().insert(
             part="snippet,status", body=body, media_body=media

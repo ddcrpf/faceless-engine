@@ -133,14 +133,14 @@ def test_transport_targets_the_instagram_login_host():
     assert GRAPH_API_ROOT.startswith("https://graph.instagram.com/")
 
 
-def test_container_carries_the_ai_disclosure():
+def test_container_defaults_to_no_ai_flag():
     transport = FakeInstagramTransport()
 
     container_id = transport.create_container(
-        transport.ig_user_id, video_url=VIDEO_URL, caption=CAPTION, is_ai_generated=True
+        transport.ig_user_id, video_url=VIDEO_URL, caption=CAPTION
     )["id"]
 
-    assert transport.container(container_id)["is_ai_generated"] is True
+    assert transport.container(container_id)["is_ai_generated"] is False
 
 
 def test_poll_cadence_matches_the_documented_guidance():

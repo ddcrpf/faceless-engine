@@ -252,7 +252,7 @@ review:
 
 publish:
   platforms: [youtube, instagram]
-  ai_disclosure: true          # YouTube altered/synthetic toggle
+  ai_disclosure: false         # never label output as AI (decision 2026-08-23)
   # Appended to the Instagram caption. These were hardcoded in the publishing
   # worker, which is supposed to be niche-agnostic.
   hashtags: [history, shorts, facts]

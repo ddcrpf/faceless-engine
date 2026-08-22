@@ -317,7 +317,7 @@ def publish(claim: WorkClaim) -> None:
             description=_build_description(topic_row.angle, script_row.body),
             render_uri=render_asset.uri,
             cfg=cfg,
-            ai_disclosure=bool(cfg["publish"].get("ai_disclosure", True)),
+            ai_disclosure=bool(cfg["publish"].get("ai_disclosure", False)),
             operation=operation,
         )
     )

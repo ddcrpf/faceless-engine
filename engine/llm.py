@@ -153,8 +153,16 @@ class AnthropicLLM(LLM):
             kw: dict = {
                 "model": model_id,
                 "max_tokens": max_tokens,
-                "temperature": temperature,
                 "messages": messages,
+                # anthropic 1.0.0 removed temperature/top_p/top_k from
+                # Messages.create() -- the current models reject them, but
+                # claude-sonnet-4-6 still honours temperature on the wire.
+                # extra_body puts it in the request body without going through
+                # the removed keyword, so this works on either SDK generation.
+                # Drop this the day the model moves to one that 400s on it,
+                # and re-tune factcheck determinism deliberately rather than
+                # inheriting the API default of 1.0 by accident.
+                "extra_body": {"temperature": temperature},
             }
             if system:
                 kw["system"] = system

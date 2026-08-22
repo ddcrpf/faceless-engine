@@ -403,7 +403,9 @@ def _create_reel_container(context: PublishContext, client, attempt) -> str:
     claim, operation = context.claim, context.operation
     video_url = storage.presigned_url(context.render_uri)
     container_id = client.create_container(
-        video_url=video_url, caption=_reel_caption(context)
+        video_url=video_url,
+        caption=_reel_caption(context),
+        is_ai_generated=context.ai_disclosure,
     )
     with tx() as conn:
         record_container(conn, claim, operation.id, attempt.id, container_id)

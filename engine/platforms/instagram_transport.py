@@ -30,8 +30,12 @@ from typing import Protocol, runtime_checkable
 
 from engine import spend
 
-GRAPH_API_VERSION = "v21.0"
-GRAPH_API_ROOT = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+GRAPH_API_VERSION = "v23.0"
+#: Instagram Login publishes through graph.instagram.com. graph.facebook.com is
+#: the Facebook Login path, which requires a linked Page -- the requirement this
+#: integration deliberately avoids. Pointing at the wrong host fails in a way
+#: that looks like a rejected token.
+GRAPH_API_ROOT = f"https://graph.instagram.com/{GRAPH_API_VERSION}"
 
 
 class ContainerStatus(str, Enum):
@@ -64,7 +68,14 @@ class InstagramTransport(Protocol):
 
     def account(self, ig_user_id: str) -> dict: ...
 
-    def create_container(self, ig_user_id: str, *, video_url: str, caption: str) -> dict: ...
+    def create_container(
+        self,
+        ig_user_id: str,
+        *,
+        video_url: str,
+        caption: str,
+        is_ai_generated: bool = False,
+    ) -> dict: ...
 
     def container_status(self, container_id: str) -> dict: ...
 
@@ -120,7 +131,14 @@ class FakeInstagramTransport:
             raise InstagramAuthorizationFailed("token does not grant this account")
         return {"id": self.reports_account_id, "username": self.username}
 
-    def create_container(self, ig_user_id: str, *, video_url: str, caption: str) -> dict:
+    def create_container(
+        self,
+        ig_user_id: str,
+        *,
+        video_url: str,
+        caption: str,
+        is_ai_generated: bool = False,
+    ) -> dict:
         self.calls.append(("create_container", ig_user_id))
         if ig_user_id != self.ig_user_id:
             raise InstagramAuthorizationFailed("token does not grant this account")
@@ -130,8 +148,13 @@ class FakeInstagramTransport:
             "polls_remaining": self._processing_polls,
             "video_url": video_url,
             "caption": caption,
+            "is_ai_generated": is_ai_generated,
         }
         return {"id": container_id}
+
+    def container(self, container_id: str) -> dict:
+        """Test accessor for what was actually submitted."""
+        return self._containers[container_id]
 
     def container_status(self, container_id: str) -> dict:
         self.calls.append(("container_status", container_id))
@@ -215,11 +238,24 @@ class GraphTransport:
     def account(self, ig_user_id: str) -> dict:
         return self._request("GET", ig_user_id, fields="id,username")
 
-    def create_container(self, ig_user_id: str, *, video_url: str, caption: str) -> dict:
-        return self._request(
-            "POST", f"{ig_user_id}/media",
-            media_type="REELS", video_url=video_url, caption=caption,
-        )
+    def create_container(
+        self,
+        ig_user_id: str,
+        *,
+        video_url: str,
+        caption: str,
+        is_ai_generated: bool = False,
+    ) -> dict:
+        params = {
+            "media_type": "REELS",
+            "video_url": video_url,
+            "caption": caption,
+        }
+        if is_ai_generated:
+            # Meta's self-disclosure of AI usage. Omitting it on generated video
+            # would contradict the AI-disclosure decision honoured on YouTube.
+            params["is_ai_generated"] = "true"
+        return self._request("POST", f"{ig_user_id}/media", **params)
 
     def container_status(self, container_id: str) -> dict:
         return self._request("GET", container_id, fields="id,status_code")

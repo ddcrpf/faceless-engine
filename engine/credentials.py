@@ -143,7 +143,9 @@ class CredentialService:
         expires_at=None,
         conn=None,
     ) -> None:
-        scopes = list(scopes or ["instagram_basic", "instagram_content_publish"])
+        scopes = list(
+            scopes or ["instagram_business_basic", "instagram_business_content_publish"]
+        )
         encrypted = self.cipher.encrypt(
             channel_id, "instagram", {"access_token": access_token}
         )

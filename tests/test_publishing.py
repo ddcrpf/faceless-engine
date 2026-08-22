@@ -283,3 +283,22 @@ def test_the_platform_gate_and_the_publisher_registry_stay_in_step():
     from engine.channel_platforms import SUPPORTED_PLATFORMS
 
     assert set(SUPPORTED_PLATFORMS) == set(publishing.PUBLISHERS)
+
+
+def test_instagram_publish_discloses_ai_generated_video(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path, monkeypatch
+):
+    """The niche sets ai_disclosure: true, and the decision log requires it.
+
+    Meta supports self-disclosure via is_ai_generated. Honouring it on YouTube
+    and silently omitting it on Instagram would be the same policy applied
+    inconsistently.
+    """
+    _, transport = _instagram_ready(tmp_db, channel, fake_storage, tmp_path, monkeypatch)
+
+    assert pipeline.tick(limit=1, ticker_id="ig-disclosure") == 1
+
+    container_id = next(
+        call[1] for call in transport.calls if call[0] == "container_status"
+    )
+    assert transport.container(container_id)["is_ai_generated"] is True

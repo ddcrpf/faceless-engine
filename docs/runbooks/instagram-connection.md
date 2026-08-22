@@ -1,6 +1,6 @@
 # Instagram Business connection runbook
 
-Use this runbook to prepare an Instagram Business account for the first Faceless
+Use this runbook to prepare an Instagram professional account for the first Faceless
 Engine Reel. It is for an account owned by the operator. Keep the Meta app in
 **Development Mode** throughout this procedure; an app used only by its owner and
 its listed testers does not need App Review.
@@ -14,14 +14,14 @@ gate are released.
 - Never paste an access token, app secret, client secret, or credential ciphertext
   into a terminal transcript, ticket, commit, chat, or this document. Use variable
   names only.
-- Use an operator-controlled Meta account, Facebook Page, and Instagram account.
-  Do not ask another creator to grant access while the app is in Development Mode.
-- Choose an **Instagram Business** account. Do not use Creator: Meta guidance has
-  differed by API path, while Business is the supported account type for this
-  production path.
+- Use an operator-controlled Meta account and Instagram account. Do not ask
+  another creator to grant access while the app is in Development Mode.
+- Either **Business** or **Creator** works. Meta's Instagram Login path supports
+  both for content publishing with no capability difference; earlier guidance
+  suggesting Business-only described the Facebook Login path.
 - Do not turn the Meta app Live or submit it for App Review for this owned-account
   setup. That would expand the access surface without helping this first Reel.
-- The platform limit for this project is **25 published posts in a rolling 24-hour
+- The platform limit is **100 published posts in a rolling 24-hour
   period per account**. The planned cadence of one Reel per day is safely below
   it; stop if the Meta dashboard reports a different or lower applicable limit.
 
@@ -34,7 +34,6 @@ put credential values in source control.
 | Item | Record as | Verification |
 |---|---|---|
 | Meta app | `META_APP_ID` and app dashboard URL | App remains in Development Mode. |
-| Facebook Page | `FACEBOOK_PAGE_ID` and Page URL | The Page shows the intended Instagram account as linked. |
 | Instagram account | `IG_USER_ID` and `IG_HANDLE` | Meta API lookup returns the same ID and username. |
 | Long-lived token | `IG_LONG_LIVED_ACCESS_TOKEN` and expiry timestamp | Token debugger shows the intended account and required permissions. |
 | Token refresh | `IG_TOKEN_EXPIRES_AT`, refresh owner, and alert destination | Alert fires before expiry. |
@@ -45,107 +44,98 @@ Token rot is otherwise silent until a publish fails.
 
 ## Ordered setup
 
-1. **Confirm ownership and enable two-factor authentication.**
+Verified against Meta's current documentation and the live App Dashboard on
+2026-08-23. This uses **Instagram API with Instagram Login**, which needs no
+Facebook Page. Do not follow guides describing a linked Page — those describe
+the older Facebook Login path, and most 2024-era blog posts do not distinguish
+the two.
 
-   Sign in to the Instagram account and the Facebook account that administers the
-   Page. Record the intended `IG_HANDLE`. Confirm the operator can receive both
-   accounts' security challenges before changing their connection.
+1. **Convert the Instagram account to a professional account.**
 
-2. **Convert the Instagram account to Business.**
+   Business or Creator both work; there is no capability difference for content
+   publishing on this path. Record the `IG_HANDLE`.
 
-   In the Instagram mobile app, open the professional-account controls and switch
-   the account type to Business. Complete the category and contact prompts with
-   the operator's approved information.
+   Verify: Instagram Settings shows a "For professionals" section.
 
-   Verify: Instagram account settings identify the account as a Business account,
-   not Creator or Personal.
+2. **Create the Meta app and select the Instagram use case.**
 
-3. **Create a dedicated Facebook Page.**
+   In Meta for Developers, create an app and select the **Manage messaging &
+   content on Instagram** use case. Then open **Use cases → Customize → API
+   setup with Instagram login**.
 
-   In Facebook, create a Page for this Instagram identity. Use a Page that the
-   operator administers; do not attach the account to an unrelated Page merely to
-   satisfy the API requirement.
+   Verify: the page shows an **Instagram app name**, **Instagram app ID**, and
+   **Instagram app secret**.
 
-   Verify: the operator's Facebook account has full control of the Page, and the
-   Page URL and `FACEBOOK_PAGE_ID` are recorded.
+3. **Record the Instagram credentials, not the Facebook ones.**
 
-4. **Link the Page and Instagram Business account.**
+   The Instagram app ID on that page is a *different app* from the Facebook App
+   ID in **Settings → Basic**. Using the Facebook pair fails authentication in a
+   way that looks like a rejected token.
 
-   From the Page's connected-account settings or Meta Business Suite, connect the
-   Instagram Business account to that Page. Complete the Instagram sign-in and
-   confirmation prompt.
+   Record `INSTAGRAM_APP_ID`. Reveal the Instagram app secret with **Show** and
+   place it directly in the approved secret manager as `INSTAGRAM_APP_SECRET`.
 
-   Verify both directions:
+4. **Assign the Instagram Tester role.**
 
-   - Facebook Page settings list the exact `IG_HANDLE` as its connected Instagram
-     account.
-   - Instagram's professional account settings list the expected Facebook Page.
+   **App roles → Roles → More → Instagram Testers → Add People**, entering the
+   Instagram username. This is a distinct list from the app's ordinary Testers.
 
-   If either side is missing, unlink only the incomplete pairing and repeat this
-   step. Do not proceed with a similarly named Page or account.
+   Verify: the account appears in the Instagram Testers list.
 
-5. **Create the Meta app and add the Instagram Graph API product.**
+5. **Accept the tester invitation from Instagram.**
 
-   In Meta for Developers, create an operator-owned app appropriate for a
-   business integration. Add the Instagram Graph API / Instagram publishing
-   product and complete only the required basic app settings. Record
-   `META_APP_ID`; keep the app secret in the approved secret manager.
+   In Instagram: **Settings → Apps and websites → Tester invites → Accept**. The
+   tab only appears once an invitation exists.
 
-   Verify: the dashboard lists the Instagram product and the app mode is
-   **Development**, not Live.
+   Verify: the invitation shows as accepted in Meta for Developers. An
+   unaccepted invitation cannot authorize the account, and fails silently.
 
-6. **Add the owned Instagram account as an Instagram Tester.**
+6. **Add the publishing permissions.**
 
-   In the Meta app roles or Instagram product setup, invite the exact
-   `IG_HANDLE` as an Instagram Tester. Sign in to Instagram with that account and
-   accept the invitation. Confirm the invitation status changes to accepted in
-   Meta for Developers.
+   **Use cases → Customize → Permissions and features**, and add:
 
-   Verify: the tester is accepted and the app is still in Development Mode. An
-   unaccepted invitation cannot authorize the account.
+   - `instagram_business_basic`
+   - `instagram_business_content_publish`
 
-7. **Authorize only the publishing permissions the owned account needs.**
+   The **Add all required permissions** button on the setup page adds only the
+   three *messaging* permissions and **skips `instagram_business_content_publish`**,
+   which is the one Reels publishing depends on. Add it explicitly.
 
-   Follow the current Instagram Graph API setup in the Meta dashboard to issue a
-   short-lived token for the accepted tester. Request the permissions needed to
-   read the linked Page and publish Reels, including `instagram_basic`,
-   `instagram_content_publish`, `pages_show_list`, and
-   `pages_read_engagement` when the selected Graph API setup requests them.
+   Verify: both permissions show as added, with Standard Access.
 
-   Verify: Meta's token debugger shows the expected app, accepted tester, required
-   permissions, and an expiry. If the account or app shown is not the intended
-   one, discard the token through Meta and restart this step.
+7. **Generate the access token.**
 
-8. **Exchange for and protect a long-lived token.**
+   **API setup with Instagram login → 2. Generate access tokens → Add account**,
+   log in to the Instagram account in the popup and authorize, then **Generate
+   token**.
 
-   Use Meta's documented token-exchange flow to convert the short-lived tester
-   token to a long-lived token. Store the result only as
-   `IG_LONG_LIVED_ACCESS_TOKEN` in the approved secret manager; record its expiry
-   as `IG_TOKEN_EXPIRES_AT`. Do not place it in a `.env` file, shell history, test
-   fixture, browser application, or source repository.
+   Record the expiry as `IG_TOKEN_EXPIRES_AT`. If the token is short-lived (one
+   hour), exchange it for a long-lived token (60 days, refreshable) using
+   `INSTAGRAM_APP_SECRET`. Store the result only in the approved secret manager;
+   never in a `.env` file, shell history, test fixture, or chat message.
 
-   Verify: the token debugger identifies it as long-lived, shows the expected
-   expiry (up to 60 days), and retains the permissions from step 7.
+   Verify: the token debugger shows the expected app, account, permissions, and
+   expiry.
 
-9. **Resolve and record the Instagram user identity.**
+8. **Record the Instagram user identity.**
 
-   With the long-lived token, use the current Graph API account lookup documented
-   by Meta to retrieve the Instagram account ID and username. Record the returned
-   values as `IG_USER_ID` and `IG_HANDLE`.
+   Retrieve and record `IG_USER_ID` and confirm `IG_HANDLE` matches the account
+   shown in Instagram. A handle alone is not sufficient — identity verification
+   compares the ID.
 
-   Verify: `IG_HANDLE` exactly matches the account displayed in Instagram, and
-   `IG_USER_ID` is the ID that Meta returns for that same account. A handle alone
-   is not sufficient for publishing or identity verification.
+9. **Check the publishing rate limit without publishing.**
 
-10. **Perform a no-publish API check.**
+   Query `GET /<IG_ID>/content_publishing_limit`. Instagram accounts are limited
+   to **100** API-published posts per rolling 24 hours. Do not create a media
+   container or publish during this check.
 
-    Before any Reel is scheduled, use Meta's API tools to confirm the token can
-    read the account identity and its publishing-limit status. Do not create a
-    media container or publish during this check.
+**No App Review is required for this.** Standard Access covers accounts you own
+or manage. Advanced Access — which needs App Review and Business Verification —
+is only required to connect *other people's* accounts, and is out of scope until
+the product onboards a third party.
 
-    Verify: the identity matches step 9 and the reported 24-hour publish usage
-    leaves room for the planned test Reel. A permission, token, or account mismatch
-    returns this runbook to step 6, 7, or 9 respectively.
+Webhooks (step 3 on the setup page) require a published app and are only needed
+for the comments queue. Skip them.
 
 ## Hand-off to Faceless Engine
 
@@ -184,7 +174,7 @@ it is extended for Instagram.
 
 Mark OP-3 complete only when all of the following are true:
 
-- The intended account is Business and linked to the intended Facebook Page.
+- The intended account is a professional account and appears in Instagram Testers.
 - The Meta app is in Development Mode and the account has accepted its Instagram
   Tester invitation.
 - `IG_USER_ID`, `IG_HANDLE`, and the long-lived token expiry are recorded without

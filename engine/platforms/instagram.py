@@ -48,10 +48,11 @@ class InstagramIdentityMismatch(RuntimeError):
 
 
 class InstagramClient:
-    #: Meta processes video asynchronously; these bound the wait rather than
-    #: letting a worker hold its lease forever on a stuck container.
-    POLL_INTERVAL_S = 5.0
-    POLL_LIMIT = 60
+    #: Meta's documented guidance: query a container's status once per minute,
+    #: for no more than five minutes. Polling harder wastes rate limit without
+    #: making Meta's encoder finish sooner.
+    POLL_INTERVAL_S = 60
+    POLL_LIMIT = 5
 
     def __init__(
         self,
@@ -109,10 +110,15 @@ class InstagramClient:
         self._identity = identity
         return identity
 
-    def create_container(self, *, video_url: str, caption: str) -> str:
+    def create_container(
+        self, *, video_url: str, caption: str, is_ai_generated: bool = False
+    ) -> str:
         """Step one. Persist the returned id before publishing."""
         raw = self._transport.create_container(
-            self.credential.account_id, video_url=video_url, caption=caption
+            self.credential.account_id,
+            video_url=video_url,
+            caption=caption,
+            is_ai_generated=is_ai_generated,
         )
         container_id = str(raw.get("id", ""))
         if not container_id:

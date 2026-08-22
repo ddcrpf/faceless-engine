@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from engine.platforms.instagram_transport import (
+    GRAPH_API_ROOT,
     ContainerStatus,
     FakeInstagramTransport,
     GraphTransport,
@@ -120,3 +121,31 @@ def test_real_transport_refuses_to_construct_without_live_spend(monkeypatch):
 
     with pytest.raises(DryRunViolation):
         GraphTransport(access_token="unused", ig_user_id="17841400000000000")
+
+
+def test_transport_targets_the_instagram_login_host():
+    """The two Instagram API paths use different hosts.
+
+    Instagram Login publishes through graph.instagram.com; graph.facebook.com is
+    the Facebook Login path, which needs a linked Page we deliberately avoid.
+    Getting this wrong fails in a way that looks like a bad token.
+    """
+    assert GRAPH_API_ROOT.startswith("https://graph.instagram.com/")
+
+
+def test_container_carries_the_ai_disclosure():
+    transport = FakeInstagramTransport()
+
+    container_id = transport.create_container(
+        transport.ig_user_id, video_url=VIDEO_URL, caption=CAPTION, is_ai_generated=True
+    )["id"]
+
+    assert transport.container(container_id)["is_ai_generated"] is True
+
+
+def test_poll_cadence_matches_the_documented_guidance():
+    """Meta: query a container's status once per minute, for no more than five."""
+    from engine.platforms.instagram import InstagramClient
+
+    assert InstagramClient.POLL_INTERVAL_S == 60
+    assert InstagramClient.POLL_LIMIT == 5

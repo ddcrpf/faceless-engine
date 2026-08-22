@@ -114,8 +114,11 @@ class AnthropicLLM(LLM):
 
     #: A server-side tool (web search) runs its own loop and may stop with
     #: `pause_turn` when it hits the iteration limit. Resending continues it.
-    #: Bounded so a pathological search cannot loop forever.
-    MAX_CONTINUATIONS = 5
+    #: Bounded so a pathological search cannot loop forever. A retrieval-heavy
+    #: fact-check was observed exhausting 5 while still paused, so the bound is
+    #: set above what real work needs -- exhausting it now means something is
+    #: wrong, not that the budget was merely tight.
+    MAX_CONTINUATIONS = 12
 
     def __init__(self, model: str = "claude-sonnet-4-6") -> None:
         self.model = model
@@ -210,6 +213,14 @@ class AnthropicLLM(LLM):
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": msg.content},
             ]
+        else:
+            # Fell out of the loop still paused: the server-tool loop never
+            # reached an answer. The joined text is a fragment, and returning
+            # it is the same silent-partial trap as max_tokens.
+            raise Truncated(
+                f"{model_id} was still paused after "
+                f"{self.MAX_CONTINUATIONS} continuations; response is partial"
+            )
 
         return Completion(
             text="".join(chunks), cost_cents=cost, model=model_id, raw=msg,

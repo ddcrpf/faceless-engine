@@ -266,7 +266,10 @@ def test_web_searches_defaults_to_zero_without_server_tool_use(live):
 
 
 def test_pause_turn_loop_is_bounded(live):
-    """A pathological search must not spin forever."""
+    """A pathological search must not spin forever, and must not pretend it
+    finished either. Exhausting the bound means the server-tool loop never
+    reached an answer, so the joined fragment is not a result.
+    """
     calls = []
 
     class FakeClient:
@@ -277,7 +280,8 @@ def test_pause_turn_loop_is_bounded(live):
                 return _msg("...", "pause_turn")
 
     with patch("anthropic.Anthropic", return_value=FakeClient()):
-        llm_mod.AnthropicLLM().complete("x", tools=[{"name": "web_search"}])
+        with pytest.raises(llm_mod.Truncated):
+            llm_mod.AnthropicLLM().complete("x", tools=[{"name": "web_search"}])
 
     assert len(calls) == llm_mod.AnthropicLLM.MAX_CONTINUATIONS
 

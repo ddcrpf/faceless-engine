@@ -105,3 +105,28 @@ def test_truncated_output_raises_instead_of_returning_partial_text(live):
     with patch("anthropic.Anthropic", return_value=FakeClient()):
         with pytest.raises(llm_mod.Truncated, match="max_tokens"):
             llm_mod.AnthropicLLM().complete("check this", max_tokens=4000)
+
+
+def test_exhausted_continuations_raise_instead_of_returning_partial_text(live):
+    """A server-tool loop that never finishes is a failure, not a short answer.
+
+    The loop breaks after MAX_CONTINUATIONS and returns whatever text it has
+    joined so far. On the first live fact-check that was a bare `[`, which
+    surfaced as `JSONDecodeError: Expecting value: line 1 column 2` -- and,
+    because the worker records cost only after parsing, the searches and
+    tokens it had already burned were never written to the ledger.
+    """
+    class FakeClient:
+        class messages:  # noqa: N801
+            @staticmethod
+            def create(*, model, max_tokens, messages, system=None, tools=None,
+                       thinking=None, output_config=None, extra_body=None):
+                return SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text="[")],
+                    stop_reason="pause_turn",
+                    usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+                )
+
+    with patch("anthropic.Anthropic", return_value=FakeClient()):
+        with pytest.raises(llm_mod.Truncated, match="pause"):
+            llm_mod.AnthropicLLM().complete("check this", tools=[{"name": "web_search"}])

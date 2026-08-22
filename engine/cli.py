@@ -271,6 +271,51 @@ def cmd_credentials_import_youtube(args) -> int:
     return 0
 
 
+def cmd_credentials_import_instagram(args) -> int:
+    """One-time import of a long-lived Instagram token into the credential store.
+
+    The token is the only secret and comes from the environment. The account id
+    and handle are public identifiers and come from the command line, mirroring
+    `credentials-import-youtube`. Delete IG_TOKEN from the deployment once this
+    has run: AGENTS.md decision 11 keeps runtime credentials channel-scoped and
+    encrypted, never global environment variables.
+    """
+    import datetime as dt
+
+    from engine.credentials import CredentialService
+
+    token = os.environ.get("IG_TOKEN", "")
+    if not token:
+        print("IG_TOKEN is not set", file=sys.stderr)
+        return 1
+
+    expires_at = None
+    if args.expires_at:
+        try:
+            expires_at = dt.datetime.fromisoformat(args.expires_at)
+        except ValueError:
+            print("--expires-at must be an ISO 8601 timestamp", file=sys.stderr)
+            return 1
+
+    CredentialService().put_instagram(
+        channel_id=args.channel,
+        access_token=token,
+        account_id=args.account_id,
+        account_handle=args.account_handle,
+        expires_at=expires_at,
+    )
+    print(
+        f"stored instagram credential for channel={args.channel} "
+        f"account={args.account_id}"
+    )
+    if expires_at is None:
+        print(
+            "  no expiry recorded: preflight cannot warn before this token dies. "
+            "Re-run with --expires-at once the expiry is known."
+        )
+    return 0
+
+
 def cmd_credentials_rotate(args) -> int:
     from engine.credentials import CredentialService
 
@@ -376,6 +421,16 @@ def main(argv=None) -> int:
     s.add_argument("--account-id", required=True)
     s.add_argument("--account-handle", default="")
     s.set_defaults(fn=cmd_credentials_import_youtube)
+
+    s = sub.add_parser(
+        "credentials-import-instagram",
+        help="import one channel's long-lived Instagram token from IG_TOKEN",
+    )
+    s.add_argument("--channel", required=True)
+    s.add_argument("--account-id", required=True, help="numeric Instagram user id")
+    s.add_argument("--account-handle", default="")
+    s.add_argument("--expires-at", help="ISO 8601 token expiry, e.g. 2026-10-22T00:00:00+00:00")
+    s.set_defaults(fn=cmd_credentials_import_instagram)
 
     s = sub.add_parser("credentials-rotate", help="reencrypt credentials with active key")
     s.set_defaults(fn=cmd_credentials_rotate)

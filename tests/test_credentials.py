@@ -415,3 +415,63 @@ def test_instagram_verify_without_live_mode_returns_409(client):
 
     assert resp.status_code == 409
     assert "live" in resp.json()["detail"].lower()
+
+
+def test_instagram_import_cli_stores_the_credential_without_printing_it(
+    tmp_db, channel, monkeypatch, capsys
+):
+    """The token is a secret and comes from the environment; the account id is
+    a public identifier and comes from the command line, as YouTube does."""
+    monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": _key(1)}))
+    monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
+    monkeypatch.setenv("IG_TOKEN", "cli-long-lived-token")
+
+    assert cli.main(
+        [
+            "credentials-import-instagram",
+            "--channel", "ch1",
+            "--account-id", "17841430702482172",
+            "--account-handle", "ma.ple9884",
+            "--expires-at", "2026-10-22T00:00:00+00:00",
+        ]
+    ) == 0
+
+    output = capsys.readouterr().out
+    assert "cli-long-lived-token" not in output
+    credential = CredentialService().get_instagram("ch1")
+    assert credential.access_token == "cli-long-lived-token"
+    assert credential.account_id == "17841430702482172"
+    assert credential.account_handle == "ma.ple9884"
+
+
+def test_instagram_import_cli_without_a_token_is_nonzero_and_secret_safe(
+    tmp_db, channel, monkeypatch, capsys
+):
+    monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": _key(1)}))
+    monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
+    monkeypatch.delenv("IG_TOKEN", raising=False)
+
+    assert cli.main(
+        ["credentials-import-instagram", "--channel", "ch1",
+         "--account-id", "17841430702482172"]
+    ) == 1
+
+    assert "IG_TOKEN" in capsys.readouterr().err
+
+
+def test_instagram_import_cli_allows_an_unknown_expiry_but_warns(
+    tmp_db, channel, monkeypatch, capsys
+):
+    """expires_at is nullable. Absent means no expiry monitoring, which must be
+    said out loud rather than silently accepted -- a 60-day token that dies
+    unnoticed is the documented failure mode."""
+    monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": _key(1)}))
+    monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
+    monkeypatch.setenv("IG_TOKEN", "cli-long-lived-token")
+
+    assert cli.main(
+        ["credentials-import-instagram", "--channel", "ch1",
+         "--account-id", "17841430702482172"]
+    ) == 0
+
+    assert "expiry" in capsys.readouterr().out.lower()

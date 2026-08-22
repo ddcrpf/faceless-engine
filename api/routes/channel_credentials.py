@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import os
 from urllib.parse import urlencode, urlparse
@@ -8,6 +9,7 @@ import requests
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from sqlalchemy import select
 
 from api.deps import CurrentUserDep, require_current_user
 from api.project_access import channel_project_or_404
@@ -18,6 +20,7 @@ from engine.credentials import (
     OAuthAttemptUnavailable,
 )
 from engine.db import tx
+from engine.platforms.instagram_transport import GraphTransport, InstagramAuthorizationFailed
 from engine.platforms.youtube import YouTubeClient, YouTubeCredentialError, YouTubeIdentityMismatch
 from engine.spend import DryRunViolation
 
@@ -47,6 +50,18 @@ class YouTubeOAuthStart(BaseModel):
     scopes: list[str] = Field(default_factory=lambda: [
         "https://www.googleapis.com/auth/youtube.upload",
         "https://www.googleapis.com/auth/youtube.readonly",
+    ])
+
+
+class InstagramCredentialImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    access_token: SecretStr
+    account_id: str = Field(min_length=1)
+    account_handle: str = ""
+    expires_at: dt.datetime
+    scopes: list[str] = Field(default_factory=lambda: [
+        "instagram_basic",
+        "instagram_content_publish",
     ])
 
 
@@ -104,11 +119,92 @@ def _require_channel(user_id: str, channel_id: str) -> None:
         channel_project_or_404(conn, user_id=user_id, channel_id=channel_id)
 
 
-def _status(channel_id: str) -> dict:
-    value = CredentialService().credential_status(channel_id, "youtube")
+def _status(channel_id: str, platform: str = "youtube") -> dict:
+    value = CredentialService().credential_status(channel_id, platform)
     if value is None:
-        raise HTTPException(404, "YouTube credential not found")
+        raise HTTPException(404, f"{platform.title()} credential not found")
     return value
+
+
+def _put_instagram(channel_id: str, request: InstagramCredentialImport) -> None:
+    service = CredentialService()
+    encrypted = service.cipher.encrypt(
+        channel_id,
+        "instagram",
+        {"access_token": request.access_token.get_secret_value()},
+    )
+    values = {
+        "ciphertext": encrypted.ciphertext,
+        "nonce": encrypted.nonce,
+        "key_version": encrypted.key_version,
+        "metadata": {
+            "account_id": request.account_id,
+            "account_handle": request.account_handle,
+        },
+        "status": "connected",
+        "scopes": request.scopes,
+        "expires_at": request.expires_at,
+        "verified_at": None,
+        "last_error": None,
+        "revoked_at": None,
+        "updated_at": dt.datetime.now(dt.timezone.utc),
+    }
+    with tx() as conn:
+        existing = conn.execute(
+            select(schema.channel_credentials.c.id).where(
+                schema.channel_credentials.c.channel_id == channel_id,
+                schema.channel_credentials.c.platform == "instagram",
+            )
+        ).first()
+        if existing:
+            conn.execute(
+                schema.channel_credentials.update()
+                .where(schema.channel_credentials.c.id == existing.id)
+                .values(**values)
+            )
+        else:
+            conn.execute(
+                schema.channel_credentials.insert().values(
+                    channel_id=channel_id,
+                    platform="instagram",
+                    created_at=dt.datetime.now(dt.timezone.utc),
+                    **values,
+                )
+            )
+
+
+def _verify_instagram(channel_id: str) -> None:
+    service = CredentialService()
+    with tx() as conn:
+        row = conn.execute(
+            select(schema.channel_credentials).where(
+                schema.channel_credentials.c.channel_id == channel_id,
+                schema.channel_credentials.c.platform == "instagram",
+            )
+        ).first()
+    if row is None or row.status != "connected":
+        raise CredentialUnavailable("Instagram credential is unavailable")
+    metadata = row._mapping["metadata"] or {}
+    account_id = str(metadata.get("account_id", ""))
+    if not account_id:
+        raise CredentialUnavailable("Instagram credential account is missing")
+    payload = service.cipher.decrypt(channel_id, "instagram", service._payload(row))
+    try:
+        raw = GraphTransport(
+            access_token=str(payload["access_token"]), ig_user_id=account_id
+        ).account(account_id)
+    except (InstagramAuthorizationFailed, KeyError):
+        raise CredentialUnavailable("Instagram identity verification failed") from None
+    verified_id = str(raw.get("id", ""))
+    if verified_id != account_id:
+        raise CredentialUnavailable("Instagram identity does not match the registered account")
+    service.mark_verified(
+        channel_id,
+        "instagram",
+        account_id=verified_id,
+        account_handle=str(raw.get("username", "")),
+        scopes=list(row.scopes or []),
+    )
 
 
 @router.get("/channels/{channel_id}/credentials/youtube")
@@ -128,6 +224,13 @@ def import_youtube(user: CurrentUserDep, channel_id: str, request: YouTubeCreden
         account_handle=request.account_handle, scopes=request.scopes,
     )
     return _status(channel_id)
+
+
+@router.post("/channels/{channel_id}/credentials/instagram/import")
+def import_instagram(user: CurrentUserDep, channel_id: str, request: InstagramCredentialImport):
+    _require_channel(user.id, channel_id)
+    _put_instagram(channel_id, request)
+    return _status(channel_id, "instagram")
 
 
 @router.post("/channels/{channel_id}/credentials/youtube/oauth/start")
@@ -195,6 +298,19 @@ def verify_youtube(user: CurrentUserDep, channel_id: str):
         log.warning("youtube verification failed for %s: %s", channel_id, type(exc).__name__)
         raise HTTPException(409, "YouTube identity verification failed") from None
     return _status(channel_id)
+
+
+@router.post("/channels/{channel_id}/credentials/instagram/verify")
+def verify_instagram(user: CurrentUserDep, channel_id: str):
+    _require_channel(user.id, channel_id)
+    try:
+        _verify_instagram(channel_id)
+    except DryRunViolation as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CredentialUnavailable as exc:
+        log.warning("instagram verification failed for %s: %s", channel_id, type(exc).__name__)
+        raise HTTPException(409, "Instagram identity verification failed") from None
+    return _status(channel_id, "instagram")
 
 
 @router.post("/channels/{channel_id}/credentials/youtube/revoke")

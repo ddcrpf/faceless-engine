@@ -373,3 +373,45 @@ def test_verify_without_live_mode_returns_409(client, cipher, monkeypatch):
 
     assert resp.status_code == 409
     assert "live" in resp.json()["detail"].lower()
+
+
+def test_instagram_import_persists_a_credential_without_returning_the_token(client):
+    payload = {
+        "access_token": "${IG_LONG_LIVED_ACCESS_TOKEN}",
+        "account_id": "17841400000000000",
+        "account_handle": "@testaccount",
+        "expires_at": "2026-10-21T00:00:00Z",
+        "scopes": ["instagram_basic", "instagram_content_publish"],
+    }
+
+    resp = client.post("/api/channels/ch1/credentials/instagram/import", json=payload)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["platform"] == "instagram"
+    assert body["status"] == "connected"
+    assert body["account_id"] == "17841400000000000"
+    assert body["account_handle"] == "@testaccount"
+    assert body["scopes"] == ["instagram_basic", "instagram_content_publish"]
+    assert body["verified_at"] is None
+    assert body["expires_at"] == "2026-10-21T00:00:00"
+    assert payload["access_token"] not in resp.text
+
+    from engine import db
+
+    with db.tx() as conn:
+        encrypted = conn.execute(select(schema.channel_credentials.c.ciphertext)).scalar_one()
+    assert payload["access_token"].encode() not in encrypted
+
+
+def test_instagram_verify_without_live_mode_returns_409(client):
+    client.post("/api/channels/ch1/credentials/instagram/import", json={
+        "access_token": "${IG_LONG_LIVED_ACCESS_TOKEN}",
+        "account_id": "17841400000000000",
+        "expires_at": "2026-10-21T00:00:00Z",
+    })
+
+    resp = client.post("/api/channels/ch1/credentials/instagram/verify")
+
+    assert resp.status_code == 409
+    assert "live" in resp.json()["detail"].lower()

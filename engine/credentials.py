@@ -40,6 +40,22 @@ class YouTubeCredential:
     scopes: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class InstagramCredential:
+    """A long-lived Meta token bound to one Instagram Business account.
+
+    Unlike YouTube there is no refresh-token exchange: the token itself is the
+    credential and it expires at 60 days, which is why `expires_at` on the row
+    matters more here than it does for YouTube.
+    """
+
+    access_token: str
+    account_id: str
+    account_handle: str
+    page_id: str
+    scopes: tuple[str, ...]
+
+
 class CredentialUnavailable(RuntimeError):
     pass
 
@@ -114,6 +130,88 @@ class CredentialService:
                         **values,
                     )
                 )
+
+    def put_instagram(
+        self,
+        *,
+        channel_id: str,
+        access_token: str,
+        account_id: str,
+        account_handle: str = "",
+        page_id: str = "",
+        scopes: list[str] | None = None,
+        expires_at=None,
+        conn=None,
+    ) -> None:
+        scopes = list(scopes or ["instagram_basic", "instagram_content_publish"])
+        encrypted = self.cipher.encrypt(
+            channel_id, "instagram", {"access_token": access_token}
+        )
+        metadata = {
+            "account_id": account_id,
+            "account_handle": account_handle,
+            "page_id": page_id,
+        }
+        context = nullcontext(conn) if conn is not None else tx()
+        with context as connection:
+            existing = connection.execute(
+                select(schema.channel_credentials.c.id).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == "instagram",
+                )
+            ).first()
+            values = {
+                "ciphertext": encrypted.ciphertext,
+                "nonce": encrypted.nonce,
+                "key_version": encrypted.key_version,
+                "metadata": metadata,
+                "status": "connected",
+                "scopes": scopes,
+                "expires_at": expires_at,
+                "last_error": None,
+                "revoked_at": None,
+                "updated_at": _now(),
+            }
+            if existing:
+                connection.execute(
+                    schema.channel_credentials.update()
+                    .where(schema.channel_credentials.c.id == existing.id)
+                    .values(**values)
+                )
+            else:
+                connection.execute(
+                    schema.channel_credentials.insert().values(
+                        channel_id=channel_id,
+                        platform="instagram",
+                        created_at=_now(),
+                        **values,
+                    )
+                )
+
+    def get_instagram(self, channel_id: str) -> InstagramCredential:
+        with tx() as conn:
+            row = conn.execute(
+                select(schema.channel_credentials).where(
+                    schema.channel_credentials.c.channel_id == channel_id,
+                    schema.channel_credentials.c.platform == "instagram",
+                )
+            ).first()
+        if row is None:
+            raise CredentialUnavailable("instagram credential is missing")
+        if row.status != "connected":
+            raise CredentialUnavailable(f"instagram credential is {row.status}")
+        payload = self.cipher.decrypt(channel_id, "instagram", self._payload(row))
+        metadata = row._mapping["metadata"] or {}
+        try:
+            return InstagramCredential(
+                access_token=payload["access_token"],
+                account_id=metadata["account_id"],
+                account_handle=metadata.get("account_handle", ""),
+                page_id=metadata.get("page_id", ""),
+                scopes=tuple(row.scopes or []),
+            )
+        except (KeyError, TypeError) as exc:
+            raise CredentialUnavailable("instagram credential payload is invalid") from exc
 
     @staticmethod
     def _payload(row) -> EncryptedPayload:

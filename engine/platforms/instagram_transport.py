@@ -87,9 +87,14 @@ class FakeInstagramTransport:
         username: str = "testaccount",
         processing_polls: int = 0,
         lose_publish_response: bool = False,
+        reports_account_id: str | None = None,
     ):
         self.ig_user_id = ig_user_id
         self.username = username
+        # The id the API reports back. Defaults to the granted account; set it
+        # differently to model stored metadata drifting from reality, which is
+        # a mismatch rather than an authorization failure.
+        self.reports_account_id = reports_account_id or ig_user_id
         self.lose_publish_response = lose_publish_response
         self._processing_polls = processing_polls
         self._containers: dict[str, dict] = {}
@@ -113,7 +118,7 @@ class FakeInstagramTransport:
         self.calls.append(("account", ig_user_id))
         if ig_user_id != self.ig_user_id:
             raise InstagramAuthorizationFailed("token does not grant this account")
-        return {"id": self.ig_user_id, "username": self.username}
+        return {"id": self.reports_account_id, "username": self.username}
 
     def create_container(self, ig_user_id: str, *, video_url: str, caption: str) -> dict:
         self.calls.append(("create_container", ig_user_id))

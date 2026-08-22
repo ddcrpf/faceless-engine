@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import desc, select
@@ -41,7 +43,12 @@ from engine.publication_attempts import (
 )
 from engine.publication_progress import record_progress
 from engine.publication_sessions import load_session_uri, store_session_uri
-from engine.publications import PublicationState, RemotePublication, ensure_operation
+from engine.publications import (
+    PublicationOperation,
+    PublicationState,
+    RemotePublication,
+    ensure_operation,
+)
 from engine.reconciliation import Resumable, Unresolved, reconcile_publication
 from engine.states import State
 
@@ -64,6 +71,57 @@ def start_publishing(claim: WorkClaim) -> None:
 # --------------------------------------------------------------------------
 # PUBLISHING
 # --------------------------------------------------------------------------
+
+
+class UnsupportedPlatform(RuntimeError):
+    """A channel enabled a platform that has no publisher.
+
+    Raised before any publication row exists, so an unimplemented platform
+    cannot leave a half-created operation behind.
+    """
+
+
+@dataclass(frozen=True)
+class PublishContext:
+    """Everything a platform publisher needs, resolved once by `publish()`.
+
+    The durable-operation lifecycle -- creating it, honouring an already-live
+    or reconciliation-required state, and the final transition -- stays in
+    `publish()`. A publisher only performs its platform's side effect.
+    """
+
+    claim: WorkClaim
+    platform: str
+    channel_id: str
+    video_id: str
+    title: str
+    description: str
+    render_uri: str
+    cfg: object
+    ai_disclosure: bool
+    operation: PublicationOperation
+
+
+PUBLISHERS: dict[str, Callable[[PublishContext], None]] = {}
+
+
+def publisher(platform: str):
+    """Register the publisher for one platform, mirroring `@worker(State.X)`."""
+
+    def register(fn: Callable[[PublishContext], None]):
+        PUBLISHERS[platform] = fn
+        return fn
+
+    return register
+
+
+def resolve_publisher(platform: str) -> Callable[[PublishContext], None]:
+    try:
+        return PUBLISHERS[platform]
+    except KeyError:
+        raise UnsupportedPlatform(
+            f"no publisher is registered for platform {platform!r}"
+        ) from None
 
 
 def _youtube_client(channel_id: str) -> YouTubeClient:
@@ -216,11 +274,13 @@ def publish(claim: WorkClaim) -> None:
 
     cfg = niche_mod.for_channel(video_row.channel_id)
     platforms = validate_enabled_platforms(cfg, list(channel_row.enabled_platforms or []))
-    ai_disclosure = bool(cfg["publish"].get("ai_disclosure", True))
-    title = topic_row.title
-    description = _build_description(topic_row.angle, script_row.body)
+    platform = platforms[0]
+    # Resolved before the operation exists, so an unimplemented platform cannot
+    # leave a half-created publication row behind.
+    platform_publisher = resolve_publisher(platform)
+
     with tx() as conn:
-        operation = ensure_operation(conn, claim, platforms[0])
+        operation = ensure_operation(conn, claim, platform)
     if operation.state is PublicationState.LIVE:
         with tx() as conn:
             transition(conn, claim, State.PUBLISHED)
@@ -230,20 +290,42 @@ def publish(claim: WorkClaim) -> None:
             video_row.channel_id, "publication.reconciliation_required"
         )
 
-    client = _youtube_client(video_row.channel_id)
-    yt_cfg = cfg["publish"].get("youtube", {})
+    platform_publisher(
+        PublishContext(
+            claim=claim,
+            platform=platform,
+            channel_id=video_row.channel_id,
+            video_id=video_id,
+            title=topic_row.title,
+            description=_build_description(topic_row.angle, script_row.body),
+            render_uri=render_asset.uri,
+            cfg=cfg,
+            ai_disclosure=bool(cfg["publish"].get("ai_disclosure", True)),
+            operation=operation,
+        )
+    )
+
+    with tx() as conn:
+        transition(conn, claim, State.PUBLISHED)
+
+
+@publisher("youtube")
+def _publish_youtube(context: PublishContext) -> None:
+    claim, operation = context.claim, context.operation
+    client = _youtube_client(context.channel_id)
+    yt_cfg = context.cfg["publish"].get("youtube", {})
     metadata = UploadMetadata(
-        title=title,
-        description=description,
+        title=context.title,
+        description=context.description,
         category_id=str(yt_cfg.get("category_id", "27")),
         made_for_kids=bool(yt_cfg.get("made_for_kids", False)),
-        ai_disclosure=ai_disclosure,
+        ai_disclosure=context.ai_disclosure,
     )
     cipher = load_cipher()
     with tempfile.TemporaryDirectory() as tmp_str:
         render_path = Path(tmp_str) / "render.mp4"
         _renew(claim)
-        storage.download(render_asset.uri, render_path)
+        storage.download(context.render_uri, render_path)
         if operation.state in (
             PublicationState.UPLOADING,
             PublicationState.RECONCILING,
@@ -257,15 +339,13 @@ def publish(claim: WorkClaim) -> None:
             )
             if isinstance(result, Unresolved):
                 raise ChannelHoldRequired(
-                    video_row.channel_id, "publication.reconciliation_required"
+                    context.channel_id, "publication.reconciliation_required"
                 )
             if isinstance(result, Resumable):
                 _resume_upload(claim, operation, client, render_path, cipher)
         else:
             _start_upload(claim, operation, client, render_path, metadata, cipher)
 
-    with tx() as conn:
-        transition(conn, claim, State.PUBLISHED)
 
 
 def _build_description(angle: str, script: str) -> str:

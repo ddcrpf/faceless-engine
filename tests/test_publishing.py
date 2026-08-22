@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import select
 
 from engine import pipeline, schema
@@ -102,3 +103,50 @@ def test_missing_channel_credential_holds_without_download_or_attempt_loss(
     assert row.hold_reason == "credential.missing"
     assert row.lease_token is None
     assert downloads == []
+
+
+def test_registry_rejects_a_platform_with_no_publisher():
+    """A platform nobody implemented must fail loudly, naming itself.
+
+    The old code took `platforms[0]` and ran the YouTube path regardless, so an
+    Instagram channel would have silently uploaded to YouTube.
+    """
+    assert "youtube" in publishing.PUBLISHERS
+
+    with pytest.raises(publishing.UnsupportedPlatform, match="tiktok"):
+        publishing.resolve_publisher("tiktok")
+
+
+def test_publish_dispatches_to_the_registered_platform_publisher(
+    tmp_db, channel, fake_llm, fake_storage, tmp_path, monkeypatch
+):
+    """The seam: the platform decides the publisher, and no other path runs."""
+    video_id = _video_ready_to_publish(tmp_db, channel, fake_storage, tmp_path)
+    published_by = []
+
+    monkeypatch.setitem(
+        publishing.PUBLISHERS, "demo", lambda context: published_by.append(context.platform)
+    )
+    monkeypatch.setattr(
+        publishing, "validate_enabled_platforms", lambda cfg, requested: ["demo"]
+    )
+    monkeypatch.setattr(
+        publishing.YouTubeClient,
+        "for_channel",
+        lambda *args, **kwargs: pytest.fail("the YouTube path must not run for another platform"),
+    )
+
+    assert pipeline.tick(limit=1, ticker_id="publish-dispatch") == 1
+
+    assert published_by == ["demo"]
+    with tmp_db.tx() as conn:
+        row = conn.execute(
+            select(schema.videos.c.state).where(schema.videos.c.id == video_id)
+        ).scalar_one()
+        platform = conn.execute(
+            select(schema.publications.c.platform).where(
+                schema.publications.c.video_id == video_id
+            )
+        ).scalar_one()
+    assert row == State.PUBLISHED.value
+    assert platform == "demo"

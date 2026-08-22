@@ -20,3 +20,7 @@ secrets/
 
 # subagent-driven-development scratch workspace
 .superpowers/
+
+# macOS folder metadata
+.DS_Store
+**/.DS_Store

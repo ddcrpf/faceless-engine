@@ -538,9 +538,13 @@ def test_password_login_is_not_available(tmp_path, monkeypatch):
 
     from api.app import app
     try:
-        with TestClient(app, raise_server_exceptions=True) as c:
-            resp = c.post("/api/auth/login", json={"password": "secret"})
-            assert resp.status_code == 405
+        # Assert on the route table, not on a status code. The SPA catch-all
+        # (@app.get("/{full_path:path}")) is registered only when frontend/dist
+        # exists, and it turns this POST into a 405 when the frontend happens to
+        # be built and a 404 when it does not -- so a status assertion passes or
+        # fails depending on whether someone has run `npm run build`.
+        paths = {getattr(route, "path", None) for route in app.routes}
+        assert "/api/auth/login" not in paths
     finally:
         db.reset_engine()
 

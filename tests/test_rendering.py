@@ -1,8 +1,10 @@
 """Tests for the rendering worker.
 
 Uses a tiny real ffmpeg call (ffmpeg is in the Dockerfile/dev environment).
-Verifies a render asset row is written and state advances to SCHEDULED
-(since gate3_required is false for history-animation).
+Verifies a render asset row is written and state advances to the successor
+the niche config selects -- Gate 3 when it is armed, straight to SCHEDULED
+when it is not. Both branches are covered, so flipping the config is a
+product decision rather than a test failure.
 """
 
 from __future__ import annotations
@@ -150,8 +152,29 @@ def test_rendering_worker_produces_render_asset(
             )
         ).first()
 
-    # gate3_required=false -> goes to SCHEDULED
-    assert state == State.SCHEDULED.value
+    # gate3_required=true -> parks at Gate 3 for a human to watch the video
+    assert state == State.RENDER_REVIEW.value
     assert render is not None
     assert len(renewed) >= 2
     assert len({claim.lease_token for claim in renewed}) == 1
+
+
+def test_render_skips_gate3_when_the_niche_does_not_require_it(tmp_db, channel):
+    """The unattended path still exists; it is now opt-in per niche.
+
+    Covered explicitly because the live channel arming Gate 3 left this
+    branch with no test at all, and it is the branch that publishes without
+    a human ever seeing the video.
+    """
+    from engine.states import State as S
+    from engine.workers.rendering import _successor_state
+
+    class _Cfg:
+        gate3_required = False
+
+    assert _successor_state(_Cfg()) is S.SCHEDULED
+
+    class _Armed:
+        gate3_required = True
+
+    assert _successor_state(_Armed()) is S.RENDER_REVIEW

@@ -76,7 +76,8 @@ def test_config_loads_and_validates():
     assert cfg.key == "history-animation"
     assert len(cfg.forms) >= 3
     assert cfg.renderer() == "ken_burns"
-    assert cfg.gate3_required is False
+    # Armed deliberately: this niche backs a channel that publishes publicly.
+    assert cfg.gate3_required is True
 
 
 def test_hash_is_order_independent():

@@ -26,6 +26,16 @@ def _renew(claim: WorkClaim) -> None:
         renew_lease(conn, claim)
 
 
+
+def _successor_state(cfg) -> State:
+    """Where a finished render goes: Gate 3, or straight to publishing.
+
+    Named rather than inlined because it is the branch that decides whether a
+    human ever sees the video before it is public.
+    """
+    return State.RENDER_REVIEW if cfg.gate3_required else State.SCHEDULED
+
+
 @worker(State.RENDERING)
 def render(claim: WorkClaim) -> None:
     video_id = claim.video_id
@@ -102,7 +112,7 @@ def render(claim: WorkClaim) -> None:
         key = f"videos/{video_id}/render.mp4"
         uri = storage.upload(result.path, key)
 
-    dst = State.RENDER_REVIEW if cfg.gate3_required else State.SCHEDULED
+    dst = _successor_state(cfg)
 
     with tx() as conn:
         conn.execute(

@@ -97,4 +97,10 @@ def month_to_date_cents(conn, channel_id: str, *, now: dt.datetime | None = None
     equal amounts always compare equal.
     """
     since = month_start(conn, channel_id, now=now)
-    return round(cost.channel_total(conn, channel_id, since=since))
+    # month_start returns the local-timezone month boundary, but SQLAlchemy's
+    # SQLite dialect does not normalize tz-aware datetimes to UTC before binding
+    # them to queries — it formats them as naive wall-clock strings, causing the
+    # comparison to fail for non-UTC channels. Convert to UTC here so the query
+    # compares correctly. This matters: budgets authorize spending.
+    since_utc = since.astimezone(dt.timezone.utc)
+    return round(cost.channel_total(conn, channel_id, since=since_utc))

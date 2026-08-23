@@ -105,3 +105,63 @@ def test_month_to_date_sums_only_this_month(tmp_db, channel):
         spent = budget.month_to_date_cents(conn, ch_id, now=now)
 
     assert spent == 75
+
+
+def test_month_to_date_handles_positive_offset_timezones(tmp_db, channel):
+    """Verify month-to-date works correctly with positive UTC offsets (Asia/Kolkata).
+
+    Without UTC normalization, the tz-aware datetime gets formatted as a naive
+    wall-clock string by SQLAlchemy's SQLite dialect, causing the comparison to
+    be silently wrong. This test covers the case where events near the boundary
+    would be silently missed (permitted overspend).
+
+    Event created_at = 2026-08-31T20:00:00Z (UTC)
+    = 2026-09-01T01:30:00 (Asia/Kolkata), which is in September locally.
+    now = 2026-09-01T10:00:00Z (local month boundary already passed)
+    month_start should be 2026-09-01 00:00:00+05:30 local
+    month_to_date_cents should include the 150 cents because the event is in
+    September locally, even though it's still August 31 in UTC.
+    """
+    ch_id, _, _ = channel
+    now = dt.datetime(2026, 9, 1, 10, 0, tzinfo=dt.timezone.utc)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(timezone="Asia/Kolkata"))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=150.0)
+        conn.execute(schema.cost_events.update().values(
+            created_at=dt.datetime(2026, 8, 31, 20, 0, tzinfo=dt.timezone.utc)
+        ))
+        spent = budget.month_to_date_cents(conn, ch_id, now=now)
+
+    assert spent == 150
+
+
+def test_month_to_date_handles_negative_offset_timezones(tmp_db, channel):
+    """Verify month-to-date works correctly with negative UTC offsets (America/New_York).
+
+    Without UTC normalization, the tz-aware datetime gets formatted as a naive
+    wall-clock string by SQLAlchemy's SQLite dialect, causing the comparison to
+    be silently wrong. This test covers the case where events are incorrectly
+    included (denies legitimate work).
+
+    Event created_at = 2026-09-01T02:00:00Z (UTC)
+    = 2026-08-31T22:00:00 (America/New_York), which is still August locally.
+    now = 2026-09-01T12:00:00Z (local month is September)
+    month_start should be 2026-09-01 00:00:00-04:00 local
+    month_to_date_cents should NOT include the 150 cents because the event is
+    in August locally, even though it's already September 1 in UTC.
+    """
+    ch_id, _, _ = channel
+    now = dt.datetime(2026, 9, 1, 12, 0, tzinfo=dt.timezone.utc)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(timezone="America/New_York"))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=150.0)
+        conn.execute(schema.cost_events.update().values(
+            created_at=dt.datetime(2026, 9, 1, 2, 0, tzinfo=dt.timezone.utc)
+        ))
+        spent = budget.month_to_date_cents(conn, ch_id, now=now)
+
+    assert spent == 0

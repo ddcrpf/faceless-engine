@@ -216,9 +216,16 @@ function Gate2Detail({
           </span>
         </div>
 
-        {/* No Reject here: SCRIPT_REVIEW has no reject transition. Killing a
-            video outright is a separate action; sending 'reject' just 400'd. */}
+        {/* SCRIPT_REVIEW has no reject transition. Killing is the explicit
+            terminal action; sending `reject` here would only produce a 400. */}
         <div className="flex gap-2 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => onAction('kill', undefined, note.trim() || undefined)}
+            className="px-3 py-1.5 text-sm rounded border border-error/60 text-error hover:bg-error/10 transition-colors"
+          >
+            Kill
+          </button>
           <button
             type="button"
             onClick={handleRequestChanges}

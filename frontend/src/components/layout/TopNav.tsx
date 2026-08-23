@@ -15,13 +15,16 @@ export default function TopNav({ title, actions }: TopNavProps) {
   }
 
   return (
-    <header className="flex items-center justify-between px-6 py-3 bg-surface/80 backdrop-blur border-b border-outline-variant">
-      <span className="font-medium text-on-surface text-sm">{title}</span>
+    <header className="desk-slate flex items-center justify-between px-5 py-4 sm:px-8">
+      <div>
+        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-outline">Faceless Engine · Production desk</p>
+        <span className="mt-1 block font-display text-2xl leading-none text-ink">{title}</span>
+      </div>
       <div className="flex items-center gap-3">
         {actions}
         <button
           onClick={handleLogout}
-          className="text-xs text-on-surface-variant hover:text-on-surface transition-colors px-2 py-1 rounded hover:bg-surface-container"
+          className="desk-secondary-action px-3 py-2 text-xs"
         >
           Logout
         </button>

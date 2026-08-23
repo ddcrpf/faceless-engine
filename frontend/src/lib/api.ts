@@ -363,14 +363,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   // Auth
-  me: () => apiFetch<CurrentUser>('/api/me'),
-  login: (password: string) =>
-    apiFetch<{ ok: boolean }>('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    }),
-
+  me: () => apiFetch<CurrentUser>('/api/auth/me'),
   logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout'),
 
   // Projects

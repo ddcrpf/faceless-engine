@@ -1,21 +1,21 @@
 import { NavLink } from 'react-router-dom'
 
 const NAV_ITEMS = [
-  { to: '/', icon: 'dashboard', label: 'Dashboard' },
-  { to: '/kanban', icon: 'view_kanban', label: 'Kanban' },
-  { to: '/approvals', icon: 'fact_check', label: 'Approvals' },
-  { to: '/channels', icon: 'live_tv', label: 'Channels' },
+  { to: '/', icon: 'dashboard', label: 'Production overview' },
+  { to: '/kanban', icon: 'view_kanban', label: 'Pipeline board' },
+  { to: '/approvals', icon: 'fact_check', label: 'Review queue' },
+  { to: '/channels', icon: 'live_tv', label: 'Channel settings' },
   { to: '/analytics', icon: 'bar_chart', label: 'Analytics' },
 ]
 
 export default function SideNav() {
   return (
-    <nav className="hidden md:flex flex-col w-60 shrink-0 h-screen bg-surface border-r border-outline-variant">
-      <div className="px-4 py-5 border-b border-outline-variant">
-        <p className="font-serif text-lg text-ink leading-tight">Faceless Engine</p>
-        <p className="text-xs text-on-surface-variant mt-0.5">Creative OS</p>
+    <nav className="desk-rail hidden h-screen w-64 shrink-0 flex-col md:flex">
+      <div className="border-b border-outline-variant px-5 py-6">
+        <p className="font-display text-2xl leading-none text-ink">Faceless Engine</p>
+        <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-outline">Private beta · production</p>
       </div>
-      <ul className="flex-1 py-2 space-y-0.5">
+      <ul className="flex-1 space-y-1 px-3 py-5">
         {NAV_ITEMS.map(({ to, icon, label }) => (
           <li key={to}>
             <NavLink
@@ -23,10 +23,10 @@ export default function SideNav() {
               end={to === '/'}
               className={({ isActive }) =>
                 [
-                  'flex items-center gap-3 px-4 py-2 text-sm transition-colors',
+                  'desk-nav-link flex items-center gap-3 px-3 py-2.5 text-sm transition-colors',
                   isActive
-                    ? 'bg-surface-container-high border-l-2 border-primary font-medium text-primary'
-                    : 'text-on-surface-variant hover:bg-surface-container border-l-2 border-transparent',
+                    ? 'desk-nav-link-active font-medium text-primary'
+                    : 'text-on-surface-variant',
                 ].join(' ')
               }
             >
@@ -36,6 +36,9 @@ export default function SideNav() {
           </li>
         ))}
       </ul>
+      <div className="border-t border-outline-variant px-5 py-4 font-mono text-[10px] uppercase tracking-[0.12em] text-outline">
+        Human gates armed
+      </div>
     </nav>
   )
 }

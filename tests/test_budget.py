@@ -478,3 +478,57 @@ def test_detection_failure_does_not_abort_the_spending_transaction(
             select(schema.assets.c.id).where(schema.assets.c.video_id == "v1")
         ).first()
     assert asset is not None, "the artifact was rolled back by detection's own failure"
+
+
+def test_acknowledging_clears_the_hold_and_stamps_the_row(tmp_db, channel):
+    """Without this the channel is held forever: clear_channel_holds is called
+    in exactly one place today, hard-coded to the credential prefix."""
+    from engine import budget_ops
+
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="scripting", form_key="f",
+            hold_reason="budget.item_overrun",
+        ))
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id=ch_id, video_id="v1", kind="item",
+            limit_cents=800, spent_cents=3070,
+        ))
+
+        count = budget_ops.acknowledge(conn, ch_id, user_id="dev-user")
+
+        row = conn.execute(select(schema.budget_overruns)).one()
+        held = conn.execute(
+            select(schema.videos.c.hold_reason).where(schema.videos.c.id == "v1")
+        ).scalar_one()
+
+    assert count == 1
+    assert row.acknowledged_at is not None
+    assert row.acknowledged_by == "dev-user"
+    assert held is None
+    assert budget_ops is not None
+
+
+def test_acknowledging_does_not_touch_credential_holds(tmp_db, channel):
+    """Each hold class is cleared by the person who understands it."""
+    from engine import budget_ops
+
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="publishing", form_key="f",
+            hold_reason="credential.identity_mismatch",
+        ))
+        budget_ops.acknowledge(conn, ch_id, user_id="dev-user")
+        held = conn.execute(
+            select(schema.videos.c.hold_reason).where(schema.videos.c.id == "v1")
+        ).scalar_one()
+
+    assert held == "credential.identity_mismatch"

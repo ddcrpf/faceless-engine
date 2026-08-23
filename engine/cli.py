@@ -212,6 +212,15 @@ def cmd_retry(args) -> int:
     return 0
 
 
+def cmd_budget_ack(args) -> int:
+    from engine import budget_ops
+
+    with db.tx() as conn:
+        count = budget_ops.acknowledge(conn, args.channel, user_id=None)
+    print(f"acknowledged {count} overrun(s) on {args.channel}")
+    return 0
+
+
 def cmd_validate(args) -> int:
     try:
         cfg = niche_mod.load(args.niche)
@@ -403,6 +412,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("retry", help="push a failed video back to work")
     s.add_argument("video")
     s.set_defaults(fn=cmd_retry)
+
+    s = sub.add_parser("budget-ack", help="acknowledge a channel's budget overrun(s)")
+    s.add_argument("--channel", required=True)
+    s.set_defaults(fn=cmd_budget_ack)
 
     s = sub.add_parser("preflight", help="check a channel can run before spending")
     s.add_argument("--channel", required=True)

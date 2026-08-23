@@ -246,3 +246,13 @@ def resume_channel(user: CurrentUserDep, channel_id: str):
 @router.post("/channels/{channel_id}/archive")
 def archive_channel(user: CurrentUserDep, channel_id: str):
     return _set_status(user.id, channel_id, "archived")
+
+
+@router.post("/channels/{channel_id}/budget/acknowledge")
+def acknowledge_budget(user: CurrentUserDep, channel_id: str):
+    from engine import budget_ops
+
+    with tx() as conn:
+        _channel_or_404(conn, user.id, channel_id)
+        count = budget_ops.acknowledge(conn, channel_id, user_id=user.id)
+        return {"acknowledged": count}

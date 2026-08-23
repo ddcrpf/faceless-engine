@@ -1,0 +1,100 @@
+"""Whether a channel may spend, and how much it already has.
+
+Read-only by design. This module answers questions; it never writes a row and
+never raises. Its two callers need different things from a denial -- a CLI
+wants a message, a worker wants a hold -- so the decision is returned, not
+enforced here.
+
+Budgets are commercial policy owned by a project, which is why the numbers live
+in the database rather than in niche YAML: a member edits them in the product,
+and CLAUDE.md's YAML-is-source-of-truth rule covers creative and pipeline
+configuration, not money.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+
+from engine import cost, schema
+
+DEFAULT_MONTHLY_CENTS = 5000
+DEFAULT_ITEM_CENTS = 800
+
+
+def _env_cents(name: str, fallback: int) -> int:
+    """Read at call time, not import time, so tests can monkeypatch the env."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return fallback
+    try:
+        value = int(raw)
+    except ValueError:
+        return fallback
+    return value if value > 0 else fallback
+
+
+@dataclass(frozen=True)
+class Limits:
+    monthly_cents: int
+    item_cents: int
+
+
+def resolve_limits(conn, channel_id: str) -> Limits:
+    """The most specific budget that is set, else the deployment default.
+
+    `project_streams.monthly_budget_cents` is deliberately not consulted: a
+    channel maps to a project, not to a stream, so a stream budget has no
+    defined relationship to this channel's spend.
+    """
+    c = schema.channels
+    row = conn.execute(
+        select(c.c.monthly_budget_cents, c.c.project_id).where(c.c.id == channel_id)
+    ).one()
+
+    monthly = row.monthly_budget_cents
+    if monthly is None and row.project_id is not None:
+        monthly = conn.execute(
+            select(schema.projects.c.monthly_budget_cents)
+            .where(schema.projects.c.id == row.project_id)
+        ).scalar()
+    if monthly is None:
+        monthly = _env_cents("BUDGET_DEFAULT_MONTHLY_CENTS", DEFAULT_MONTHLY_CENTS)
+
+    return Limits(
+        monthly_cents=int(monthly),
+        item_cents=_env_cents("BUDGET_DEFAULT_ITEM_CENTS", DEFAULT_ITEM_CENTS),
+    )
+
+
+def month_start(conn, channel_id: str, *, now: dt.datetime | None = None) -> dt.datetime:
+    """Midnight on the 1st, in the channel's own timezone.
+
+    A budget month that turned over at UTC midnight would reset at 5:30am for
+    an operator in Kolkata, which is neither the start of their month nor a
+    time they would think to look.
+    """
+    tz_name = conn.execute(
+        select(schema.channels.c.timezone).where(schema.channels.c.id == channel_id)
+    ).scalar() or "UTC"
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:  # noqa: BLE001 - a bad tz must not stop the pipeline
+        tz = ZoneInfo("UTC")
+
+    moment = (now or dt.datetime.now(dt.timezone.utc)).astimezone(tz)
+    return moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def month_to_date_cents(conn, channel_id: str, *, now: dt.datetime | None = None) -> int:
+    """Spend so far this budget month, in whole cents.
+
+    The ledger stores floats; budget comparisons are integer cents so two
+    equal amounts always compare equal.
+    """
+    since = month_start(conn, channel_id, now=now)
+    return round(cost.channel_total(conn, channel_id, since=since))

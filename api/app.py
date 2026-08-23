@@ -27,6 +27,7 @@ from api.routes import (
     pipeline,
     projects,
     publication_ops,
+    system_health,
 )
 
 app = FastAPI(title="Faceless Engine API")
@@ -62,6 +63,7 @@ app.include_router(channel_credentials.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(publication_ops.router, prefix="/api")
 app.include_router(ops.router, prefix="/api")
+app.include_router(system_health.router, prefix="/api")
 
 
 # Deliberately unauthenticated, and deliberately declared before the SPA

@@ -35,7 +35,7 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
 }
 
 export function AwaitingContract({ what, endpointNote }: { what: string; endpointNote?: string }) {
-  return <div className="hairline-t hairline-b py-5"><p className="technical flex items-center gap-2 text-muted-foreground"><CircleDashed aria-hidden size={13} /><span>Not available from API</span></p><p className="mt-2 max-w-lg text-sm text-muted-foreground">{what} has no Phase-1 backend contract yet, so no value is shown here.</p>{endpointNote ? <p className="technical mt-3 text-accent">{endpointNote}</p> : null}</div>
+  return <div className="hairline-t hairline-b py-5"><p className="technical flex items-center gap-2 text-muted-foreground"><CircleDashed aria-hidden size={13} /><span>Planned capability</span></p><p className="mt-2 max-w-lg text-sm text-muted-foreground">{what} will appear when its product phase is complete.</p>{endpointNote ? <p className="technical mt-3 text-accent">{endpointNote}</p> : null}</div>
 }
 
 export function ActionButton({ children, icon, onClick, variant = 'ghost', type = 'button', disabled, className }: {

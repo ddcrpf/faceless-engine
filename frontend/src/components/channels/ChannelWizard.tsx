@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { api, credentialsUnreadable } from '../../lib/api'
-import type { ChannelCreateRequest, ChannelDetail, YouTubeCredentialImportRequest } from '../../lib/api'
+import type { ChannelCreateRequest, ChannelDetail, InstagramCredentialImportRequest, YouTubeCredentialImportRequest } from '../../lib/api'
 import CredentialStatus from './CredentialStatus'
 import PreflightChecklist from './PreflightChecklist'
 
@@ -10,7 +10,7 @@ const STEPS = ['Identity', 'Creative config', 'Cadence', 'Connect', 'Verify', 'P
 type Draft = ChannelCreateRequest & { step: number; channelId?: string }
 const initialDraft: Draft = {
   step: 0, id: '', display_name: '', niche_key: 'history-animation', timezone: 'UTC',
-  weekly_target: 7, cadence: {}, monthly_budget_cents: null,
+  weekly_target: 7, cadence: {}, monthly_budget_cents: null, enabled_platforms: ['youtube'],
 }
 
 function restoreDraft(): Draft {
@@ -35,6 +35,9 @@ export default function ChannelWizard({ onClose, onActivated }: {
     client_id: '', client_secret: '', refresh_token: '', project_id: '',
     account_id: '', account_handle: '',
   })
+  const [instagramConnection, setInstagramConnection] = useState<InstagramCredentialImportRequest>({
+    access_token: '', account_id: '', account_handle: '', expires_at: '',
+  })
 
   useEffect(() => {
     sessionStorage.setItem(STORE_KEY, JSON.stringify(draft))
@@ -48,8 +51,9 @@ export default function ChannelWizard({ onClose, onActivated }: {
   // yields undefined, which reads exactly like "no credential ever
   // configured". Narrow the shape explicitly so the two don't collapse.
   const credentialsAreUnreadable = !!detail && credentialsUnreadable(detail.credentials)
+  const platform = draft.enabled_platforms[0]
   const credential = detail && !credentialsUnreadable(detail.credentials)
-    ? detail.credentials.youtube
+    ? (platform === 'instagram' ? detail.credentials.instagram : detail.credentials.youtube) ?? null
     : null
   const blockers = useMemo(
     () => detail?.preflight.filter(problem => problem.severity === 'error') || [],
@@ -70,6 +74,7 @@ export default function ChannelWizard({ onClose, onActivated }: {
           id: draft.id, display_name: draft.display_name, niche_key: draft.niche_key,
           timezone: draft.timezone, weekly_target: draft.weekly_target,
           cadence: draft.cadence, monthly_budget_cents: draft.monthly_budget_cents,
+          enabled_platforms: draft.enabled_platforms,
         })
         setDraft(current => ({ ...current, channelId: channel.id, id: channel.id, step: 1 }))
       } else if (draft.step === 2 && draft.channelId) {
@@ -88,8 +93,13 @@ export default function ChannelWizard({ onClose, onActivated }: {
     event.preventDefault()
     if (!draft.channelId) return
     await run(async () => {
-      await api.importYouTube(draft.channelId!, connection)
-      setConnection({ client_id: '', client_secret: '', refresh_token: '', project_id: '', account_id: '', account_handle: '' })
+      if (platform === 'instagram') {
+        await api.importInstagram(draft.channelId!, instagramConnection)
+        setInstagramConnection({ access_token: '', account_id: '', account_handle: '', expires_at: '' })
+      } else {
+        await api.importYouTube(draft.channelId!, connection)
+        setConnection({ client_id: '', client_secret: '', refresh_token: '', project_id: '', account_id: '', account_handle: '' })
+      }
       const channel = await api.channel(draft.channelId!)
       setDetail(channel); setDraft(current => ({ ...current, step: 4 }))
     })
@@ -111,7 +121,8 @@ export default function ChannelWizard({ onClose, onActivated }: {
   async function verify() {
     if (!draft.channelId) return
     await run(async () => {
-      await api.verifyYouTube(draft.channelId!)
+      if (platform === 'instagram') await api.verifyInstagram(draft.channelId!)
+      else await api.verifyYouTube(draft.channelId!)
       setDetail(await api.channel(draft.channelId!))
       setDraft(current => ({ ...current, step: 5 }))
     })
@@ -120,7 +131,8 @@ export default function ChannelWizard({ onClose, onActivated }: {
   async function revoke() {
     if (!draft.channelId) return
     await run(async () => {
-      await api.revokeYouTube(draft.channelId!)
+      if (platform === 'instagram') await api.revokeInstagram(draft.channelId!)
+      else await api.revokeYouTube(draft.channelId!)
       setDetail(await api.channel(draft.channelId!))
       setDraft(current => ({ ...current, step: 3 }))
     })
@@ -175,6 +187,7 @@ export default function ChannelWizard({ onClose, onActivated }: {
               <label className="text-sm font-medium text-ink">Channel name<input className={`${input} mt-2`} value={draft.display_name} onChange={e => update('display_name', e.target.value)} /></label>
               <label className="text-sm font-medium text-ink">Channel ID<input className={`${input} mt-2`} value={draft.id} onChange={e => update('id', e.target.value)} placeholder="history-animated-en" /></label>
               <label className="text-sm font-medium text-ink">Creative system<select className={`${input} mt-2`} value={draft.niche_key} onChange={e => update('niche_key', e.target.value)}><option value="history-animation">History animation</option><option value="science-discovery">Science discovery</option></select></label>
+              <label className="text-sm font-medium text-ink">Publishing platform<select className={`${input} mt-2`} value={platform} onChange={e => update('enabled_platforms', [e.target.value as 'instagram' | 'youtube'])}><option value="youtube">YouTube</option><option value="instagram">Instagram</option></select></label>
             </div>}
 
             {draft.step === 1 && <div className="rounded-xl border border-tertiary/25 bg-tertiary-fixed/20 p-5">
@@ -188,7 +201,8 @@ export default function ChannelWizard({ onClose, onActivated }: {
               <label className="text-sm font-medium text-ink sm:col-span-2">Monthly budget (cents)<input type="number" min="0" className={`${input} mt-2`} value={draft.monthly_budget_cents ?? ''} onChange={e => update('monthly_budget_cents', e.target.value ? Number(e.target.value) : null)} /></label>
             </div>}
 
-            {draft.step === 3 && <form onSubmit={importCredential} className="space-y-4">
+            {draft.step === 3 && platform === 'instagram' && <form onSubmit={importCredential} className="space-y-4"><p className="text-sm text-on-surface-variant">Import the long-lived token for the exact Instagram Business account this pipeline may publish to.</p><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-medium text-ink">Account ID<input className={`${input} mt-1.5`} value={instagramConnection.account_id} onChange={e => setInstagramConnection(value => ({ ...value, account_id: e.target.value }))} /></label><label className="text-sm font-medium text-ink">Account handle<input className={`${input} mt-1.5`} value={instagramConnection.account_handle} onChange={e => setInstagramConnection(value => ({ ...value, account_handle: e.target.value }))} /></label><label className="text-sm font-medium text-ink">Token expiry<input type="datetime-local" className={`${input} mt-1.5`} value={instagramConnection.expires_at} onChange={e => setInstagramConnection(value => ({ ...value, expires_at: e.target.value }))} /></label><label className="text-sm font-medium text-ink">Access token<input type="password" className={`${input} mt-1.5`} value={instagramConnection.access_token} onChange={e => setInstagramConnection(value => ({ ...value, access_token: e.target.value }))} /></label></div><button disabled={busy || !instagramConnection.access_token || !instagramConnection.account_id || !instagramConnection.expires_at} className="rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Import Instagram access</button></form>}
+            {draft.step === 3 && platform === 'youtube' && <form onSubmit={importCredential} className="space-y-4">
               <p className="text-sm text-on-surface-variant">Connect the exact Google project and YouTube channel this pipeline may publish to.</p>
               <div className="grid gap-4 sm:grid-cols-2">
                 {(['client_id', 'project_id', 'account_id', 'account_handle'] as const).map(key => <label key={key} className="text-sm font-medium text-ink">{key.replace(/_/g, ' ')}<input className={`${input} mt-1.5`} value={connection[key]} onChange={e => setConnection(v => ({ ...v, [key]: e.target.value }))} /></label>)}

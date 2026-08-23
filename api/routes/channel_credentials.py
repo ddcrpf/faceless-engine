@@ -162,6 +162,12 @@ def youtube_status(user: CurrentUserDep, channel_id: str):
     return _status(channel_id)
 
 
+@router.get("/channels/{channel_id}/credentials/instagram")
+def instagram_status(user: CurrentUserDep, channel_id: str):
+    _require_channel(user.id, channel_id)
+    return _status(channel_id, "instagram")
+
+
 @router.post("/channels/{channel_id}/credentials/youtube/import")
 def import_youtube(user: CurrentUserDep, channel_id: str, request: YouTubeCredentialImport):
     _require_channel(user.id, channel_id)
@@ -276,3 +282,19 @@ def revoke_youtube(user: CurrentUserDep, channel_id: str):
             )
         )
     return _status(channel_id)
+
+
+@router.post("/channels/{channel_id}/credentials/instagram/revoke")
+def revoke_instagram(user: CurrentUserDep, channel_id: str):
+    _require_channel(user.id, channel_id)
+    try:
+        CredentialService().revoke(channel_id, "instagram")
+    except CredentialUnavailable:
+        raise HTTPException(404, "Instagram credential not found") from None
+    with tx() as conn:
+        conn.execute(
+            schema.channels.update().where(schema.channels.c.id == channel_id).values(
+                status="paused", active=False
+            )
+        )
+    return _status(channel_id, "instagram")

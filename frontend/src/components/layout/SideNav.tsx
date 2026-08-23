@@ -8,7 +8,6 @@ export default function SideNav() {
     { to: `${projectPrefix}/planner`, icon: 'calendar_month', label: 'Planner' },
     { to: `${projectPrefix}/composer`, icon: 'edit_note', label: 'Composer' },
     { to: `${projectPrefix}/analytics`, icon: 'query_stats', label: 'Analytics' },
-    { to: `${projectPrefix}/comments`, icon: 'forum', label: 'Comments' },
     { to: `${projectPrefix}/references`, icon: 'collections_bookmark', label: 'References' },
     { to: `${projectPrefix}/settings`, icon: 'tune', label: 'Settings' },
   ] : []

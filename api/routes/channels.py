@@ -100,7 +100,7 @@ def _resolve_project(conn, user_id: str, request: ChannelCreate) -> str:
         conn,
         actor_user_id=user_id,
         display_name=request.display_name,
-        platform="youtube",
+        platform="instagram" if request.enabled_platforms == ["instagram"] else "youtube",
         timezone=request.timezone,
         monthly_budget_cents=request.monthly_budget_cents,
     )["id"]
@@ -171,8 +171,11 @@ def get_channel(user: CurrentUserDep, channel_id: str):
         row = _channel_or_404(conn, user.id, channel_id)
         result = _serialize_channel(conn, row)
     try:
-        youtube_status = CredentialService().credential_status(channel_id, "youtube")
-        result["credentials"] = {"youtube": youtube_status}
+        credentials = CredentialService()
+        result["credentials"] = {
+            platform: credentials.credential_status(channel_id, platform)
+            for platform in row.enabled_platforms
+        }
     except CredentialKeyError:
         # Encryption keys are deployment configuration. Their absence makes
         # credentials unreadable, not the channel unviewable -- but it must

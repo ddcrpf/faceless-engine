@@ -29,6 +29,80 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
+def _sync_project_connection(conn, *, channel_id: str, platform: str) -> None:
+    """Mirror the credential's safe identity fields onto its backing project."""
+    channel = conn.execute(
+        select(schema.channels.c.project_id).where(schema.channels.c.id == channel_id)
+    ).first()
+    if channel is None or channel.project_id is None:
+        return
+    credential = conn.execute(
+        select(schema.channel_credentials).where(
+            schema.channel_credentials.c.channel_id == channel_id,
+            schema.channel_credentials.c.platform == platform,
+        )
+    ).one()
+    credential_metadata = dict(credential.metadata or {})
+    metadata = {}
+    if credential.expires_at is not None:
+        metadata["expires_at"] = _iso(credential.expires_at)
+    values = {
+        "external_account_id": credential_metadata.get("account_id"),
+        "handle": credential_metadata.get("account_handle") or None,
+        "status": credential.status,
+        "capabilities": list(credential.scopes or []),
+        "metadata": metadata,
+        "verified_at": credential.verified_at,
+        "updated_at": _now(),
+    }
+    existing = conn.execute(
+        select(schema.project_connections.c.id).where(
+            schema.project_connections.c.project_id == channel.project_id,
+            schema.project_connections.c.platform == platform,
+        )
+    ).first()
+    if existing is None:
+        conn.execute(
+            schema.project_connections.insert().values(
+                id=str(uuid.uuid4()),
+                project_id=channel.project_id,
+                platform=platform,
+                created_at=_now(),
+                **values,
+            )
+        )
+        return
+    conn.execute(
+        schema.project_connections.update()
+        .where(schema.project_connections.c.id == existing.id)
+        .values(**values)
+    )
+
+
+def project_connection_summaries(conn, project_ids) -> dict[str, dict]:
+    """Return a non-secret connection summary for each requested project."""
+    ids = list(project_ids)
+    if not ids:
+        return {}
+    rows = conn.execute(
+        select(schema.project_connections).where(
+            schema.project_connections.c.project_id.in_(ids)
+        )
+    ).all()
+    summaries: dict[str, dict] = {}
+    for row in rows:
+        metadata = dict(row.metadata or {})
+        summaries[row.project_id] = {
+            "platform": row.platform,
+            "status": row.status,
+            "account_id": row.external_account_id,
+            "account_handle": row.handle,
+            "verified_at": _iso(row.verified_at),
+            "expires_at": metadata.get("expires_at"),
+        }
+    return summaries
+
+
 @dataclass(frozen=True)
 class YouTubeCredential:
     client_id: str
@@ -130,6 +204,7 @@ class CredentialService:
                         **values,
                     )
                 )
+            _sync_project_connection(connection, channel_id=channel_id, platform="youtube")
 
     def put_instagram(
         self,
@@ -189,6 +264,7 @@ class CredentialService:
                         **values,
                     )
                 )
+            _sync_project_connection(connection, channel_id=channel_id, platform="instagram")
 
     def get_instagram(self, channel_id: str) -> InstagramCredential:
         with tx() as conn:
@@ -303,6 +379,7 @@ class CredentialService:
                     updated_at=_now(),
                 )
             )
+            _sync_project_connection(conn, channel_id=channel_id, platform=platform)
 
     def mark_error(self, channel_id: str, platform: str, error: str) -> None:
         with tx() as conn:
@@ -314,6 +391,7 @@ class CredentialService:
                 )
                 .values(status="error", last_error=error[:500], updated_at=_now())
             )
+            _sync_project_connection(conn, channel_id=channel_id, platform=platform)
 
     def revoke(self, channel_id: str, platform: str) -> None:
         with tx() as conn:
@@ -327,6 +405,7 @@ class CredentialService:
             )
             if result.rowcount != 1:
                 raise CredentialUnavailable(f"{platform} credential is missing")
+            _sync_project_connection(conn, channel_id=channel_id, platform=platform)
 
     def rotate_all(self) -> int:
         rotated = 0

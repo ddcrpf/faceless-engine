@@ -123,6 +123,23 @@ def test_me_reports_the_session_user(client_a):
     assert client_a.get("/api/me").json()["id"] == "user-a"
 
 
+def test_system_health_only_reports_the_current_members_latest_worker_activity(client_a):
+    response = client_a.get("/api/system-health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["api"]["status"] == "healthy"
+    assert body["database"]["status"] == "healthy"
+    assert body["latest_worker_activity"] == {
+        "worker": "scripting",
+        "state": "scripting",
+        "ok": True,
+        "started_at": body["latest_worker_activity"]["started_at"],
+    }
+    assert "user-b" not in response.text
+
+
 def test_other_project_is_404_and_leaks_no_detail(client_a):
     for path in ("/api/projects/project-b", "/api/projects/project-b/members",
                  "/api/projects/project-b/streams", "/api/channels/channel-b"):

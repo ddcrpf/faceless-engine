@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from engine import schema
 from engine.audit import write_audit_event
+from engine.credentials import project_connection_summaries
 from engine.db import tx
 
 _INVITATION_TTL = dt.timedelta(days=7)
@@ -154,7 +155,11 @@ def list_projects_for_user(user_id: str) -> list[dict]:
             .where(schema.project_members.c.user_id == user_id)
             .order_by(schema.projects.c.created_at, schema.projects.c.id)
         ).all()
-    return [_serialize(project) for project in projects]
+        connections = project_connection_summaries(conn, [project.id for project in projects])
+    return [
+        {**_serialize(project), "connection": connections.get(project.id)}
+        for project in projects
+    ]
 
 
 def invite_project_member(*, actor_user_id: str, project_id: str, email: str) -> dict:

@@ -159,7 +159,7 @@ export interface PreflightProblem {
 // unset) -- the two are meaningfully different and must not collapse to the
 // same shape. See api/routes/channels.py:get_channel.
 export type ChannelCredentials =
-  | { youtube: CredentialStatus | null }
+  | { youtube?: CredentialStatus | null; instagram?: CredentialStatus | null }
   | { available: false }
 
 export function credentialsUnreadable(
@@ -181,6 +181,7 @@ export interface ChannelCreateRequest {
   weekly_target: number
   cadence: Record<string, unknown>
   monthly_budget_cents: number | null
+  enabled_platforms: ProjectPlatform[]
 }
 
 export interface YouTubeCredentialImportRequest {
@@ -235,7 +236,7 @@ export interface PublicationReconciliationItem {
   id: number
   channel_id: string
   channel_name: string
-  platform: 'youtube'
+  platform: ProjectPlatform
   title: string
   marker_suffix: string
   safe_reason: string | null
@@ -278,6 +279,19 @@ export interface CurrentUser {
   display_name: string | null
 }
 
+export interface SystemHealth {
+  status: 'healthy' | 'degraded' | 'unavailable'
+  checked_at: string
+  api: { status: 'healthy' | 'degraded' | 'unavailable' }
+  database: { status: 'healthy' | 'degraded' | 'unavailable' }
+  latest_worker_activity: {
+    worker: string
+    state: string | null
+    ok: boolean
+    started_at: string
+  } | null
+}
+
 export type ProjectPlatform = 'instagram' | 'youtube'
 
 export interface Project {
@@ -289,6 +303,16 @@ export interface Project {
   status: string
   created_at: string
   updated_at: string
+  connection: ProjectConnection | null
+}
+
+export interface ProjectConnection {
+  platform: ProjectPlatform
+  status: 'connected' | 'error' | 'revoked' | 'disconnected'
+  account_id: string | null
+  account_handle: string | null
+  verified_at: string | null
+  expires_at: string | null
 }
 
 export interface ProjectMember {
@@ -453,9 +477,13 @@ export const api = {
   verifyInstagram: (id: string) => apiFetch<CredentialStatus>(
     `/api/channels/${id}/credentials/instagram/verify`, { method: 'POST' },
   ),
+  revokeInstagram: (id: string) => apiFetch<CredentialStatus>(
+    `/api/channels/${id}/credentials/instagram/revoke`, { method: 'POST' },
+  ),
   revokeYouTube: (id: string) => apiFetch<CredentialStatus>(
     `/api/channels/${id}/credentials/youtube/revoke`, { method: 'POST' },
   ),
+  systemHealth: () => apiFetch<SystemHealth>('/api/system-health'),
   activateChannel: (id: string) => apiFetch<Channel>(
     `/api/channels/${id}/activate`, { method: 'POST' },
   ),

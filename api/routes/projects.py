@@ -19,6 +19,7 @@ from api.deps import CurrentUserDep, require_current_user
 from api.project_access import project_or_404
 from engine import projects as projects_service
 from engine import schema
+from engine.credentials import project_connection_summaries
 from engine.db import tx
 
 router = APIRouter(dependencies=[require_current_user])
@@ -100,7 +101,12 @@ def create_project(user: CurrentUserDep, request: ProjectCreate) -> dict:
 def get_project(user: CurrentUserDep, project_id: str) -> dict:
     with tx() as conn:
         project = project_or_404(conn, user_id=user.id, project_id=project_id)
-        return {**_serialize(project), "streams": _streams(conn, project_id)}
+        connection = project_connection_summaries(conn, [project_id]).get(project_id)
+        return {
+            **_serialize(project),
+            "connection": connection,
+            "streams": _streams(conn, project_id),
+        }
 
 
 @router.get("/projects/{project_id}/members")

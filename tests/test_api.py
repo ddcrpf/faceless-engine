@@ -551,6 +551,60 @@ def test_unauth_401(tmp_path, monkeypatch):
         db.reset_engine()
 
 
+def test_production_frontend_contract_routes_exist(client):
+    """Every production API client path must be backed by the matching route."""
+    from api.app import app
+
+    routes = set()
+    for route in app.routes:
+        if hasattr(route, "path"):
+            routes.update((method, route.path) for method in getattr(route, "methods", set()))
+            continue
+        context = route.include_context
+        routes.update(
+            (method, f"{context.prefix}{child.path}")
+            for child in route.original_router.routes
+            for method in getattr(child, "methods", set())
+        )
+    expected = {
+        ("GET", "/api/auth/me"), ("GET", "/api/auth/logout"),
+        ("GET", "/api/projects"), ("POST", "/api/projects"),
+        ("GET", "/api/projects/{project_id}"),
+        ("GET", "/api/projects/{project_id}/members"),
+        ("GET", "/api/projects/{project_id}/streams"),
+        ("POST", "/api/projects/{project_id}/invitations"),
+        ("PATCH", "/api/projects/{project_id}/streams/{stream_key}"),
+        ("GET", "/api/board"), ("GET", "/api/videos"),
+        ("GET", "/api/pipeline/shape"), ("GET", "/api/costs"),
+        ("GET", "/api/calendar"), ("GET", "/api/gate/1"),
+        ("GET", "/api/gate/2"), ("GET", "/api/gate/25"),
+        ("GET", "/api/gate/3"), ("POST", "/api/videos/{video_id}/gate-action"),
+        ("GET", "/api/channels"), ("POST", "/api/channels"),
+        ("GET", "/api/channels/{channel_id}"), ("PATCH", "/api/channels/{channel_id}"),
+        ("POST", "/api/channels/{channel_id}/activate"),
+        ("POST", "/api/channels/{channel_id}/pause"),
+        ("POST", "/api/channels/{channel_id}/resume"),
+        ("POST", "/api/channels/{channel_id}/archive"),
+        ("POST", "/api/channels/{channel_id}/credentials/youtube/import"),
+        ("POST", "/api/channels/{channel_id}/credentials/instagram/import"),
+        ("POST", "/api/channels/{channel_id}/credentials/youtube/oauth/start"),
+        ("POST", "/api/channels/{channel_id}/credentials/youtube/verify"),
+        ("POST", "/api/channels/{channel_id}/credentials/instagram/verify"),
+        ("POST", "/api/channels/{channel_id}/credentials/youtube/revoke"),
+        ("POST", "/api/channels/{channel_id}/credentials/instagram/revoke"),
+        ("GET", "/api/system-health"), ("GET", "/api/metrics"),
+        ("GET", "/api/ops/failed"), ("GET", "/api/ops/worker-runs"),
+        ("POST", "/api/ops/{video_id}/retry"),
+        ("GET", "/api/ops/publications/reconciliation"),
+        ("POST", "/api/ops/publications/{publication_id}/reconcile"),
+        ("POST", "/api/ops/publications/{publication_id}/resolve-found"),
+        ("POST", "/api/ops/publications/{publication_id}/retry-with-risk"),
+        ("POST", "/api/ops/publications/{publication_id}/abandon"),
+        ("GET", "/api/videos/{video_id}/asset/{kind}"),
+    }
+    assert expected <= routes
+
+
 def test_password_login_is_not_available(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 't.db'}")
     monkeypatch.setenv("AUTH_MODE", "private_beta")

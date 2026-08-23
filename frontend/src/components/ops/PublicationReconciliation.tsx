@@ -4,8 +4,8 @@ import type { PublicationReconciliationItem } from '../../lib/api'
 
 const CONFIRMATION = 'AUTHORIZE POSSIBLE DUPLICATE'
 
-function safeReason(reason: string | null): string {
-  return (reason ?? 'youtube.outcome_unknown').replace(/_/g, ' ').replace('youtube.', '')
+function safeReason(reason: string | null, platform: string): string {
+  return (reason ?? `${platform}.outcome_unknown`).replace(/_/g, ' ').replace(`${platform}.`, '')
 }
 
 function age(startedAt: string | null): string {
@@ -49,7 +49,7 @@ function ActionPanel({ item, onComplete }: {
       <div className="flex flex-wrap gap-2">
         <button className={neutralButton} disabled={submitting} onClick={() => act(
           () => api.reconcilePublication(item.id),
-        )}>Check YouTube again</button>
+        )}>Check {item.platform === 'youtube' ? 'YouTube' : 'Instagram'} again</button>
         <button className={neutralButton} disabled={submitting} onClick={() => setMode('verify')}>
           Verify external video
         </button>
@@ -64,7 +64,7 @@ function ActionPanel({ item, onComplete }: {
       {mode === 'verify' && (
         <div className="grid gap-2 rounded-lg bg-surface-container-low p-3 sm:grid-cols-[1fr_auto]">
           <label className="text-xs font-semibold text-on-surface-variant">
-            YouTube video ID
+            {item.platform === 'youtube' ? 'YouTube video ID' : 'Instagram media ID'}
             <input className={`${field} mt-1`} value={videoId} onChange={event => setVideoId(event.target.value)} />
           </label>
           <button className={`${neutralButton} self-end`} disabled={!videoId.trim() || submitting} onClick={() => act(
@@ -76,7 +76,7 @@ function ActionPanel({ item, onComplete }: {
       {mode === 'risk' && (
         <div className="space-y-3 rounded-lg border border-error/20 bg-error-container/20 p-4">
           <p className="text-xs leading-5 text-on-error-container">
-            YouTube cannot prove the first upload is absent. Retrying may create a duplicate video.
+            The platform cannot prove the first upload is absent. Retrying may create a duplicate post.
           </p>
           <label className="block text-xs font-semibold text-on-surface-variant">
             Verified account ID
@@ -153,9 +153,9 @@ export default function PublicationReconciliation() {
           <div className="p-5">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
               <div>
-                <p className="text-xs font-semibold text-primary">{item.channel_name} / YouTube</p>
+                <p className="text-xs font-semibold text-primary">{item.channel_name} / {item.platform === 'youtube' ? 'YouTube' : 'Instagram'}</p>
                 <h4 className="mt-1 font-serif text-xl font-medium text-ink">{item.title}</h4>
-                <p className="mt-1 text-xs text-error">{safeReason(item.safe_reason)}</p>
+                <p className="mt-1 text-xs text-error">{safeReason(item.safe_reason, item.platform)}</p>
               </div>
               <span className="rounded-full bg-error-container/45 px-3 py-1 text-xs font-semibold text-on-error-container">Needs proof</span>
             </div>

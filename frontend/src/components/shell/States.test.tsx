@@ -11,8 +11,8 @@ describe('AwaitingContract', () => {
       />,
     )
 
-    expect(screen.getByText('Not available from API')).toBeInTheDocument()
-    expect(screen.getByText(/The project analytics cockpit has no Phase-1 backend contract yet/)).toBeInTheDocument()
+    expect(screen.getByText('Planned capability')).toBeInTheDocument()
+    expect(screen.getByText(/The project analytics cockpit will appear when its product phase is complete/)).toBeInTheDocument()
     expect(screen.getByText(/GET \/api\/projects\/:id\/analytics/)).toBeInTheDocument()
     expect(screen.queryByText(/preview/i)).not.toBeInTheDocument()
   })

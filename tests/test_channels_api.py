@@ -196,6 +196,115 @@ def test_created_channel_is_bridged_to_a_project_owned_by_the_creator(client):
     }
 
 
+def test_instagram_channel_projects_expose_a_safe_connection_summary(client):
+    created = client.post(
+        "/api/channels",
+        json=_channel_payload(id="history-instagram", enabled_platforms=["instagram"]),
+    )
+
+    assert created.status_code == 201
+    project_id = created.json()["project_id"]
+
+    imported = client.post(
+        "/api/channels/history-instagram/credentials/instagram/import",
+        json={
+            "access_token": "instagram-token",
+            "account_id": "17841400000000000",
+            "account_handle": "history.animated",
+            "expires_at": "2026-10-01T00:00:00Z",
+        },
+    )
+    assert imported.status_code == 200
+
+    project = next(
+        item for item in client.get("/api/projects").json() if item["id"] == project_id
+    )
+    assert project["platform"] == "instagram"
+    assert project["connection"] == {
+        "platform": "instagram",
+        "status": "connected",
+        "account_id": "17841400000000000",
+        "account_handle": "history.animated",
+        "verified_at": None,
+        "expires_at": "2026-10-01T00:00:00",
+    }
+    assert "instagram-token" not in str(project)
+
+    detail = client.get(f"/api/projects/{project_id}")
+    assert detail.status_code == 200
+    assert detail.json()["connection"] == project["connection"]
+
+
+def test_revoking_instagram_updates_the_project_connection_and_channel_status(client):
+    created = client.post(
+        "/api/channels",
+        json=_channel_payload(id="history-instagram", enabled_platforms=["instagram"]),
+    )
+    assert created.status_code == 201
+    imported = client.post(
+        "/api/channels/history-instagram/credentials/instagram/import",
+        json={
+            "access_token": "instagram-token",
+            "account_id": "17841400000000000",
+            "expires_at": "2026-10-01T00:00:00Z",
+        },
+    )
+    assert imported.status_code == 200
+
+    revoked = client.post("/api/channels/history-instagram/credentials/instagram/revoke")
+
+    assert revoked.status_code == 200
+    assert revoked.json()["status"] == "revoked"
+    project = next(
+        item for item in client.get("/api/projects").json()
+        if item["id"] == created.json()["project_id"]
+    )
+    assert project["connection"]["status"] == "revoked"
+    assert client.get("/api/channels/history-instagram").json()["status"] == "paused"
+
+
+def test_channel_detail_reports_safe_status_for_every_enabled_platform(client):
+    created = client.post(
+        "/api/channels",
+        json=_channel_payload(enabled_platforms=["youtube", "instagram"]),
+    )
+    assert created.status_code == 201
+    imported = client.post(
+        "/api/channels/history-en/credentials/instagram/import",
+        json={
+            "access_token": "instagram-token",
+            "account_id": "17841400000000000",
+            "expires_at": "2026-10-01T00:00:00Z",
+        },
+    )
+    assert imported.status_code == 200
+
+    detail = client.get("/api/channels/history-en")
+
+    assert detail.status_code == 200
+    assert detail.json()["credentials"] == {
+        "youtube": None,
+        "instagram": {
+            "platform": "instagram",
+            "status": "connected",
+            "project_id": None,
+            "account_id": "17841400000000000",
+            "account_handle": "",
+            "scopes": [
+                "instagram_business_basic",
+                "instagram_business_content_publish",
+            ],
+            "verified_at": None,
+            "refreshed_at": None,
+            "expires_at": "2026-10-01T00:00:00",
+            "revoked_at": None,
+            "last_error": None,
+            "created_at": detail.json()["credentials"]["instagram"]["created_at"],
+            "updated_at": detail.json()["credentials"]["instagram"]["updated_at"],
+        },
+    }
+
+
 def test_channel_can_reuse_a_project_the_creator_already_belongs_to(client):
     project = client.post("/api/projects", json={
         "display_name": "Existing Shorts", "platform": "youtube", "timezone": "UTC",

@@ -298,6 +298,22 @@ def gate_action(video_id: str, action: str, *, note: str | None = None,
             else:
                 raise ValueError(f"action {action!r} invalid at {src.value}")
 
+        # Gate 1 approval is where a topic becomes a video that will cost
+        # money. Every later gate is on work already paid for, and refusing
+        # there would strand it.
+        if dst is State.TOPIC_APPROVED:
+            # Function-local: engine.budget imports engine.cost, which imports
+            # engine.schema; a module-level import here would cycle with
+            # modules that import pipeline.
+            from engine import budget as budget_mod
+
+            channel_id = conn.execute(
+                select(v.c.channel_id).where(v.c.id == video_id)
+            ).scalar_one()
+            decision = budget_mod.may_start_work(conn, channel_id)
+            if not decision.allowed:
+                raise budget_mod.BudgetExceeded(decision)
+
         # A human edit at Gate 2 is a new immutable script version, and it is the
         # single most valuable artifact this system produces.
         if edited_script and src is State.SCRIPT_REVIEW:

@@ -336,3 +336,52 @@ def test_a_channel_over_budget_cannot_propose_a_batch(tmp_db, channel, fake_llm)
 
     assert exc.value.decision.reason_code == "budget.monthly_exceeded"
     assert fake_llm.calls == [], "spent money deciding it could not spend money"
+
+
+def test_gate1_approval_is_refused_over_budget(tmp_db, channel, fake_llm):
+    """Approving a topic is the moment it becomes a ~$3 video."""
+    from engine import pipeline
+    from engine.states import State
+    from engine.workers import topics as topics_worker
+
+    ch_id, _, _ = channel
+    topics_worker.propose_batch(ch_id, n=1)
+    with tmp_db.tx() as conn:
+        vid = conn.execute(select(schema.videos.c.id)).scalar_one()
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=100))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=100.0)
+
+    with pytest.raises(budget.BudgetExceeded):
+        pipeline.gate_action(vid, "approve")
+
+    with tmp_db.tx() as conn:
+        state = conn.execute(
+            select(schema.videos.c.state).where(schema.videos.c.id == vid)
+        ).scalar_one()
+    assert state == State.TOPIC_PROPOSED.value, "state changed despite refusal"
+
+
+def test_gate2_approval_is_unaffected_by_budget(tmp_db, channel, fake_llm):
+    """An in-flight video is never stranded. Only new work is gated."""
+    from engine import pipeline
+    from engine.states import State
+    from engine.workers import topics as topics_worker
+
+    ch_id, _, _ = channel
+    topics_worker.propose_batch(ch_id, n=1)
+    with tmp_db.tx() as conn:
+        vid = conn.execute(select(schema.videos.c.id)).scalar_one()
+        conn.execute(schema.script_versions.insert().values(
+            video_id=vid, n=1, source="ai_draft", body="A script.",
+            word_count=2, est_duration_s=2.0,
+        ))
+        conn.execute(schema.videos.update().where(schema.videos.c.id == vid)
+                     .values(state=State.SCRIPT_REVIEW.value))
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=1))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=500.0)
+
+    assert pipeline.gate_action(vid, "approve") == State.SCRIPT_APPROVED

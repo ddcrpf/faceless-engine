@@ -1,40 +1,5 @@
+import { PlatformIcon } from '../components/brand/PlatformIcon'
+
 export default function Login() {
-  return (
-    <div className="desk-login min-h-screen px-5 py-12 sm:px-8">
-      <div className="mx-auto flex min-h-[calc(100vh-6rem)] max-w-5xl flex-col justify-center">
-        <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-outline">
-          Faceless Engine · Private beta
-        </p>
-        <h1 className="font-display mt-6 max-w-2xl text-5xl leading-[0.96] text-ink sm:text-6xl">
-          A production desk for invited creators.
-        </h1>
-        <p className="mt-7 max-w-xl text-sm leading-7 text-on-surface-variant">
-          Review scripts, voice, and rendered video before production spends or publishes.
-          Access is by invitation only; the browser never handles your Google credentials.
-        </p>
-        <div className="mt-10 flex flex-wrap items-center gap-4">
-          <a
-            href="/api/auth/google/start"
-            className="desk-primary-action inline-flex items-center justify-center px-5 py-3 text-sm font-medium"
-          >
-            Continue with Google
-          </a>
-          <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-outline">
-            Secure session cookie · Same origin
-          </span>
-        </div>
-        <div className="mt-16 grid max-w-4xl gap-8 border-t border-outline-variant pt-8 sm:grid-cols-3">
-          <p className="text-sm leading-6 text-on-surface-variant">
-            Every channel and connected account stays visible around decisions that can publish.
-          </p>
-          <p className="text-sm leading-6 text-on-surface-variant">
-            Estimates, media review, and approval states are shown before expensive work continues.
-          </p>
-          <p className="text-sm leading-6 text-on-surface-variant">
-            There is no public sign-up and no password stored or submitted from this page.
-          </p>
-        </div>
-      </div>
-    </div>
-  )
+  return <div className="grain min-h-screen bg-background"><div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-5xl flex-col justify-center px-5 py-16 lg:px-8"><p className="technical text-muted-foreground">Faceless Engine · Private beta</p><h1 className="display mt-6 max-w-2xl text-4xl text-foreground lg:text-6xl">A production desk for a small number of invited creators.</h1><p className="mt-6 max-w-xl text-sm leading-relaxed text-muted-foreground">Access is by invitation only. There is no public sign-up. An existing project owner invites your Google account, and that invitation grants you the projects it was issued for — nothing else.</p><div className="mt-10 flex flex-wrap items-center gap-4"><a href="/api/auth/google/start" className="technical key-cap key-cap-primary inline-flex items-center gap-2 rounded-[3px] px-4 py-2 outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-accent/50">Continue with Google</a><span className="technical text-muted-foreground">Navigates to /api/auth/google/start</span></div><div className="hairline-t mt-14 grid gap-8 pt-8 sm:grid-cols-3">{[{ title: 'One account per project', body: 'Each project represents a single Instagram or YouTube account, with its own streams and settings.', icons: ['instagram', 'youtube'] }, { title: 'Nothing publishes itself', body: 'Spending, publishing and replying always pass through an explicit approval step with the account identity shown.' }, { title: 'Truthful numbers only', body: 'Metrics show their source and freshness. Missing values are stated as missing, never filled in.' }].map(item => <div key={item.title}><p className="technical flex items-center gap-2 text-accent"><span>{item.title}</span>{item.icons?.map(name => <PlatformIcon key={name} platform={name} size={14} />)}</p><p className="mt-3 text-sm text-muted-foreground">{item.body}</p></div>)}</div></div></div>
 }

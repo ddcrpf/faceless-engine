@@ -1,11 +1,11 @@
 import { useEffect, useState, useCallback } from 'react'
-import TopNav from '../components/layout/TopNav'
 import ApprovalItem from '../components/ui/ApprovalItem'
 import FactCheckPanel from '../components/ui/FactCheckPanel'
 import ScriptEditor from '../components/ui/ScriptEditor'
 import SkeletonVarietyPanel from '../components/ui/SkeletonVarietyPanel'
 import AudioPlayer from '../components/ui/AudioPlayer'
 import VideoPlayer from '../components/ui/VideoPlayer'
+import { AppShell, Slate } from '../components/shell/AppShell'
 import {
   api,
   Gate1Video,
@@ -144,14 +144,14 @@ function Gate1Detail({
         <button
           type="button"
           onClick={() => onAction('reject')}
-          className="px-4 py-2 text-sm rounded border border-error text-error hover:bg-error-container transition-colors"
+          className="technical key-cap px-4 py-2 text-signal-blocked hover:text-foreground"
         >
           Reject
         </button>
         <button
           type="button"
           onClick={() => onAction('approve')}
-          className="px-4 py-2 text-sm rounded bg-tertiary-container text-on-tertiary-container hover:opacity-90 transition-opacity"
+          className="technical key-cap key-cap-primary px-4 py-2 hover:brightness-110"
         >
           Approve
         </button>
@@ -222,21 +222,21 @@ function Gate2Detail({
           <button
             type="button"
             onClick={() => onAction('kill', undefined, note.trim() || undefined)}
-            className="px-3 py-1.5 text-sm rounded border border-error/60 text-error hover:bg-error/10 transition-colors"
+            className="technical key-cap px-3 py-1.5 text-signal-blocked hover:text-foreground"
           >
             Kill
           </button>
           <button
             type="button"
             onClick={handleRequestChanges}
-            className="px-3 py-1.5 text-sm rounded border border-outline-variant text-on-surface hover:bg-surface-container transition-colors"
+            className="technical key-cap px-3 py-1.5 text-foreground hover:text-accent"
           >
             Request Changes
           </button>
           <button
             type="button"
             onClick={handleApprove}
-            className="px-3 py-1.5 text-sm rounded bg-tertiary-container text-on-tertiary-container hover:opacity-90 transition-opacity"
+            className="technical key-cap key-cap-primary px-3 py-1.5 hover:brightness-110"
           >
             Approve
           </button>
@@ -314,14 +314,14 @@ function Gate25Detail({
         <button
           type="button"
           onClick={() => onAction('re_voice')}
-          className="px-4 py-2 text-sm rounded border border-outline-variant text-on-surface hover:bg-surface-container transition-colors"
+          className="technical key-cap px-4 py-2 text-foreground hover:text-accent"
         >
           Re-voice
         </button>
         <button
           type="button"
           onClick={() => onAction('approve')}
-          className="px-4 py-2 text-sm rounded bg-tertiary-container text-on-tertiary-container hover:opacity-90 transition-opacity"
+          className="technical key-cap key-cap-primary px-4 py-2 hover:brightness-110"
         >
           Approve
         </button>
@@ -357,28 +357,28 @@ function Gate3Detail({
         <button
           type="button"
           onClick={() => onAction('re_voice')}
-          className="px-4 py-2 text-sm rounded border border-outline-variant text-on-surface hover:bg-surface-container transition-colors"
+          className="technical key-cap px-4 py-2 text-foreground hover:text-accent"
         >
           Re-voice
         </button>
         <button
           type="button"
           onClick={() => onAction('re_visualize')}
-          className="px-4 py-2 text-sm rounded border border-outline-variant text-on-surface hover:bg-surface-container transition-colors"
+          className="technical key-cap px-4 py-2 text-foreground hover:text-accent"
         >
           Re-visualize
         </button>
         <button
           type="button"
           onClick={() => onAction('re_render')}
-          className="px-4 py-2 text-sm rounded border border-outline-variant text-on-surface hover:bg-surface-container transition-colors"
+          className="technical key-cap px-4 py-2 text-foreground hover:text-accent"
         >
           Re-render
         </button>
         <button
           type="button"
           onClick={() => onAction('approve')}
-          className="px-4 py-2 text-sm rounded bg-tertiary-container text-on-tertiary-container hover:opacity-90 transition-opacity"
+          className="technical key-cap key-cap-primary px-4 py-2 hover:brightness-110"
         >
           Approve
         </button>
@@ -473,31 +473,27 @@ export default function Approvals() {
 
   if (loading) {
     return (
-      <div className="flex flex-col h-full">
-        <TopNav title="Approvals" />
-        <div className="flex-1 flex items-center justify-center text-on-surface-variant text-sm">
+      <AppShell slate={<Slate projectName="Human gates" platform="Review queue" meta={<span className="technical text-muted-foreground">Four human decisions keep the pipeline safe</span>} />}>
+        <div className="flex min-h-[calc(100vh-7rem)] items-center justify-center text-sm text-muted-foreground">
           Loading...
         </div>
-      </div>
+      </AppShell>
     )
   }
 
   if (error) {
     return (
-      <div className="flex flex-col h-full">
-        <TopNav title="Approvals" />
-        <div className="flex-1 flex items-center justify-center text-error text-sm">
+      <AppShell slate={<Slate projectName="Human gates" platform="Review queue" meta={<span className="technical text-muted-foreground">Four human decisions keep the pipeline safe</span>} />}>
+        <div className="flex min-h-[calc(100vh-7rem)] items-center justify-center text-sm text-error">
           {error}
         </div>
-      </div>
+      </AppShell>
     )
   }
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
-      <TopNav title="Approvals" />
-
-      <div className="flex flex-1 overflow-hidden">
+    <AppShell slate={<Slate projectName="Human gates" platform="Review queue" meta={<span className="technical text-muted-foreground">Gate 1 topic · Gate 2 script · Gate 2.5 voice · Gate 3 render</span>} />}>
+      <div className="flex min-h-[calc(100vh-7rem)] overflow-hidden">
         {/* Left pane */}
         <div className="w-80 lg:w-96 flex-shrink-0 bg-surface-container border-r border-outline-variant flex flex-col">
           {/* Inbox header */}
@@ -517,8 +513,8 @@ export default function Approvals() {
                   className={[
                     'text-xs px-2.5 py-1 rounded-full border transition-colors',
                     filter === f.key
-                      ? 'bg-primary text-on-primary border-primary'
-                      : 'border-outline-variant text-on-surface-variant hover:bg-surface-container-high',
+                      ? 'key-cap-primary text-primary-foreground'
+                      : 'key-cap text-muted-foreground hover:text-foreground',
                   ].join(' ')}
                 >
                   {f.label}
@@ -616,6 +612,6 @@ export default function Approvals() {
           )}
         </div>
       </div>
-    </div>
+    </AppShell>
   )
 }

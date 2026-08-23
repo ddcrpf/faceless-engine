@@ -12,6 +12,7 @@ const Channels = lazy(() => import('./pages/Channels'))
 const Analytics = lazy(() => import('./pages/Analytics'))
 const ProjectSwitcher = lazy(() => import('./pages/ProjectSwitcher'))
 const ProjectSurface = lazy(() => import('./pages/ProjectSurface'))
+const ProjectContent = lazy(() => import('./pages/ProjectContent'))
 
 export default function App() {
   return (
@@ -19,19 +20,19 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route element={<RequireAuth />}>
+          <Route index element={<ProjectSwitcher />} />
+          <Route path="p/:projectId" element={<ProjectSurface surface="overview" />} />
+          <Route path="p/:projectId/planner" element={<ProjectSurface surface="planner" />} />
+          <Route path="p/:projectId/composer" element={<ProjectSurface surface="composer" />} />
+          <Route path="p/:projectId/analytics" element={<ProjectSurface surface="analytics" />} />
+          <Route path="p/:projectId/comments" element={<ProjectSurface surface="comments" />} />
+          <Route path="p/:projectId/references" element={<ProjectSurface surface="references" />} />
+          <Route path="p/:projectId/settings" element={<ProjectSurface surface="settings" />} />
+          <Route path="p/:projectId/content/:itemId" element={<ProjectContent />} />
+          <Route path="approvals" element={<Approvals />} />
           <Route element={<Layout />}>
-            <Route index element={<ProjectSwitcher />} />
             <Route path="overview" element={<Overview />} />
-            <Route path="p/:projectId" element={<ProjectSurface surface="overview" />} />
-            <Route path="p/:projectId/planner" element={<ProjectSurface surface="planner" />} />
-            <Route path="p/:projectId/composer" element={<ProjectSurface surface="composer" />} />
-            <Route path="p/:projectId/analytics" element={<ProjectSurface surface="analytics" />} />
-            <Route path="p/:projectId/comments" element={<ProjectSurface surface="comments" />} />
-            <Route path="p/:projectId/references" element={<ProjectSurface surface="references" />} />
-            <Route path="p/:projectId/settings" element={<ProjectSurface surface="settings" />} />
-            <Route path="p/:projectId/content/:itemId" element={<Workspace />} />
             <Route path="kanban" element={<Kanban />} />
-            <Route path="approvals" element={<Approvals />} />
             <Route path="workspace/:videoId" element={<Workspace />} />
             <Route path="channels" element={<Channels />} />
             <Route path="analytics" element={<Analytics />} />

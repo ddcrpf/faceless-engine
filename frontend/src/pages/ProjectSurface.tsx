@@ -1,131 +1,104 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import UnavailablePanel from '../components/project/UnavailablePanel'
+import { MessageSquare, RadioTower, Sparkles } from 'lucide-react'
+import { useParams } from 'react-router-dom'
+import { PlatformIcon, PlatformLabel } from '../components/brand/PlatformIcon'
+import { StreamSwitch } from '../components/controls/StreamSwitch'
+import { ContractInspector, ProjectWorkspaceShell } from '../components/project/ProjectWorkspaceShell'
+import { SignalRow } from '../components/signals/Signal'
+import { ActionButton, AwaitingContract, EmptyState, ErrorState, Section, SkeletonRows } from '../components/shell/States'
 import { api, Project, ProjectMember, ProjectStream } from '../lib/api'
 
 type Surface = 'overview' | 'planner' | 'composer' | 'analytics' | 'comments' | 'settings' | 'references'
 
-const surfaceDetails: Record<Surface, { eyebrow: string; title: string; description: string }> = {
-  overview: { eyebrow: 'Project overview', title: 'Control room', description: 'Account identity, stream permissions, and access for this workspace.' },
-  planner: { eyebrow: 'Content system', title: 'Planner', description: 'The schedule, production state, and decisions waiting on a human.' },
-  composer: { eyebrow: 'Content system', title: 'Composer', description: 'Turn an idea, reference, or upload into a bounded production brief.' },
-  analytics: { eyebrow: 'Performance', title: 'Analytics', description: 'Account and content signals, with source and freshness visible.' },
-  comments: { eyebrow: 'Community', title: 'Comments', description: 'A human-reviewed queue for drafted replies; nothing sends automatically.' },
-  references: { eyebrow: 'Creative system', title: 'References', description: 'External references and their editable, approval-gated lessons.' },
-  settings: { eyebrow: 'Creative system', title: 'Settings', description: 'Creative configuration and the streams this project may produce.' },
-}
-
 export default function ProjectSurface({ surface }: { surface: Surface }) {
   const { projectId } = useParams<{ projectId: string }>()
   const [project, setProject] = useState<Project | null>(null)
-  const [streams, setStreams] = useState<ProjectStream[]>([])
-  const [members, setMembers] = useState<ProjectMember[]>([])
-  const [error, setError] = useState<string | null>(null)
+  const [streams, setStreams] = useState<ProjectStream[] | null>(null)
+  const [members, setMembers] = useState<ProjectMember[] | null>(null)
+  const [error, setError] = useState<unknown>(null)
 
-  useEffect(() => {
+  function load() {
     if (!projectId) return
     setError(null)
-    Promise.all([api.project(projectId), api.projectStreams(projectId), api.projectMembers(projectId)])
-      .then(([nextProject, nextStreams, nextMembers]) => {
-        setProject(nextProject)
-        setStreams(nextStreams)
-        setMembers(nextMembers)
-      })
-      .catch(err => setError(String(err)))
-  }, [projectId])
+    void Promise.all([api.project(projectId), api.projectStreams(projectId), api.projectMembers(projectId)])
+      .then(([nextProject, nextStreams, nextMembers]) => { setProject(nextProject); setStreams(nextStreams); setMembers(nextMembers) })
+      .catch(setError)
+  }
 
-  if (error) return <div className="p-margin-page text-sm text-error">Could not load this project: {error}</div>
-  if (!project) return <div className="p-margin-page text-sm text-on-surface-variant">Loading project workspace…</div>
+  useEffect(load, [projectId])
+  if (error) return <div className="grain min-h-screen bg-background px-5 py-16 lg:px-8"><ErrorState error={error} onRetry={load} /></div>
+  if (!project || !streams || !members) return <div className="grain min-h-screen bg-background px-5 py-16 lg:px-8"><SkeletonRows rows={4} /></div>
 
-  const content = surface === 'overview'
-    ? <Overview project={project} streams={streams} members={members} />
-    : surface === 'settings'
-      ? <Settings project={project} streams={streams} onStreamsChange={setStreams} />
-      : <UncontractedSurface surface={surface} />
-
-  return <div className="p-margin-page mx-auto max-w-6xl space-y-8 pb-12"><ProjectHeader project={project} surface={surface} />{content}</div>
-}
-
-function ProjectHeader({ project, surface }: { project: Project; surface: Surface }) {
-  const details = surfaceDetails[surface]
-  return <header className="border-b border-outline-variant pb-7">
-    <Link to="/" className="font-mono text-[10px] uppercase tracking-[0.14em] text-outline hover:text-primary">All projects</Link>
-    <p className="mt-5 font-mono text-[10px] uppercase tracking-[0.14em] text-outline">{details.eyebrow}</p>
-    <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
-      <div><h1 className="font-display text-5xl text-ink sm:text-6xl">{details.title}</h1><p className="mt-3 text-sm text-on-surface-variant">{details.description}</p></div>
-      <div className="text-right"><p className="font-display text-2xl text-ink">{project.display_name}</p><p className="mt-1 text-xs capitalize text-on-surface-variant">{project.platform} · {project.status}</p></div>
-    </div>
-  </header>
+  const contracts = ['GET /api/projects/{id}', 'GET /api/projects/{id}/streams', 'GET /api/projects/{id}/members']
+  return <ProjectWorkspaceShell project={project} active={surface} inspector={<ContractInspector contracts={contracts} />}>
+    {surface === 'overview' ? <Overview project={project} streams={streams} members={members} /> : null}
+    {surface === 'settings' ? <Settings project={project} streams={streams} onStreamsChange={setStreams} /> : null}
+    {surface === 'planner' ? <Planner /> : null}
+    {surface === 'composer' ? <Composer /> : null}
+    {surface === 'analytics' ? <Analytics /> : null}
+    {surface === 'comments' ? <Comments /> : null}
+    {surface === 'references' ? <References /> : null}
+  </ProjectWorkspaceShell>
 }
 
 function Overview({ project, streams, members }: { project: Project; streams: ProjectStream[]; members: ProjectMember[] }) {
-  return <div className="space-y-10">
-    <Section title="Account identity"><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Info label="Platform" value={project.platform} /><Info label="Timezone" value={project.timezone} /><Info label="Monthly budget" value={project.monthly_budget_cents == null ? 'Not set' : `$${(project.monthly_budget_cents / 100).toFixed(2)}`} /><Info label="Status" value={project.status} /></div></Section>
-    <Section title="Enabled streams" aside="Live project contract"><StreamList projectId={project.id} streams={streams} onChange={() => undefined} readOnly /></Section>
-    <Section title="Access" aside="Live project contract">
-      {members.length === 0 ? <EmptyMessage>Data not available yet</EmptyMessage> : <ul className="divide-y divide-outline-variant border-y border-outline-variant">{members.map(member => <li key={member.user_id} className="flex flex-wrap items-center justify-between gap-3 py-4 text-sm"><span className="text-ink">{member.display_name ?? member.email}</span><span className="font-mono text-xs text-outline">joined {member.joined_at.slice(0, 10)}</span></li>)}</ul>}
-    </Section>
-    <section className="grid gap-4 lg:grid-cols-3">
-      <UnavailablePanel title="Daily metrics" endpoint="GET /api/projects/:id/analytics" detail="This panel intentionally carries no stand-in figures. It needs project-scoped metrics with a source and collection time." />
-      <UnavailablePanel title="Upcoming content" endpoint="GET /api/projects/:id/content" detail="The planner layout is ready, but the project content queue contract has not been implemented." />
-      <UnavailablePanel title="Comment backlog" endpoint="GET /api/projects/:id/comments" detail="Comment counts will appear here once the project-scoped inbox is available." />
-    </section>
-  </div>
+  return <>
+    <Section title="Account identity" className="border-t-0"><div className="grid gap-6 sm:grid-cols-3"><Field label="Platform"><PlatformLabel platform={project.platform} size={18} className="mt-2 text-base capitalize text-foreground" /></Field><Field label="Timezone">{project.timezone}</Field><Field label="Created">{project.created_at.slice(0, 10)}</Field></div></Section>
+    <Section title="Enabled streams"><StreamRows streams={streams} /></Section>
+    <Section title="Access">{members.length ? <ul>{members.map(member => <li key={member.user_id} className="hairline-b flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-4"><span className="text-sm text-foreground">{member.display_name ?? member.email}</span><span className="technical text-muted-foreground">joined {member.joined_at.slice(0, 10)}</span></li>)}</ul> : <EmptyState headline="No members listed." body="Project membership is available from the API, but this project has no member records." />}</Section>
+    <Section title="Waiting on you" aside={<span className="technical text-muted-foreground">Signal treatments, no live queue yet</span>}><SignalRow signals={[{ kind: 'approval', detail: 'Review approvals in Human gates' }, { kind: 'spend', detail: 'Estimates require a project contract' }, { kind: 'publish', detail: 'Publishing surfaces after a render decision' }, { kind: 'blocked', detail: 'Blockers appear with job state' }]} /></Section>
+    <Section title="Daily metrics"><AwaitingContract what="Account and content metrics with source and freshness" endpointNote="Needs a contract: metric value, source, collected_at" /></Section>
+    <Section title="Upcoming content & active production"><AwaitingContract what="The planner queue and running production jobs" endpointNote="Needs a contract: content items, states, scheduled time" /></Section>
+    <Section title="Comment backlog & budget"><AwaitingContract what="Unanswered comments and remaining budget for the period" endpointNote="Needs a contract: comment queue counts, budget cap, spend to date" /></Section>
+  </>
 }
 
-function Settings({ project, streams, onStreamsChange }: { project: Project; streams: ProjectStream[]; onStreamsChange: (streams: ProjectStream[]) => void }) {
-  return <div className="space-y-10">
-    <Section title="Enabled streams" aside="Live project contract"><StreamList projectId={project.id} streams={streams} onChange={onStreamsChange} /></Section>
-    <section className="grid gap-4 lg:grid-cols-2">
-      <UnavailablePanel title="Profile versions" endpoint="GET /api/projects/:id/profile-versions" detail="Creative rules will be versioned here once the profile contract is available." />
-      <UnavailablePanel title="Prompt templates" endpoint="GET /api/projects/:id/prompt-templates" detail="Templates are not shown as local drafts: edits must be saved to a real project contract." />
-      <UnavailablePanel title="Voice presets" endpoint="GET /api/projects/:id/voice-presets" detail="The current voice configuration is not exposed as project-scoped data yet." />
-      <UnavailablePanel title="Visual presets" endpoint="GET /api/projects/:id/visual-presets" detail="The current visual configuration is not exposed as project-scoped data yet." />
-    </section>
-  </div>
-}
-
-function StreamList({ projectId, streams, onChange, readOnly = false }: { projectId: string; streams: ProjectStream[]; onChange: (streams: ProjectStream[]) => void; readOnly?: boolean }) {
+function Settings({ project, streams, onStreamsChange }: { project: Project; streams: ProjectStream[]; onStreamsChange: (value: ProjectStream[]) => void }) {
   const [pendingKey, setPendingKey] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  async function toggle(stream: ProjectStream) {
-    setPendingKey(stream.key)
-    setError(null)
-    try {
-      const updated = await api.setStreamEnabled(projectId, stream.key, !stream.enabled)
-      onChange(streams.map(candidate => candidate.id === updated.id ? updated : candidate))
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      setPendingKey(null)
-    }
+  const [error, setError] = useState<unknown>(null)
+  async function setEnabled(stream: ProjectStream, enabled: boolean) {
+    setPendingKey(stream.key); setError(null)
+    try { const updated = await api.setStreamEnabled(project.id, stream.key, enabled); onStreamsChange(streams.map(item => item.id === updated.id ? updated : item)) } catch (nextError) { setError(nextError) } finally { setPendingKey(null) }
   }
-
-  if (streams.length === 0) return <EmptyMessage>Data not available yet</EmptyMessage>
-  return <div className="space-y-3"><ul className="grid gap-3 sm:grid-cols-2">{streams.map(stream => <li key={stream.id} className="flex items-center justify-between gap-4 rounded-xl border border-outline-variant bg-surface-container-lowest px-5 py-4"><div><p className="text-sm capitalize text-ink">{stream.key.replace(/_/g, ' ')}</p><p className="mt-1 font-mono text-[10px] uppercase tracking-wide text-outline">{stream.key}</p></div>{readOnly ? <span className="text-xs text-on-surface-variant">{stream.enabled ? 'Enabled' : 'Disabled'}</span> : <button type="button" onClick={() => void toggle(stream)} disabled={pendingKey === stream.key} className="desk-secondary-action px-3 py-2 text-xs disabled:opacity-50">{pendingKey === stream.key ? 'Saving…' : stream.enabled ? 'Disable' : 'Enable'}</button>}</li>)}</ul>{error && <p className="text-sm text-error">Could not update stream: {error}</p>}</div>
+  return <>
+    <Section title="Profile versions" className="border-t-0"><AwaitingContract what="Profile versions that capture creative rules at a point in time" endpointNote="Needs a contract: GET /api/projects/:id/profile-versions" /></Section>
+    <Section title="Prompt templates"><AwaitingContract what="Editable prompt templates, provider and model selection" endpointNote="Needs a contract: GET /api/projects/:id/prompt-templates" /></Section>
+    <Section title="Voice presets"><AwaitingContract what="Voice options and the default choice" endpointNote="Needs a contract: GET /api/projects/:id/voice-presets" /></Section>
+    <Section title="Visual presets"><AwaitingContract what="Visual options and the default choice" endpointNote="Needs a contract: GET /api/projects/:id/visual-presets" /></Section>
+    <Section title="Enabled streams"><StreamRows streams={streams} pendingKey={pendingKey} onToggle={setEnabled} />{error ? <div className="mt-6"><ErrorState error={error} /></div> : null}</Section>
+    <Section title="Budget & automation"><AwaitingContract what="The project budget, spend to date and automation policy" endpointNote="Needs a contract: GET and PATCH /api/projects/:id/settings" /></Section>
+  </>
 }
 
-function UncontractedSurface({ surface }: { surface: Exclude<Surface, 'overview' | 'settings'> }) {
-  const apiBySurface = {
-    planner: ['Planned content', 'GET /api/projects/:id/content'],
-    composer: ['New content', 'POST /api/projects/:id/content/estimate'],
-    analytics: ['Performance console', 'GET /api/projects/:id/analytics'],
-    comments: ['Comment queue', 'GET /api/projects/:id/comments'],
-    references: ['Reference library', 'GET /api/projects/:id/references'],
-  } as const
-  const [title, endpoint] = apiBySurface[surface]
-  return <div className="space-y-7"><section className="rounded-xl border border-outline-variant bg-surface-container-lowest p-5 sm:p-7"><div className="flex flex-wrap items-center justify-between gap-4 border-b border-outline-variant pb-5"><h2 className="font-display text-3xl text-ink">{title}</h2><button type="button" disabled className="desk-primary-action px-4 py-2 text-sm opacity-50">Action unavailable</button></div><div className="grid gap-3 py-6 sm:grid-cols-2 lg:grid-cols-3">{[1, 2, 3].map(index => <div key={index} className="min-h-28 rounded-lg border border-dashed border-outline-variant bg-surface-container p-4"><p className="font-mono text-[10px] uppercase tracking-[0.14em] text-outline">Project data</p><p className="mt-4 text-sm text-on-surface-variant">Data not available yet</p></div>)}</div></section><UnavailablePanel title={title} endpoint={endpoint} /></div>
+function Planner() {
+  return <><Section title="Planned content" className="border-t-0" aside={<ActionButton variant="primary" disabled>New content</ActionButton>}><AwaitingContract what="The calendar and list of content planned for this project" endpointNote="Needs a contract: GET /api/projects/:id/content" /></Section><Section title="Planner filters"><div className="grid gap-6 sm:grid-cols-2"><ContractField label="Stream" /><ContractField label="Status" /></div></Section></>
 }
 
-function Section({ title, aside, children }: { title: string; aside?: string; children: React.ReactNode }) {
-  return <section><div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-outline-variant pb-3"><h2 className="font-display text-3xl text-ink">{title}</h2>{aside && <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-outline">{aside}</span>}</div><div className="pt-5">{children}</div></section>
+function Composer() {
+  return <><Section title="Source" className="border-t-0"><div className="flex flex-wrap gap-2">{['Idea', 'Reference', 'Upload'].map(option => <button key={option} type="button" disabled className="key-cap rounded-[3px] px-4 py-3 text-left opacity-60"><span className="technical block text-muted-foreground">Requires content contract</span><span className="mt-1 block text-base text-foreground">{option}</span></button>)}</div><div className="mt-6"><AwaitingContract what="A source idea, reference, or upload for a new production brief" endpointNote="Needs a contract: POST /api/projects/:id/content" /></div></Section><Section title="Brief"><div className="grid gap-6 lg:grid-cols-2"><ContractField label="Working title" /><ContractField label="Stream" /><div className="lg:col-span-2"><ContractField label="Angle and beats" multiline /></div></div></Section><Section title="Presets"><AwaitingContract what="Creative, voice and visual presets used to estimate a brief" endpointNote="Needs a contract: GET /api/projects/:id/presets" /></Section><Section title="Before anything runs"><SignalRow signals={[{ kind: 'spend', detail: 'Run a real estimate before paid work' }, { kind: 'approval', detail: 'You approve each stage; nothing auto-runs' }, { kind: 'publish', detail: 'The connected account remains visible around publication' }]} /></Section></>
 }
 
-function Info({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-xl bg-surface-container p-5"><p className="text-xs uppercase tracking-wide text-outline">{label}</p><p className="mt-2 text-sm capitalize text-ink">{value}</p></div>
+function Analytics() {
+  return <><Section title="Performance console" icon={<RadioTower size={13} />} className="border-t-0"><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{['Reach', 'Views', 'Engagement', 'Retention', 'Follower change', 'Connection'].map(label => <div key={label} className="instrument-bay rounded-[3px] p-3"><p className="technical text-[10px] text-muted-foreground">{label}</p><div className="readout-glass mt-2.5 rounded-[2px] px-2.5 py-3"><p className="technical text-muted-foreground">No reading</p></div></div>)}</div><div className="mt-8"><AwaitingContract what="Project-scoped analytics, source attribution and freshness" endpointNote="Needs a contract: GET /api/projects/:id/analytics" /></div></Section></>
 }
 
-function EmptyMessage({ children }: { children: React.ReactNode }) {
-  return <div className="rounded-lg border border-dashed border-outline-variant px-5 py-6 text-sm text-on-surface-variant">{children}</div>
+function Comments() {
+  return <Section title="Comment queue" icon={<MessageSquare size={13} />} className="border-t-0"><AwaitingContract what="Comments with context, drafted replies and a human decision" endpointNote="Needs a contract: GET /api/projects/:id/comments" /></Section>
+}
+
+function References() {
+  return <><Section title="WhatsApp references" icon={<PlatformIcon platform="whatsapp" size={15} />} className="border-t-0"><AwaitingContract what="References, their source media and extracted lessons" endpointNote="Needs a contract: GET /api/projects/:id/references" /></Section><Section title="Apply to profile" icon={<Sparkles size={13} />}><div className="signal-strip border-l-signal-approval py-1"><p className="technical text-signal-approval">Needs approval</p><p className="mt-2 max-w-lg text-sm text-muted-foreground">Applying lessons updates the project profile version. This is public-facing and requires explicit approval.</p><p className="technical mt-3 text-muted-foreground">Disabled — apply has no backend contract</p></div></Section></>
+}
+
+function StreamRows({ streams, pendingKey, onToggle }: { streams: ProjectStream[]; pendingKey?: string | null; onToggle?: (stream: ProjectStream, enabled: boolean) => void }) {
+  if (!streams.length) return <EmptyState headline="No streams available." body="This platform has no configurable streams yet." />
+  return <ul className="grid gap-4 sm:grid-cols-2">{streams.map(stream => <li key={stream.key} className="signal-strip flex items-center justify-between gap-4 py-2" style={{ borderLeftColor: stream.enabled ? 'var(--signal-publish)' : 'var(--hairline)' }}><div className="min-w-0"><p className="flex items-center gap-2 text-base text-foreground"><PlatformIcon platform={stream.key.split('_')[0] ?? ''} size={15} /><span>{stream.key.replace(/_/g, ' ')}</span></p><p className="technical mt-1 text-muted-foreground">{stream.key}</p></div>{onToggle ? <StreamSwitch label={`${stream.key} stream`} checked={stream.enabled} pending={pendingKey === stream.key} onChange={enabled => onToggle(stream, enabled)} /> : <span className="technical text-muted-foreground">{stream.enabled ? 'On' : 'Off'}</span>}</li>)}</ul>
+}
+
+function ContractField({ label, multiline = false }: { label: string; multiline?: boolean }) {
+  return <label className="block"><span className="technical text-muted-foreground">{label}</span>{multiline ? <textarea disabled rows={4} placeholder="Not available from API" className="field-well mt-3 w-full resize-y px-4 py-3 text-base text-foreground placeholder:text-muted-foreground/60" /> : <input disabled placeholder="Not available from API" className="field-well mt-3 w-full px-4 py-3 text-base text-foreground placeholder:text-muted-foreground/60" />}</label>
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div><p className="technical text-muted-foreground">{label}</p><div className="mt-2 text-base text-foreground">{children}</div></div>
 }

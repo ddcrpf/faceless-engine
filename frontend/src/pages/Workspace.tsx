@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { Link, useParams, useNavigate } from 'react-router-dom'
 import TopNav from '../components/layout/TopNav'
 import StatusBadge from '../components/ui/StatusBadge'
 import AudioPlayer from '../components/ui/AudioPlayer'
@@ -24,7 +24,8 @@ async function tryAsset(videoId: string, assetKind: string): Promise<AssetResult
 }
 
 export default function Workspace() {
-  const { videoId } = useParams<{ videoId: string }>()
+  const { videoId, itemId, projectId } = useParams<{ videoId?: string; itemId?: string; projectId?: string }>()
+  const resolvedVideoId = videoId ?? itemId
   const navigate = useNavigate()
 
   const [video, setVideo] = useState<VideoSummary | null>(null)
@@ -34,16 +35,17 @@ export default function Workspace() {
   const [notFound, setNotFound] = useState(false)
 
   useEffect(() => {
-    if (!videoId) return
+    if (!resolvedVideoId) return
+    const id = resolvedVideoId
 
     async function load() {
       try {
         const [videos, render, audio] = await Promise.all([
           api.videos(),
-          tryAsset(videoId!, 'render'),
-          tryAsset(videoId!, 'voice'),
+          tryAsset(id, 'render'),
+          tryAsset(id, 'voice'),
         ])
-        const found = videos.find(v => v.id === videoId)
+        const found = videos.find(v => v.id === id)
         if (!found) {
           setNotFound(true)
         } else {
@@ -59,7 +61,7 @@ export default function Workspace() {
     }
 
     load()
-  }, [videoId])
+  }, [resolvedVideoId])
 
   if (loading) {
     return (
@@ -73,6 +75,23 @@ export default function Workspace() {
   }
 
   if (notFound || !video) {
+    if (projectId && itemId) {
+      return (
+        <div className="flex flex-col h-full">
+          <TopNav title="Content workspace" />
+          <div className="flex-1 px-margin-page py-stack-lg">
+            <div className="mx-auto max-w-3xl rounded-xl border border-outline-variant bg-surface-container-lowest p-8">
+              <p className="font-display text-3xl text-ink">Content data not available yet</p>
+              <p className="mt-3 text-sm leading-6 text-on-surface-variant">
+                This project-scoped content item cannot be resolved until the content workspace API is available.
+              </p>
+              <p className="mt-5 font-mono text-xs text-outline">Required API: GET /api/projects/:id/content/:itemId</p>
+              <Link to={`/p/${projectId}/planner`} className="mt-6 inline-block text-sm font-medium text-primary hover:underline">Back to planner</Link>
+            </div>
+          </div>
+        </div>
+      )
+    }
     return (
       <div className="flex flex-col h-full">
         <TopNav title="Workspace" />

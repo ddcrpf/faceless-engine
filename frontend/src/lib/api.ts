@@ -368,6 +368,10 @@ export const api = {
 
   // Projects
   listProjects: () => apiFetch<Project[]>('/api/projects'),
+  project: (projectId: string) => apiFetch<Project>(`/api/projects/${encodeURIComponent(projectId)}`),
+  projectMembers: (projectId: string) =>
+    apiFetch<ProjectMember[]>(`/api/projects/${encodeURIComponent(projectId)}/members`),
+  projectStreams: (projectId: string) => apiFetch<ProjectStream[]>(`/api/projects/${encodeURIComponent(projectId)}/streams`),
   createProject: (body: ProjectCreateRequest) =>
     apiFetch<Project>('/api/projects', {
       method: 'POST',
@@ -381,11 +385,14 @@ export const api = {
       body: JSON.stringify({ email }),
     }),
   setStreamEnabled: (projectId: string, key: ProjectStreamKey, enabled: boolean) =>
-    apiFetch<ProjectStream>(`/api/projects/${projectId}/streams/${key}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    }),
+    apiFetch<ProjectStream>(
+      `/api/projects/${encodeURIComponent(projectId)}/streams/${encodeURIComponent(key)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      },
+    ),
 
   // Board
   board: () => apiFetch<BoardCounts>('/api/board'),

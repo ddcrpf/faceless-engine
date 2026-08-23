@@ -48,6 +48,16 @@ function renderWorkspace() {
   )
 }
 
+function renderProjectContentWorkspace() {
+  return render(
+    <MemoryRouter initialEntries={['/p/project-1/content/content-1']}>
+      <Routes>
+        <Route path="/p/:projectId/content/:itemId" element={<Workspace />} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
+
 describe('Workspace render-asset states', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -85,5 +95,15 @@ describe('Workspace render-asset states', () => {
     expect(await screen.findAllByText('Asset exists but could not be loaded')).toHaveLength(2)
     expect(screen.queryByText('No render available yet')).not.toBeInTheDocument()
     expect(document.querySelector('video')).not.toBeInTheDocument()
+  })
+
+  it('labels an uncontracted project content item as unavailable', async () => {
+    apiMock.videos.mockResolvedValue([])
+    apiMock.asset.mockRejectedValue(new ApiError(404, '404: Asset not found'))
+    renderProjectContentWorkspace()
+
+    expect(await screen.findByText('Content data not available yet')).toBeInTheDocument()
+    expect(screen.getByText(/GET \/api\/projects\/:id\/content\/:itemId/)).toBeInTheDocument()
+    expect(screen.queryByText('Video not found')).not.toBeInTheDocument()
   })
 })

@@ -317,3 +317,22 @@ def test_item_overrun_does_not_affect_other_channels(tmp_db, channel):
     assert decision_ch1.reason_code == "budget.item_overrun"
     assert decision_ch2.allowed
     assert decision_ch2.reason_code is None
+
+
+def test_a_channel_over_budget_cannot_propose_a_batch(tmp_db, channel, fake_llm):
+    """The refusal has to land before the LLM call, or the check costs money
+    to perform."""
+    from engine.workers import topics as topics_worker
+
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=500))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=500.0)
+
+    with pytest.raises(budget.BudgetExceeded) as exc:
+        topics_worker.propose_batch(ch_id, n=3)
+
+    assert exc.value.decision.reason_code == "budget.monthly_exceeded"
+    assert fake_llm.calls == [], "spent money deciding it could not spend money"

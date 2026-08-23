@@ -199,3 +199,51 @@ def test_identity_compares_the_professional_account_id_not_the_app_scoped_id(con
     identity = _client(channel_id, service, transport).verify_identity()
 
     assert identity.account_id == ACCOUNT_ID
+
+
+def test_publish_returns_the_real_permalink_not_a_built_one(connected):
+    """Instagram's permalink uses a shortcode, not the media id.
+
+    The live Reel published as instagram.com/reel/DcXM5_6km4x/ while the
+    publication row stored instagram.com/reel/18136101949718148/ -- a link
+    built from the media id, which does not resolve. Reconciliation already
+    prefers the API's `permalink` field, so the recovery path was right and
+    the happy path was wrong.
+    """
+    channel_id, service = connected
+    transport = FakeInstagramTransport(ig_user_id=ACCOUNT_ID)
+    client = _client(channel_id, service, transport)
+    container_id = client.create_container(video_url="https://v/x.mp4", caption="c")
+    client.await_container(container_id, sleep=lambda _s: None)
+
+    reel = client.publish(container_id)
+
+    live = transport.recent_media(transport.ig_user_id)["data"][0]
+    assert reel.url == live["permalink"]
+    assert reel.platform_video_id not in reel.url, (
+        "url was rebuilt from the media id instead of read from the API"
+    )
+
+
+def test_a_failed_permalink_lookup_does_not_fail_a_live_publish(connected):
+    """By the time the URL is read, the Reel is already public.
+
+    Turning a lookup failure into a publish failure would mark a live post as
+    failed and invite a retry that duplicates it -- the exact outcome the
+    three-way outcome vocabulary exists to prevent.
+    """
+    channel_id, service = connected
+    transport = FakeInstagramTransport(ig_user_id=ACCOUNT_ID)
+    client = _client(channel_id, service, transport)
+    container_id = client.create_container(video_url="https://v/x.mp4", caption="c")
+    client.await_container(container_id, sleep=lambda _s: None)
+
+    def boom(_media_id):
+        raise RuntimeError("graph api unavailable")
+
+    transport.media = boom
+
+    reel = client.publish(container_id)
+
+    assert reel.platform_video_id
+    assert reel.url.endswith(f"/{reel.platform_video_id}/"), "expected the fallback"

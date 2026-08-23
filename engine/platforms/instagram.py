@@ -156,10 +156,24 @@ class InstagramClient:
         media_id = str(raw.get("id", ""))
         if not media_id:
             raise PublishDefinitelyRejected("instagram returned no media id")
-        return PublishedReel(
-            platform_video_id=media_id,
-            url=f"https://www.instagram.com/reel/{media_id}/",
-        )
+        return PublishedReel(platform_video_id=media_id, url=self._permalink(media_id))
+
+    def _permalink(self, media_id: str) -> str:
+        """The canonical URL, read from the API rather than assembled.
+
+        A permalink carries a shortcode: media 18136101949718148 lives at
+        /reel/DcXM5_6km4x/, so a URL built from the id does not resolve.
+
+        Best-effort by design. The Reel is already public by the time this
+        runs, so a failed lookup must not turn a successful publish into a
+        failure -- fall back to the built URL, which is wrong but harmless,
+        and let reconciliation correct it from the media listing.
+        """
+        try:
+            permalink = str(self._transport.media(media_id).get("permalink", ""))
+        except Exception:  # noqa: BLE001 - never fail an already-live publish
+            permalink = ""
+        return permalink or f"https://www.instagram.com/reel/{media_id}/"
 
     def find_recent_media(self, limit: int = 25) -> list[dict]:
         """Recovery aid: the media listing is how a lost publish is resolved."""

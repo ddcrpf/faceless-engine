@@ -81,6 +81,8 @@ class InstagramTransport(Protocol):
 
     def publish(self, ig_user_id: str, *, creation_id: str) -> dict: ...
 
+    def media(self, media_id: str) -> dict: ...
+
     def recent_media(self, ig_user_id: str, *, limit: int = 25) -> dict: ...
 
 
@@ -194,10 +196,15 @@ class FakeInstagramTransport:
             raise PublishDefinitelyRejected(f"container is {status.value}")
 
         media_id = f"media-{next(self._ids)}"
+        # A permalink carries a shortcode, not the media id: the live Reel
+        # 18136101949718148 published at /reel/DcXM5_6km4x/. Deriving one from
+        # the other here would encode the assumption that produced a stored
+        # link that does not resolve.
+        shortcode = f"Sc{next(self._ids)}xYz"
         self._media.insert(0, {
             "id": media_id,
             "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
-            "permalink": f"https://www.instagram.com/reel/{media_id}/",
+            "permalink": f"https://www.instagram.com/reel/{shortcode}/",
         })
         container["status"] = ContainerStatus.PUBLISHED
 
@@ -205,6 +212,13 @@ class FakeInstagramTransport:
             # The post exists; the caller will never see this id.
             raise PublishOutcomeUnknown("publish response was lost")
         return {"id": media_id}
+
+    def media(self, media_id: str) -> dict:
+        self.calls.append(("media", media_id))
+        for item in self._media:
+            if item["id"] == media_id:
+                return {"id": media_id, "permalink": item["permalink"]}
+        raise PublishDefinitelyRejected("no such media")
 
     def recent_media(self, ig_user_id: str, *, limit: int = 25) -> dict:
         self.calls.append(("recent_media", ig_user_id))
@@ -274,6 +288,9 @@ class GraphTransport:
 
     def publish(self, ig_user_id: str, *, creation_id: str) -> dict:
         return self._request("POST", f"{ig_user_id}/media_publish", creation_id=creation_id)
+
+    def media(self, media_id: str) -> dict:
+        return self._request("GET", media_id, fields="id,permalink")
 
     def recent_media(self, ig_user_id: str, *, limit: int = 25) -> dict:
         return self._request(

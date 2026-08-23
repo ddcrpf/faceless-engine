@@ -12,8 +12,10 @@ a fixed per-video seed derived from video_id.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import tempfile
+import time
 from pathlib import Path
 
 import requests
@@ -27,6 +29,8 @@ from engine.db import tx
 from engine.pipeline import WorkClaim, renew_lease, transition, worker
 from engine.renderers.base import CaptionWord
 from engine.states import State
+
+log = logging.getLogger(__name__)
 
 _REPLICATE_MODEL = "https://api.replicate.com/v1/models/black-forest-labs/flux-1.1-pro/predictions"
 # Flux 1.1 Pro on Replicate: ~$0.055 per image
@@ -47,8 +51,14 @@ def _video_seed(video_id: str) -> int:
     return int(hashlib.md5(video_id.encode()).hexdigest()[:8], 16)
 
 
-def _generate_image(prompt: str, negative: str, seed: int) -> bytes:
-    resp = requests.post(
+#: A rate limit is a wait, not a verdict. Bounded so a genuine outage still
+#: fails the attempt rather than holding the lease open indefinitely.
+IMAGE_ATTEMPTS = 5
+IMAGE_BACKOFF_S = 20.0
+
+
+def _post_prediction(prompt: str, seed: int):
+    return requests.post(
         _REPLICATE_MODEL,
         headers={
             "Authorization": f"Bearer {_replicate_key()}",
@@ -66,6 +76,21 @@ def _generate_image(prompt: str, negative: str, seed: int) -> bytes:
         },
         timeout=120,
     )
+
+
+def _generate_image(prompt: str, negative: str, seed: int) -> bytes:
+    for attempt in range(IMAGE_ATTEMPTS):
+        resp = _post_prediction(prompt, seed)
+        if resp.status_code != 429:
+            break
+        if attempt == IMAGE_ATTEMPTS - 1:
+            break
+        # Replicate throttles a burst of predictions. Retrying immediately
+        # just trips it again, and failing the whole pass throws away every
+        # image already paid for, because a retry re-plans from shot zero.
+        log.warning("replicate rate limited; retry %d in %.0fs", attempt + 1,
+                    IMAGE_BACKOFF_S * (attempt + 1))
+        time.sleep(IMAGE_BACKOFF_S * (attempt + 1))
     resp.raise_for_status()
     data = resp.json()
     image_url = data["output"]

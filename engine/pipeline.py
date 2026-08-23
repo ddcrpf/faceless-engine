@@ -493,6 +493,43 @@ def _sweep_exhausted(conn) -> int:
     return len(stuck)
 
 
+def _sweep_over_ceiling(conn) -> None:
+    """Hold videos whose spend has passed the item ceiling.
+
+    MAX_ATTEMPTS bounds how many times an item is retried; this bounds how much
+    those retries may cost. A failing item that has already spent more than an
+    item is worth stops being retried and waits for a human instead -- nothing
+    is stranded, because an item that keeps failing was not going to finish.
+
+    The insert-and-dedupe for the overrun row itself lives in
+    `cost.detect_item_overrun`, not here -- two copies of that logic would
+    drift. This sweep only decides which videos are over and stops them being
+    claimed; `detect_item_overrun` is the single place that records why.
+    """
+    from engine import budget as budget_mod
+    from engine import cost as cost_mod
+
+    v = schema.videos
+    candidates = conn.execute(
+        select(v.c.id, v.c.channel_id, v.c.cost_cents).where(
+            v.c.state.in_([s.value for s in WORKER_STATES]),
+            v.c.hold_reason.is_(None),
+        )
+    ).all()
+
+    for row in candidates:
+        limits = budget_mod.resolve_limits(conn, row.channel_id)
+        if round(row.cost_cents or 0) < limits.item_cents:
+            continue
+        conn.execute(
+            v.update().where(v.c.id == row.id).values(
+                hold_reason=budget_mod.ITEM_OVERRUN, held_at=_now(),
+                updated_at=_now(),
+            )
+        )
+        cost_mod.detect_item_overrun(conn, channel_id=row.channel_id, video_id=row.id)
+
+
 def claim(
     conn,
     limit: int = 5,
@@ -510,6 +547,7 @@ def claim(
     can produce work; draft, paused, and archived channels remain isolated.
     """
     _sweep_exhausted(conn)
+    _sweep_over_ceiling(conn)
 
     v, c = schema.videos, schema.channels
     claimable_states = WORK_CLASS_STATES[work_class] if work_class else WORKER_STATES

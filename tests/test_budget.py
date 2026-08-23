@@ -555,3 +555,36 @@ def test_acknowledging_is_the_escape_hatch_that_lets_work_resume(tmp_db, channel
 
     assert before.allowed is False
     assert after.allowed is True
+
+
+def test_a_video_past_its_ceiling_is_not_retried(tmp_db, channel, monkeypatch):
+    """MAX_ATTEMPTS counts attempts, not money. Three fact-check attempts at
+    ~90c each cost far more than three cheap ones, and the counter cannot
+    tell the difference."""
+    from engine import pipeline
+    from engine.states import WorkClass
+
+    monkeypatch.setenv("BUDGET_DEFAULT_ITEM_CENTS", "200")
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="fact_checking",
+            form_key="f", attempts=2,
+        ))
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="factcheck",
+                    provider="anthropic", cents=270.0)
+
+    with tmp_db.tx() as conn:
+        claims = pipeline.claim(conn, limit=5, leased_by="t",
+                                 work_class=WorkClass.FAST)
+
+    assert [c.video_id for c in claims] == [], "kept retrying a video past its ceiling"
+
+    with tmp_db.tx() as conn:
+        hold = conn.execute(
+            select(schema.videos.c.hold_reason).where(schema.videos.c.id == "v1")
+        ).scalar_one()
+    assert hold == "budget.item_overrun"

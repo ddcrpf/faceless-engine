@@ -106,6 +106,57 @@ def record(
             .values(cost_cents=func.coalesce(v.c.cost_cents, 0.0) + float(cents))
         )
 
+    detect_item_overrun(conn, channel_id=channel_id, video_id=video_id)
+
+
+def detect_item_overrun(conn, *, channel_id: str, video_id: str | None) -> None:
+    """Flag a video that has cost more than an item is supposed to.
+
+    Detection, not prevention: by the time a cost row exists the provider has
+    already been paid. It deliberately does not raise -- the caller is usually
+    mid-transaction committing the artifact this money bought, and aborting
+    that would lose the artifact while keeping the charge.
+
+    Channel-level spend is not checked here. That is `may_start_work`'s job,
+    asked before work starts rather than after it has been billed.
+
+    Public (not `_`-prefixed) so `pipeline.py`'s own spend paths can call the
+    same insert-and-dedupe logic instead of re-implementing it.
+    """
+    if video_id is None:
+        return
+
+    try:
+        # engine.budget imports engine.cost, so importing it at module scope
+        # here would be a cycle. Deferred to call time instead.
+        from engine import budget as budget_mod
+
+        limits = budget_mod.resolve_limits(conn, channel_id)
+        spent = round(video_total(conn, video_id))
+        if spent < limits.item_cents:
+            return
+
+        o = schema.budget_overruns
+        already = conn.execute(
+            select(o.c.id).where(o.c.video_id == video_id, o.c.kind == "item").limit(1)
+        ).first()
+        if already is not None:
+            return
+
+        log.warning(
+            "item overrun: %s spent %dc against a %dc ceiling", video_id, spent,
+            limits.item_cents,
+        )
+        conn.execute(
+            o.insert().values(
+                channel_id=channel_id, video_id=video_id, kind="item",
+                limit_cents=limits.item_cents, spent_cents=spent,
+            )
+        )
+    except Exception:  # noqa: BLE001 - detection must never cost the caller their commit
+        log.exception("item overrun detection failed for video %s; spend was still recorded",
+                       video_id)
+
 
 def video_total(conn, video_id: str) -> float:
     """Sum the ledger for one video. The authority; videos.cost_cents is a cache."""

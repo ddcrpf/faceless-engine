@@ -385,3 +385,61 @@ def test_gate2_approval_is_unaffected_by_budget(tmp_db, channel, fake_llm):
                     cents=500.0)
 
     assert pipeline.gate_action(vid, "approve") == State.SCRIPT_APPROVED
+
+
+# --------------------------------------------------------------------------
+# Item overrun detection: cost.record() observes, never prevents
+# --------------------------------------------------------------------------
+
+
+def test_an_item_over_its_ceiling_writes_one_overrun(tmp_db, channel, monkeypatch):
+    monkeypatch.setenv("BUDGET_DEFAULT_ITEM_CENTS", "200")
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="scripting", form_key="f",
+        ))
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="script",
+                    provider="anthropic", cents=150.0)
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="factcheck",
+                    provider="anthropic", cents=120.0)
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="voice",
+                    provider="elevenlabs", cents=30.0)
+        rows = conn.execute(select(schema.budget_overruns)).all()
+
+    assert len(rows) == 1, "a second breach must not write a second row"
+    assert rows[0].video_id == "v1"
+    assert rows[0].kind == "item"
+    assert rows[0].limit_cents == 200
+    assert rows[0].spent_cents == 270
+
+
+def test_detection_never_aborts_the_spending_transaction(tmp_db, channel, monkeypatch):
+    """The artifact the money just bought must still commit.
+
+    Raising here would roll back the asset row while the provider keeps the
+    payment -- spend with nothing to show for it.
+    """
+    monkeypatch.setenv("BUDGET_DEFAULT_ITEM_CENTS", "10")
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="voicing", form_key="f",
+        ))
+        conn.execute(schema.assets.insert().values(
+            video_id="v1", kind="voice", uri="s3://b/v.mp3", provider="elevenlabs",
+        ))
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="voice",
+                    provider="elevenlabs", cents=900.0)
+
+    with tmp_db.tx() as conn:
+        asset = conn.execute(
+            select(schema.assets.c.id).where(schema.assets.c.video_id == "v1")
+        ).first()
+    assert asset is not None, "the artifact was rolled back by its own detector"

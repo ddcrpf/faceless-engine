@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import select
 
 from engine import budget, cost, schema
+from engine.pipeline import ChannelHoldRequired
 
 
 def test_budget_overruns_records_the_limit_it_tripped_on(tmp_db, channel):
@@ -165,3 +167,88 @@ def test_month_to_date_handles_negative_offset_timezones(tmp_db, channel):
         spent = budget.month_to_date_cents(conn, ch_id, now=now)
 
     assert spent == 0
+
+
+def test_work_is_allowed_under_the_limit(tmp_db, channel):
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=1000))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=300.0)
+        decision = budget.may_start_work(conn, ch_id)
+
+    assert decision.allowed
+    assert decision.reason_code is None
+
+
+def test_work_is_denied_at_the_limit(tmp_db, channel):
+    """At, not merely over: a limit that is reached is spent."""
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=1000))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=1000.0)
+        decision = budget.may_start_work(conn, ch_id)
+
+    assert not decision.allowed
+    assert decision.reason_code == "budget.monthly_exceeded"
+    assert decision.spent_cents == 1000
+    assert decision.limit_cents == 1000
+
+
+def test_an_unacknowledged_item_overrun_denies_new_work(tmp_db, channel):
+    """The blast radius of a runaway item is that item, not the next ten."""
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=100000))
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id=ch_id, video_id=None, kind="item",
+            limit_cents=800, spent_cents=3070,
+        ))
+        decision = budget.may_start_work(conn, ch_id)
+
+    assert not decision.allowed
+    assert decision.reason_code == "budget.item_overrun"
+
+
+def test_an_acknowledged_overrun_does_not_deny_work(tmp_db, channel):
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=100000))
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id=ch_id, video_id=None, kind="item",
+            limit_cents=800, spent_cents=3070,
+            acknowledged_at=dt.datetime.now(dt.timezone.utc),
+        ))
+        decision = budget.may_start_work(conn, ch_id)
+
+    assert decision.allowed
+
+
+def test_budget_is_an_allowlisted_hold_prefix():
+    """tick() already holds without burning a retry attempt; the reason code
+    just has to be one it will accept."""
+    hold = ChannelHoldRequired("ch1", "budget.monthly_exceeded")
+    assert hold.reason_code == "budget.monthly_exceeded"
+
+    with pytest.raises(ValueError):
+        ChannelHoldRequired("ch1", "made.up.prefix")
+
+
+def test_budget_exceeded_exception_round_trips():
+    """BudgetExceeded carries the decision that refused it."""
+    decision = budget.Decision(
+        allowed=False,
+        reason_code="budget.monthly_exceeded",
+        spent_cents=5000,
+        limit_cents=5000,
+    )
+    exc = budget.BudgetExceeded(decision)
+
+    assert exc.decision is decision
+    assert "5000c" in str(exc)
+    assert "budget.monthly_exceeded" in str(exc)

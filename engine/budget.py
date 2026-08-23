@@ -104,3 +104,56 @@ def month_to_date_cents(conn, channel_id: str, *, now: dt.datetime | None = None
     # compares correctly. This matters: budgets authorize spending.
     since_utc = since.astimezone(dt.timezone.utc)
     return round(cost.channel_total(conn, channel_id, since=since_utc))
+
+
+MONTHLY_EXCEEDED = "budget.monthly_exceeded"
+ITEM_OVERRUN = "budget.item_overrun"
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    reason_code: str | None
+    spent_cents: int
+    limit_cents: int
+
+
+class BudgetExceeded(RuntimeError):
+    """This channel may not start new work. Carries the numbers that refused."""
+
+    def __init__(self, decision: Decision):
+        self.decision = decision
+        super().__init__(
+            f"{decision.reason_code}: spent {decision.spent_cents}c "
+            f"of {decision.limit_cents}c"
+        )
+
+
+def may_start_work(conn, channel_id: str, *, now: dt.datetime | None = None) -> Decision:
+    """May this channel begin work that will cost money?
+
+    Two ways to be denied. The month's budget is spent, or an item overran its
+    ceiling and nobody has looked at it yet. The second is what keeps a defect
+    from costing a week of videos instead of one: the breaching item is allowed
+    to finish, but nothing new starts until a human acknowledges it.
+    """
+    limits = resolve_limits(conn, channel_id)
+    spent = month_to_date_cents(conn, channel_id, now=now)
+
+    if spent >= limits.monthly_cents:
+        return Decision(False, MONTHLY_EXCEEDED, spent, limits.monthly_cents)
+
+    o = schema.budget_overruns
+    open_overrun = conn.execute(
+        select(o.c.limit_cents, o.c.spent_cents).where(
+            o.c.channel_id == channel_id,
+            o.c.acknowledged_at.is_(None),
+        ).limit(1)
+    ).first()
+    if open_overrun is not None:
+        return Decision(
+            False, ITEM_OVERRUN,
+            int(open_overrun.spent_cents), int(open_overrun.limit_cents),
+        )
+
+    return Decision(True, None, spent, limits.monthly_cents)

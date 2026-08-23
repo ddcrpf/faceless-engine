@@ -532,3 +532,26 @@ def test_acknowledging_does_not_touch_credential_holds(tmp_db, channel):
         ).scalar_one()
 
     assert held == "credential.identity_mismatch"
+
+
+def test_acknowledging_is_the_escape_hatch_that_lets_work_resume(tmp_db, channel):
+    """The property this task exists to deliver: a channel stuck behind a budget
+    hold can actually resume, exercised through the write path that ships,
+    not by stamping acknowledged_at with a raw insert."""
+    from engine import budget_ops
+
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=100000))
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id=ch_id, video_id=None, kind="item",
+            limit_cents=800, spent_cents=3070,
+        ))
+
+        before = budget.may_start_work(conn, ch_id)
+        budget_ops.acknowledge(conn, ch_id, user_id="dev-user")
+        after = budget.may_start_work(conn, ch_id)
+
+    assert before.allowed is False
+    assert after.allowed is True

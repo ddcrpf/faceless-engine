@@ -49,7 +49,7 @@ class LeaseLost(RuntimeError):
 
 class ChannelHoldRequired(RuntimeError):
     def __init__(self, channel_id: str, reason_code: str):
-        if not reason_code.startswith(("credential.", "publication.")):
+        if not reason_code.startswith(("budget.", "credential.", "publication.")):
             raise ValueError("channel hold reason must use an allowlisted prefix")
         self.channel_id = channel_id
         self.reason_code = reason_code
@@ -298,6 +298,22 @@ def gate_action(video_id: str, action: str, *, note: str | None = None,
             else:
                 raise ValueError(f"action {action!r} invalid at {src.value}")
 
+        # Gate 1 approval is where a topic becomes a video that will cost
+        # money. Every later gate is on work already paid for, and refusing
+        # there would strand it.
+        if dst is State.TOPIC_APPROVED:
+            # Function-local: engine.budget imports engine.cost, which imports
+            # engine.schema; a module-level import here would cycle with
+            # modules that import pipeline.
+            from engine import budget as budget_mod
+
+            channel_id = conn.execute(
+                select(v.c.channel_id).where(v.c.id == video_id)
+            ).scalar_one()
+            decision = budget_mod.may_start_work(conn, channel_id)
+            if not decision.allowed:
+                raise budget_mod.BudgetExceeded(decision)
+
         # A human edit at Gate 2 is a new immutable script version, and it is the
         # single most valuable artifact this system produces.
         if edited_script and src is State.SCRIPT_REVIEW:
@@ -477,6 +493,52 @@ def _sweep_exhausted(conn) -> int:
     return len(stuck)
 
 
+def _sweep_over_ceiling(conn) -> None:
+    """Hold videos whose spend has passed the item ceiling.
+
+    MAX_ATTEMPTS bounds how many times an item is retried; this bounds how much
+    those retries may cost. A failing item that has already spent more than an
+    item is worth stops being retried and waits for a human instead -- nothing
+    is stranded, because an item that keeps failing was not going to finish.
+
+    The insert-and-dedupe for the overrun row itself lives in
+    `cost.detect_item_overrun`, not here -- two copies of that logic would
+    drift. This sweep only decides which videos are over and stops them being
+    claimed; `detect_item_overrun` is the single place that records why.
+    """
+    from engine import budget as budget_mod
+    from engine import cost as cost_mod
+
+    v, o = schema.videos, schema.budget_overruns
+    candidates = conn.execute(
+        select(v.c.id, v.c.channel_id, v.c.cost_cents).where(
+            v.c.state.in_([s.value for s in WORKER_STATES]),
+            v.c.hold_reason.is_(None),
+            v.c.attempts > 0,
+            or_(v.c.lease_expires_at.is_(None), v.c.lease_expires_at <= _now()),
+            ~select(o.c.id)
+            .where(
+                o.c.video_id == v.c.id,
+                o.c.kind == "item",
+                o.c.acknowledged_at.isnot(None),
+            )
+            .exists(),
+        )
+    ).all()
+
+    for row in candidates:
+        limits = budget_mod.resolve_limits(conn, row.channel_id)
+        if round(row.cost_cents or 0) < limits.item_cents:
+            continue
+        conn.execute(
+            v.update().where(v.c.id == row.id).values(
+                hold_reason=budget_mod.ITEM_OVERRUN, held_at=_now(),
+                updated_at=_now(),
+            )
+        )
+        cost_mod.detect_item_overrun(conn, channel_id=row.channel_id, video_id=row.id)
+
+
 def claim(
     conn,
     limit: int = 5,
@@ -494,6 +556,7 @@ def claim(
     can produce work; draft, paused, and archived channels remain isolated.
     """
     _sweep_exhausted(conn)
+    _sweep_over_ceiling(conn)
 
     v, c = schema.videos, schema.channels
     claimable_states = WORK_CLASS_STATES[work_class] if work_class else WORKER_STATES

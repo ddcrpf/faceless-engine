@@ -640,6 +640,37 @@ cost_events = Table(
     _ts("created_at", nullable=False, default=_now, index=True),
 )
 
+BUDGET_OVERRUN_KINDS = ("item", "monthly")
+
+# Overruns are events, not state. A row here says "on this date, this limit
+# was already exceeded" -- it is not a live comparison, which is why
+# limit_cents is stored rather than resolved on read.
+budget_overruns = Table(
+    "budget_overruns",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("channel_id", String, ForeignKey("channels.id"), nullable=False, index=True),
+    Column("video_id", String, ForeignKey("videos.id"), index=True),
+    Column("kind", String, nullable=False),
+    Column("limit_cents", Integer, nullable=False),
+    Column("spent_cents", Integer, nullable=False),
+    _ts("detected_at", nullable=False, default=_now),
+    _ts("acknowledged_at"),
+    Column("acknowledged_by", String, ForeignKey("users.id")),
+    CheckConstraint(_in_list("kind", BUDGET_OVERRUN_KINDS), name="ck_budget_overrun_kind"),
+)
+
+# A detector can run in both the worker transaction and the claim sweep. The
+# partial key leaves monthly events unrestricted while making an item breach a
+# single immutable event per video.
+Index(
+    "uq_budget_overrun_item_video",
+    budget_overruns.c.video_id,
+    unique=True,
+    sqlite_where=budget_overruns.c.kind == "item",
+    postgresql_where=budget_overruns.c.kind == "item",
+)
+
 # Ops/health view.
 worker_runs = Table(
     "worker_runs",

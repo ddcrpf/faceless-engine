@@ -217,3 +217,50 @@ def test_channel_cannot_be_attached_to_an_unknown_project(client):
 
     assert response.status_code == 404
     assert client.get("/api/channels").json() == []
+
+
+def test_acknowledge_budget_clears_the_open_overrun(client):
+    """200, the shape callers get, and the overrun is actually stamped --
+    not just bookkeeping asserted through a raw insert."""
+    from engine import db, schema
+    from tests.conftest import own_channel
+
+    with db.tx() as conn:
+        conn.execute(schema.channels.insert().values(
+            id="hist-en", display_name="History EN", niche_key="history-animation",
+            platform_accounts={}, status="ready",
+        ))
+        own_channel(conn, "hist-en")
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id="hist-en", video_id=None, kind="monthly",
+            limit_cents=5000, spent_cents=5200,
+        ))
+
+    response = client.post("/api/channels/hist-en/budget/acknowledge")
+
+    assert response.status_code == 200
+    assert response.json() == {"acknowledged": 1}
+
+    from sqlalchemy import select
+    with db.tx() as conn:
+        row = conn.execute(select(schema.budget_overruns)).one()
+    assert row.acknowledged_at is not None
+
+
+def test_acknowledge_budget_404s_for_a_channel_the_user_cannot_see(client):
+    """This project answers 404 and never 403 -- a user who cannot see a
+    channel must not learn it exists. The channel genuinely exists, owned by
+    someone else, so this fails if the authorization check is ever removed."""
+    from engine import db, schema
+    from tests.conftest import own_channel
+
+    with db.tx() as conn:
+        conn.execute(schema.channels.insert().values(
+            id="someone-elses", display_name="Not Yours", niche_key="history-animation",
+            platform_accounts={}, status="ready",
+        ))
+        own_channel(conn, "someone-elses", user_id="someone-else")
+
+    response = client.post("/api/channels/someone-elses/budget/acknowledge")
+
+    assert response.status_code == 404

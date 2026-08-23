@@ -246,6 +246,29 @@ def test_gate_action_approve_topic(seeded_channel):
     assert state == State.TOPIC_APPROVED.value
 
 
+def test_gate1_budget_denial_is_a_conflict(seeded_channel):
+    c, channel_id = seeded_channel
+    from engine import cost, db
+
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(
+            schema.channels.update()
+            .where(schema.channels.c.id == channel_id)
+            .values(monthly_budget_cents=100)
+        )
+        cost.record(conn, channel_id=channel_id, kind="script", provider="anthropic", cents=100.0)
+
+    resp = c.post(f"/api/videos/{video_id}/gate-action", json={"action": "approve"})
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == {
+        "reason_code": "budget.monthly_exceeded",
+        "spent_cents": 100,
+        "limit_cents": 100,
+    }
+
+
 def test_gate_action_wrong_state_400(seeded_channel):
     c, channel_id = seeded_channel
     from engine import db
@@ -538,9 +561,13 @@ def test_password_login_is_not_available(tmp_path, monkeypatch):
 
     from api.app import app
     try:
-        with TestClient(app, raise_server_exceptions=True) as c:
-            resp = c.post("/api/auth/login", json={"password": "secret"})
-            assert resp.status_code == 405
+        # Assert on the route table, not on a status code. The SPA catch-all
+        # (@app.get("/{full_path:path}")) is registered only when frontend/dist
+        # exists, and it turns this POST into a 405 when the frontend happens to
+        # be built and a 404 when it does not -- so a status assertion passes or
+        # fails depending on whether someone has run `npm run build`.
+        paths = {getattr(route, "path", None) for route in app.routes}
+        assert "/api/auth/login" not in paths
     finally:
         db.reset_engine()
 

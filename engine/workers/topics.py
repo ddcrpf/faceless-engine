@@ -13,6 +13,7 @@ import uuid
 
 from sqlalchemy import desc, select
 
+from engine import budget as budget_mod
 from engine import cost, prompts, schema
 from engine import llm as llm_mod
 from engine import niche as niche_mod
@@ -46,6 +47,13 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
     `embed` is injected so this runs in tests without an embeddings provider.
     In prod, swap the storage for a pgvector column and do the dedupe in SQL.
     """
+    # Before anything else, including resolving config: a batch is itself a
+    # paid call and the start of a week of downstream spend.
+    with tx() as conn:
+        decision = budget_mod.may_start_work(conn, channel_id)
+    if not decision.allowed:
+        raise budget_mod.BudgetExceeded(decision)
+
     llm = llm or llm_mod.default()
     cfg = niche_mod.for_channel(channel_id)
     cfg_version_id = niche_mod.snapshot(cfg)

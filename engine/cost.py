@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from engine import schema
 from engine.llm import WEB_SEARCH_CENTS
@@ -153,7 +154,25 @@ def detect_item_overrun(conn, *, channel_id: str, video_id: str | None) -> None:
                 limit_cents=limits.item_cents, spent_cents=spent,
             )
         )
-    except Exception:  # noqa: BLE001 - detection must never cost the caller their commit
+    except SQLAlchemyError:
+        # A failure to detect must not destroy the artifact the caller is
+        # mid-transaction committing -- e.g. a channel row that vanished
+        # under us surfaces here as NoResultFound from resolve_limits'
+        # `.one()`. Narrowed to SQLAlchemyError on purpose: a TypeError or
+        # AttributeError is a bug in this function, not a detection failure,
+        # and should fail CI loudly rather than log at ERROR forever in prod.
+        #
+        # This does NOT make the function safe against a failed database
+        # STATEMENT on Postgres: a failed INSERT/UPDATE poisons the
+        # connection there, and every later statement (including the
+        # caller's own COMMIT) raises "current transaction is aborted"
+        # regardless of this except catching the Python-side exception. It
+        # is unreachable today only because channel_id/video_id were already
+        # validated by the cost_events insert earlier in this same
+        # transaction, and kind="item" is a hardcoded valid literal. SQLite,
+        # which is all `make test` runs against, never poisons the
+        # connection on a failed statement, so no test here can exercise
+        # that hazard.
         log.exception("item overrun detection failed for video %s; spend was still recorded",
                        video_id)
 

@@ -80,7 +80,12 @@ def _sync_project_connection(conn, *, channel_id: str, platform: str) -> None:
 
 
 def project_connection_summaries(conn, project_ids) -> dict[str, dict]:
-    """Return a non-secret connection summary for each requested project."""
+    """Return a non-secret connection summary for each requested project.
+
+    Credential imports predate the projection table. Reading the credential's
+    safe metadata keeps existing connected accounts visible while later
+    lifecycle operations populate the projection permanently.
+    """
     ids = list(project_ids)
     if not ids:
         return {}
@@ -99,6 +104,29 @@ def project_connection_summaries(conn, project_ids) -> dict[str, dict]:
             "account_handle": row.handle,
             "verified_at": _iso(row.verified_at),
             "expires_at": metadata.get("expires_at"),
+        }
+    credential_rows = conn.execute(
+        select(schema.channels.c.project_id, schema.channel_credentials)
+        .select_from(
+            schema.channels.join(
+                schema.channel_credentials,
+                schema.channel_credentials.c.channel_id == schema.channels.c.id,
+            )
+        )
+        .where(schema.channels.c.project_id.in_(ids))
+        .order_by(schema.channel_credentials.c.updated_at.desc())
+    ).all()
+    for row in credential_rows:
+        if row.project_id in summaries:
+            continue
+        metadata = dict(row.metadata or {})
+        summaries[row.project_id] = {
+            "platform": row.platform,
+            "status": row.status,
+            "account_id": metadata.get("account_id"),
+            "account_handle": metadata.get("account_handle") or None,
+            "verified_at": _iso(row.verified_at),
+            "expires_at": _iso(row.expires_at),
         }
     return summaries
 

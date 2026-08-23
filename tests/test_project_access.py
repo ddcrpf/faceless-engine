@@ -119,6 +119,34 @@ def test_project_list_only_returns_current_users_memberships(two_projects):
     assert [p["id"] for p in two_projects("user-b").get("/api/projects").json()] == ["project-b"]
 
 
+def test_project_list_reads_existing_safe_credential_identity_before_projection(client_a):
+    from engine import db
+
+    with db.tx() as conn:
+        conn.execute(schema.channel_credentials.insert().values(
+            channel_id="channel-a",
+            platform="youtube",
+            ciphertext=b"sealed",
+            nonce=b"nonce",
+            key_version="v1",
+            metadata={"account_id": "UCconnected", "account_handle": "Connected Channel"},
+            status="connected",
+            scopes=["youtube.upload"],
+        ))
+
+    project = client_a.get("/api/projects").json()[0]
+
+    assert project["connection"] == {
+        "platform": "youtube",
+        "status": "connected",
+        "account_id": "UCconnected",
+        "account_handle": "Connected Channel",
+        "verified_at": None,
+        "expires_at": None,
+    }
+    assert "ciphertext" not in client_a.get("/api/projects").text
+
+
 def test_me_reports_the_session_user(client_a):
     assert client_a.get("/api/me").json()["id"] == "user-a"
 

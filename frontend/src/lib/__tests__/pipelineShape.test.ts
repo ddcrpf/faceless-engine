@@ -25,6 +25,27 @@ describe('phaseOf', () => {
     )
   })
 
+  it('uses the private-beta session routes, not the retired password endpoint', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({}),
+    }))
+
+    await api.me()
+    await api.logout()
+
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      '/api/auth/me',
+      expect.objectContaining({ credentials: 'include' }),
+    )
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      '/api/auth/logout',
+      expect.objectContaining({ credentials: 'include' }),
+    )
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
   })

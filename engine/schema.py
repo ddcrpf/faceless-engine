@@ -660,6 +660,17 @@ budget_overruns = Table(
     CheckConstraint(_in_list("kind", BUDGET_OVERRUN_KINDS), name="ck_budget_overrun_kind"),
 )
 
+# A detector can run in both the worker transaction and the claim sweep. The
+# partial key leaves monthly events unrestricted while making an item breach a
+# single immutable event per video.
+Index(
+    "uq_budget_overrun_item_video",
+    budget_overruns.c.video_id,
+    unique=True,
+    sqlite_where=budget_overruns.c.kind == "item",
+    postgresql_where=budget_overruns.c.kind == "item",
+)
+
 # Ops/health view.
 worker_runs = Table(
     "worker_runs",

@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from engine import schema
@@ -144,16 +146,29 @@ def detect_item_overrun(conn, *, channel_id: str, video_id: str | None) -> None:
         if already is not None:
             return
 
-        log.warning(
-            "item overrun: %s spent %dc against a %dc ceiling", video_id, spent,
-            limits.item_cents,
-        )
-        conn.execute(
-            o.insert().values(
-                channel_id=channel_id, video_id=video_id, kind="item",
-                limit_cents=limits.item_cents, spent_cents=spent,
+        values = {
+            "channel_id": channel_id,
+            "video_id": video_id,
+            "kind": "item",
+            "limit_cents": limits.item_cents,
+            "spent_cents": spent,
+        }
+        if conn.dialect.name == "postgresql":
+            statement = postgresql_insert(o).values(**values).on_conflict_do_nothing(
+                index_elements=[o.c.video_id], index_where=o.c.kind == "item"
             )
-        )
+        elif conn.dialect.name == "sqlite":
+            statement = sqlite_insert(o).values(**values).on_conflict_do_nothing(
+                index_elements=[o.c.video_id], index_where=o.c.kind == "item"
+            )
+        else:
+            statement = o.insert().values(**values)
+        result = conn.execute(statement)
+        if result.rowcount:
+            log.warning(
+                "item overrun: %s spent %dc against a %dc ceiling", video_id, spent,
+                limits.item_cents,
+            )
     except SQLAlchemyError:
         # A failure to detect must not destroy the artifact the caller is
         # mid-transaction committing -- e.g. a channel row that vanished

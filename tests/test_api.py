@@ -246,6 +246,29 @@ def test_gate_action_approve_topic(seeded_channel):
     assert state == State.TOPIC_APPROVED.value
 
 
+def test_gate1_budget_denial_is_a_conflict(seeded_channel):
+    c, channel_id = seeded_channel
+    from engine import cost, db
+
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(
+            schema.channels.update()
+            .where(schema.channels.c.id == channel_id)
+            .values(monthly_budget_cents=100)
+        )
+        cost.record(conn, channel_id=channel_id, kind="script", provider="anthropic", cents=100.0)
+
+    resp = c.post(f"/api/videos/{video_id}/gate-action", json={"action": "approve"})
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == {
+        "reason_code": "budget.monthly_exceeded",
+        "spent_cents": 100,
+        "limit_cents": 100,
+    }
+
+
 def test_gate_action_wrong_state_400(seeded_channel):
     c, channel_id = seeded_channel
     from engine import db

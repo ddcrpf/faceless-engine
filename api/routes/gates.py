@@ -8,7 +8,7 @@ from sqlalchemy import desc, select
 
 from api.deps import CurrentUserDep, require_current_user
 from api.project_access import video_project_or_404, visible_channel_ids
-from engine import pipeline, schema, storage
+from engine import budget, pipeline, schema, storage
 from engine.db import tx
 from engine.states import State
 from engine.workers import factcheck
@@ -208,6 +208,16 @@ def gate_action(user: CurrentUserDep, video_id: str, body: GateActionBody):
             seconds=body.seconds,
             edited_script=body.edited_script,
         )
+    except budget.BudgetExceeded as exc:
+        decision = exc.decision
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason_code": decision.reason_code,
+                "spent_cents": decision.spent_cents,
+                "limit_cents": decision.limit_cents,
+            },
+        ) from exc
     except (ValueError, LookupError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

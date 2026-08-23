@@ -509,11 +509,20 @@ def _sweep_over_ceiling(conn) -> None:
     from engine import budget as budget_mod
     from engine import cost as cost_mod
 
-    v = schema.videos
+    v, o = schema.videos, schema.budget_overruns
     candidates = conn.execute(
         select(v.c.id, v.c.channel_id, v.c.cost_cents).where(
             v.c.state.in_([s.value for s in WORKER_STATES]),
             v.c.hold_reason.is_(None),
+            v.c.attempts > 0,
+            or_(v.c.lease_expires_at.is_(None), v.c.lease_expires_at <= _now()),
+            ~select(o.c.id)
+            .where(
+                o.c.video_id == v.c.id,
+                o.c.kind == "item",
+                o.c.acknowledged_at.isnot(None),
+            )
+            .exists(),
         )
     ).all()
 

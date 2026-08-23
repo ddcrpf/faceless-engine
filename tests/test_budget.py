@@ -32,6 +32,28 @@ def test_budget_overruns_records_the_limit_it_tripped_on(tmp_db, channel):
     assert row.detected_at is not None
 
 
+def test_an_item_overrun_is_unique_per_video(tmp_db, channel):
+    """Concurrent detectors must have a database-enforced single event."""
+    from sqlalchemy.exc import IntegrityError
+
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="scripting", form_key="f",
+        ))
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id=ch_id, video_id="v1", kind="item", limit_cents=800, spent_cents=900,
+        ))
+        with pytest.raises(IntegrityError):
+            conn.execute(schema.budget_overruns.insert().values(
+                channel_id=ch_id, video_id="v1", kind="item", limit_cents=800,
+                spent_cents=900,
+            ))
+
+
 def test_limits_prefer_the_channel_over_the_project(tmp_db, channel):
     ch_id, _, _ = channel
     with tmp_db.tx() as conn:
@@ -588,3 +610,77 @@ def test_a_video_past_its_ceiling_is_not_retried(tmp_db, channel, monkeypatch):
             select(schema.videos.c.hold_reason).where(schema.videos.c.id == "v1")
         ).scalar_one()
     assert hold == "budget.item_overrun"
+
+
+def test_over_ceiling_sweep_leaves_an_active_lease_untouched(tmp_db, channel, monkeypatch):
+    """The ceiling stops retries; it must not revoke a worker already spending."""
+    from engine import pipeline
+    from engine.states import WorkClass
+
+    monkeypatch.setenv("BUDGET_DEFAULT_ITEM_CENTS", "200")
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="fact_checking", form_key="f",
+            attempts=1,
+            lease_token="active-lease", leased_by="ticker-a",
+            lease_expires_at=pipeline._now() + dt.timedelta(minutes=5),
+        ))
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="factcheck",
+                    provider="anthropic", cents=270.0)
+        pipeline.claim(conn, limit=5, leased_by="ticker-b", work_class=WorkClass.FAST)
+        row = conn.execute(
+            select(schema.videos.c.hold_reason, schema.videos.c.lease_token)
+            .where(schema.videos.c.id == "v1")
+        ).one()
+
+    assert row.hold_reason is None
+    assert row.lease_token == "active-lease"
+
+
+def test_over_ceiling_sweep_does_not_hold_a_first_pass(tmp_db, channel, monkeypatch):
+    """The item that breached remains eligible to finish its first pass."""
+    from engine import pipeline
+    from engine.states import WorkClass
+
+    monkeypatch.setenv("BUDGET_DEFAULT_ITEM_CENTS", "200")
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="fact_checking", form_key="f",
+        ))
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="factcheck",
+                    provider="anthropic", cents=270.0)
+        claims = pipeline.claim(conn, limit=5, leased_by="ticker", work_class=WorkClass.FAST)
+
+    assert [claim.video_id for claim in claims] == ["v1"]
+
+
+def test_acknowledging_an_item_overrun_allows_its_retry(tmp_db, channel, monkeypatch):
+    """Acknowledgement is an override, rather than a hold cleared for one tick."""
+    from engine import budget_ops, pipeline
+    from engine.states import WorkClass
+
+    monkeypatch.setenv("BUDGET_DEFAULT_ITEM_CENTS", "200")
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=ch_id, batch_id="b", title="T", angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=ch_id, topic_id="t1", state="fact_checking", form_key="f",
+            attempts=1,
+        ))
+        cost.record(conn, channel_id=ch_id, video_id="v1", kind="factcheck",
+                    provider="anthropic", cents=270.0)
+        pipeline.claim(conn, limit=5, leased_by="ticker", work_class=WorkClass.FAST)
+        budget_ops.acknowledge(conn, ch_id, user_id="dev-user")
+        claims = pipeline.claim(conn, limit=5, leased_by="ticker", work_class=WorkClass.FAST)
+
+    assert [claim.video_id for claim in claims] == ["v1"]

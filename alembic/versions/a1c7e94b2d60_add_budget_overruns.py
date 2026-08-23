@@ -33,9 +33,18 @@ def upgrade() -> None:
     )
     op.create_index("ix_budget_overruns_channel_id", "budget_overruns", ["channel_id"])
     op.create_index("ix_budget_overruns_video_id", "budget_overruns", ["video_id"])
+    op.create_index(
+        "uq_budget_overrun_item_video",
+        "budget_overruns",
+        ["video_id"],
+        unique=True,
+        postgresql_where=sa.text("kind = 'item'"),
+        sqlite_where=sa.text("kind = 'item'"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("uq_budget_overrun_item_video", table_name="budget_overruns")
     op.drop_index("ix_budget_overruns_video_id", table_name="budget_overruns")
     op.drop_index("ix_budget_overruns_channel_id", table_name="budget_overruns")
     op.drop_table("budget_overruns")

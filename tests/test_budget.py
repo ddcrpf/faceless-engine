@@ -252,3 +252,68 @@ def test_budget_exceeded_exception_round_trips():
     assert exc.decision is decision
     assert "5000c" in str(exc)
     assert "budget.monthly_exceeded" in str(exc)
+
+
+def test_monthly_budget_denial_takes_precedence_over_item_overrun(tmp_db, channel):
+    """When both conditions exist, monthly_exceeded is checked first and returned.
+
+    This pins the denial precedence as a contract. If someone reorders the
+    checks or decides item-overrun should take priority, this test breaks.
+    """
+    ch_id, _, _ = channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=1000))
+        # Record spend at the limit
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=1000.0)
+        # Also create an unacknowledged item overrun
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id=ch_id, video_id=None, kind="item",
+            limit_cents=800, spent_cents=3070,
+        ))
+        decision = budget.may_start_work(conn, ch_id)
+
+    # Both conditions trigger, but monthly_exceeded wins because it's checked first
+    assert not decision.allowed
+    assert decision.reason_code == "budget.monthly_exceeded"
+    assert decision.spent_cents == 1000
+    assert decision.limit_cents == 1000
+
+
+def test_item_overrun_does_not_affect_other_channels(tmp_db, channel):
+    """An unacknowledged overrun on channel A does not prevent work on channel B.
+
+    This ensures the WHERE clause filtering by channel_id is correct.
+    One channel's overrun must not halt every channel.
+    """
+    from engine import niche as niche_mod
+
+    ch1_id, _, _ = channel
+    cfg = niche_mod.load("history-animation")
+
+    # Create a second channel
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.insert().values(
+            id="ch2", display_name="Test 2", niche_key=cfg.key, platform_accounts={},
+            status="ready",
+        ))
+        # Set generous budgets on both
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch1_id)
+                     .values(monthly_budget_cents=100000))
+        conn.execute(schema.channels.update().where(schema.channels.c.id == "ch2")
+                     .values(monthly_budget_cents=100000))
+        # Create an unacknowledged overrun on ch1 only
+        conn.execute(schema.budget_overruns.insert().values(
+            channel_id=ch1_id, video_id=None, kind="item",
+            limit_cents=800, spent_cents=3070,
+        ))
+        # ch1 should be blocked
+        decision_ch1 = budget.may_start_work(conn, ch1_id)
+        # ch2 should be allowed
+        decision_ch2 = budget.may_start_work(conn, "ch2")
+
+    assert not decision_ch1.allowed
+    assert decision_ch1.reason_code == "budget.item_overrun"
+    assert decision_ch2.allowed
+    assert decision_ch2.reason_code is None

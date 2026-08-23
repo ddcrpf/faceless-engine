@@ -1,9 +1,11 @@
 """Whether a channel may spend, and how much it already has.
 
-Read-only by design. This module answers questions; it never writes a row and
-never raises. Its two callers need different things from a denial -- a CLI
-wants a message, a worker wants a hold -- so the decision is returned, not
-enforced here.
+Read-only query layer by design — this module answers questions and returns
+decisions, but never writes a row. It defines Decision and BudgetExceeded for
+callers to handle; the decision logic itself never enforces.
+
+Its two callers need different things from a denial — a CLI wants a message,
+a worker wants a hold — so the decision is returned, not enforced here.
 
 Budgets are commercial policy owned by a project, which is why the numbers live
 in the database rather than in niche YAML: a member edits them in the product,

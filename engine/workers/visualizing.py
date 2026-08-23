@@ -137,6 +137,26 @@ def visualize(claim: WorkClaim) -> None:
     }
 
     _renew(claim)
+
+    # Shots already present mean an earlier pass was interrupted partway. The
+    # gate clears them whenever someone actually wants different pictures, so
+    # anything still here is work to finish, not to redo -- re-planning would
+    # pay the planner again and throw away every image already bought.
+    with tx() as conn:
+        existing = conn.execute(
+            select(schema.shots).where(schema.shots.c.video_id == video_id)
+            .order_by(schema.shots.c.idx)
+        ).all()
+    if existing:
+        log.info("resuming %s with %d planned shots", video_id, len(existing))
+        _generate_missing(
+            claim, existing, video_id=video_id, channel_id=row.channel_id,
+            cfg=cfg, seed=seed,
+        )
+        with tx() as conn:
+            transition(conn, claim, State.RENDERING)
+        return
+
     try:
         plan = renderer.plan_shots(script_row.body, captions, style_cfg)
     except llm_mod.IncompleteResponse as exc:
@@ -152,10 +172,6 @@ def visualize(claim: WorkClaim) -> None:
         raise
     shots = plan.shots
 
-    visual_cfg = cfg["visual"]
-    style_suffix = visual_cfg.get("style_suffix", "")
-    negative = visual_cfg.get("negative", "")
-
     with tx() as conn:
         # Charged before the images, because it happens before them: a worker
         # that dies partway through still made this call.
@@ -165,10 +181,6 @@ def visualize(claim: WorkClaim) -> None:
             detail=f"{len(shots)} shots",
             input_tokens=plan.input_tokens, output_tokens=plan.output_tokens,
             model=plan.model,
-        )
-        # Clear any existing shots from a re-visualize pass
-        conn.execute(
-            schema.shots.delete().where(schema.shots.c.video_id == video_id)
         )
         for shot in shots:
             conn.execute(
@@ -183,8 +195,31 @@ def visualize(claim: WorkClaim) -> None:
                 )
             )
 
-    # Generate images outside the transaction (slow network calls)
+    _generate_missing(
+        claim, shots, video_id=video_id, channel_id=row.channel_id,
+        cfg=cfg, seed=seed,
+    )
+
+    with tx() as conn:
+        transition(conn, claim, State.RENDERING)
+
+
+def _generate_missing(claim, shots, *, video_id: str, channel_id: str, cfg, seed: int):
+    """Generate an image for every shot that has none yet.
+
+    Skipping shots that already carry an asset is what makes a retry cheap: an
+    interrupted pass keeps the images it already bought instead of paying for
+    them a second time.
+    """
+    visual_cfg = cfg["visual"]
+    style_suffix = visual_cfg.get("style_suffix", "")
+    negative = visual_cfg.get("negative", "")
+    model_id = visual_cfg.get("model", "flux-1.1-pro")
+
     for shot in shots:
+        if getattr(shot, "asset_id", None) is not None:
+            continue
+
         _renew(claim)
         prompt = f"{shot.visual_prompt}. {style_suffix}".strip()
         img_bytes = _generate_image(prompt, negative, seed=seed + shot.idx)
@@ -205,30 +240,26 @@ def visualize(claim: WorkClaim) -> None:
                     kind="image",
                     uri=uri,
                     provider="replicate",
-                    model_id=visual_cfg.get("model", "flux-1.1-pro"),
+                    model_id=model_id,
                     provider_ref=str(seed + shot.idx),
                     bytes=len(img_bytes),
                     cost_cents=_REPLICATE_COST_PER_IMAGE,
                     params={"shot_idx": shot.idx},
                 )
             )
-            asset_id = res.inserted_primary_key[0]
             conn.execute(
                 schema.shots.update()
                 .where(
                     schema.shots.c.video_id == video_id,
                     schema.shots.c.idx == shot.idx,
                 )
-                .values(asset_id=asset_id)
+                .values(asset_id=res.inserted_primary_key[0])
             )
             # Recorded per image, not once at the end: a worker that dies on
             # shot 8 of 11 has still spent for the first seven.
             cost.record(
-                conn, channel_id=row.channel_id, video_id=video_id,
+                conn, channel_id=channel_id, video_id=video_id,
                 kind="image", provider="replicate",
                 cents=_REPLICATE_COST_PER_IMAGE, detail=f"shot {shot.idx}",
-                model=visual_cfg.get("model", "flux-1.1-pro"),
+                model=model_id,
             )
-
-    with tx() as conn:
-        transition(conn, claim, State.RENDERING)

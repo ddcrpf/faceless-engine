@@ -245,7 +245,9 @@ factcheck_tools:
     max_uses: 8
 
 review:
-  gate3_required: false        # a glance, not a gate; flip to true if it bites
+  gate3_required: true         # armed: this channel publishes publicly, and
+                               # the first live run went render -> published
+                               # with no human ever seeing the video
   form_cooldown: 4             # a form may not repeat within 4 videos
   topic_batch_size: 10
   fact_check_blocks_approval: false   # advisory; you decide

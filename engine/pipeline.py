@@ -305,6 +305,16 @@ def gate_action(video_id: str, action: str, *, note: str | None = None,
                 conn, video_id, body=edited_script, source="human_edit", human_note=note
             )
 
+        # Asking for visuals is asking for a *new* plan -- at Gate 2.5 because
+        # there is none yet, at Gate 3 because the reviewer wants different
+        # pictures. Clearing here, rather than inside the worker, is what lets
+        # a retry tell "finish the interrupted pass" apart from "start over":
+        # shots that survive are progress, not leftovers.
+        if dst is State.VISUALIZING:
+            conn.execute(
+                schema.shots.delete().where(schema.shots.c.video_id == video_id)
+            )
+
         transition(conn, video_id, dst)
         record_review(conn, gate=gate, action=action, video_id=video_id, note=note,
                       seconds=seconds, from_state=src.value, to_state=dst.value)

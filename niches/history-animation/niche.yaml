@@ -185,6 +185,19 @@ prompts:
 
     Return JSON: {"shots": [{"intent": "str", "visual_prompt": "str"}]}
 
+  comment_reply: |
+    You run the comments on a history channel. Reply to this viewer comment in
+    one or two friendly, specific sentences -- no hashtags, no emoji, no asking
+    them to follow.
+
+    Video script:
+    {script}
+
+    Comment:
+    {comment}
+
+    Return JSON: {"reply": str}
+
 # ---------------------------------------------------------------------------
 voice:
   provider: elevenlabs

@@ -26,7 +26,10 @@ log = logging.getLogger(__name__)
 
 # Recognised so a typo shows up as a lint-able constant rather than a silent
 # new category in the ledger.
-KINDS = frozenset({"topic", "script", "factcheck", "voice", "image", "render", "shot_plan"})
+KINDS = frozenset({
+    "topic", "script", "factcheck", "voice", "image", "render", "shot_plan",
+    "comment_reply",
+})
 
 
 def record_completion(

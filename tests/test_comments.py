@@ -207,3 +207,83 @@ def test_one_failing_publication_does_not_abandon_the_run(
     stored = comments_job.fetch_for_channel(channel_id, transport=transport)
 
     assert stored == 1, "the healthy publication's comment was still stored"
+
+
+def _fetched_comment(tmp_db, channel_id, *, text="Loved this!") -> int:
+    pub_id = _publication(tmp_db, channel_id)
+    with tmp_db.tx() as conn:
+        return conn.execute(schema.instagram_comments.insert().values(
+            publication_id=pub_id, platform_comment_id="c1", text=text,
+            posted_at=dt.datetime.now(dt.timezone.utc), state="fetched",
+        )).inserted_primary_key[0]
+
+
+def test_a_draft_is_written_and_billed(tmp_db, channel, fake_llm):
+    from engine import comment_drafts
+
+    ch_id, _, _ = channel
+    _fetched_comment(tmp_db, ch_id)
+    fake_llm.default = '{"reply": "Thanks for watching!"}'
+    fake_llm.cost_cents = 0.4
+
+    drafted = comment_drafts.draft_for_channel(ch_id, llm=fake_llm)
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.instagram_comments)).one()
+        costs = conn.execute(select(schema.cost_events).where(
+            schema.cost_events.c.kind == "comment_reply"
+        )).all()
+
+    assert drafted == 1
+    assert row.state == "drafted"
+    assert row.draft_reply == "Thanks for watching!"
+    assert row.prompt_version_id is not None, "which prompt wrote this must stay answerable"
+    assert len(costs) == 1, "drafting spends money and the ledger must show it"
+
+
+def test_drafting_is_refused_when_the_channel_is_over_budget(tmp_db, channel, fake_llm):
+    """Comment volume is not ours to control. Drafting every comment could cost
+    more than the video did, so it obeys the same budget as everything else."""
+    from engine import comment_drafts, cost
+
+    ch_id, _, _ = channel
+    _fetched_comment(tmp_db, ch_id)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.channels.update().where(schema.channels.c.id == ch_id)
+                     .values(monthly_budget_cents=100))
+        cost.record(conn, channel_id=ch_id, kind="script", provider="anthropic",
+                    cents=100.0)
+
+    drafted = comment_drafts.draft_for_channel(ch_id, llm=fake_llm)
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.instagram_comments)).one()
+    assert drafted == 0
+    assert row.state == "fetched", "an undrafted comment stays fetched, not failed"
+    assert fake_llm.calls == [], "deciding not to spend must not itself spend"
+
+
+def test_a_niche_without_a_reply_prompt_is_skipped_not_failed(
+    tmp_db, channel, fake_llm, monkeypatch
+):
+    from engine import comment_drafts
+    from engine import niche as niche_mod
+
+    ch_id, cfg, _ = channel
+    _fetched_comment(tmp_db, ch_id)
+    original = niche_mod.for_channel
+
+    def without_prompt(channel_id):
+        loaded = original(channel_id)
+        loaded.raw["prompts"] = {
+            k: v for k, v in loaded.raw["prompts"].items() if k != "comment_reply"
+        }
+        return loaded
+
+    monkeypatch.setattr(niche_mod, "for_channel", without_prompt)
+
+    assert comment_drafts.draft_for_channel(ch_id, llm=fake_llm) == 0
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.instagram_comments)).one()
+    assert row.state == "fetched"
+    assert row.last_error is None, "not opting in is not an error"

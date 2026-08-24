@@ -119,3 +119,91 @@ def test_a_lost_reply_response_still_posted_the_reply():
     assert [r["text"] for r in replies] == ["Thanks!"], (
         "the reply posted even though the caller saw an error"
     )
+
+
+def test_new_comments_are_stored_once_however_often_we_poll(
+    tmp_db, channel, connected_instagram
+):
+    from engine import comments_job
+
+    channel_id, _ = connected_instagram
+    _publication(tmp_db, channel_id)
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000",
+        comments={"media-1": [
+            {"id": "c1", "text": "This is awesome!",
+             "timestamp": "2026-08-23T19:16:02+0000"},
+            {"id": "c2", "text": "part two?",
+             "timestamp": "2026-08-23T20:01:00+0000"},
+        ]},
+    )
+
+    first = comments_job.fetch_for_channel(channel_id, transport=transport)
+    second = comments_job.fetch_for_channel(channel_id, transport=transport)
+
+    with tmp_db.tx() as conn:
+        rows = conn.execute(select(schema.instagram_comments)).all()
+
+    assert first == 2
+    assert second == 0, "re-polling must not duplicate"
+    assert {r.platform_comment_id for r in rows} == {"c1", "c2"}
+    assert all(r.state == "fetched" for r in rows)
+
+
+def test_the_documented_timestamp_format_is_parsed(tmp_db, channel, connected_instagram):
+    """Instagram sends +0000 with no colon. Storing it as a string, or failing
+    to parse it, loses the ordering the queue depends on."""
+    from engine import comments_job
+
+    channel_id, _ = connected_instagram
+    _publication(tmp_db, channel_id)
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000",
+        comments={"media-1": [{"id": "c1", "text": "hi",
+                               "timestamp": "2026-08-23T19:16:02+0000"}]},
+    )
+
+    comments_job.fetch_for_channel(channel_id, transport=transport)
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.instagram_comments)).one()
+    assert row.posted_at.year == 2026
+    assert row.posted_at.hour == 19
+
+
+def test_one_failing_publication_does_not_abandon_the_run(
+    tmp_db, channel, connected_instagram
+):
+    from engine import comments_job
+
+    channel_id, _ = connected_instagram
+    _publication(tmp_db, channel_id)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.videos.insert().values(
+            id="v2", channel_id=channel_id, topic_id="t1",
+            state="published", form_key="f",
+        ))
+        conn.execute(schema.publications.insert().values(
+            channel_id=channel_id, video_id="v2", platform="instagram",
+            operation_id="op-2", operation_marker="m-2", state="live",
+            platform_video_id="media-boom",
+            published_at=dt.datetime.now(dt.timezone.utc),
+        ))
+
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000",
+        comments={"media-1": [{"id": "c1", "text": "hi",
+                               "timestamp": "2026-08-23T19:16:02+0000"}]},
+    )
+    original = transport.list_comments
+
+    def boom(media_id):
+        if media_id == "media-boom":
+            raise RuntimeError("instagram is unhappy")
+        return original(media_id)
+
+    transport.list_comments = boom
+
+    stored = comments_job.fetch_for_channel(channel_id, transport=transport)
+
+    assert stored == 1, "the healthy publication's comment was still stored"

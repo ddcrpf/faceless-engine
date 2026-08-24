@@ -1,0 +1,119 @@
+# Nothing ran between `git push` and a production deploy before this existed.
+# Continuous deployment ships master on every push, so a commit that fails
+# `make test` — or a frontend that fails `npm run build`, which breaks the API
+# image because the API serves frontend/dist — reached the live system unchecked.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  # A newer push makes an in-flight run irrelevant. Cancel it rather than pay
+  # for a verdict on a commit nobody will deploy.
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: lint + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Matches deploy/Dockerfile and deploy/Dockerfile.api. Testing on a
+          # different minor version than production runs is how a version-only
+          # failure reaches the live system.
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        # `prod` is included because tests import fastapi.testclient and the
+        # publishing adapters; without it, whole test modules fail to collect
+        # and the suite reports green on a fraction of itself.
+        run: pip install -e ".[dev,prod]"
+
+      - name: Lint
+        run: ruff check --exclude build .
+
+      - name: Test
+        # The suite is offline by contract: SQLite tmp DBs, FakeLLM, no network,
+        # no API keys. ENGINE_LIVE stays unset, so engine/spend.py refuses any
+        # real provider call even if a test tried.
+        run: pytest -q
+
+  migrations:
+    name: migrations match the schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev,prod]"
+
+      - name: Upgrade a fresh database to head
+        # Proves the migration chain applies cleanly from empty — a broken
+        # down_revision or a migration that only works against one developer's
+        # existing database fails here instead of at deploy time.
+        env:
+          DATABASE_URL: sqlite:///ci.db
+        run: alembic upgrade head
+
+      - name: Every table in engine/schema.py exists after migrating
+        # The gap this closes: adding a Table to engine/schema.py without an
+        # accompanying migration passes the whole test suite, because tests call
+        # metadata.create_all() and never touch alembic. Production does the
+        # opposite — it only has what migrations built.
+        env:
+          DATABASE_URL: sqlite:///ci.db
+        run: |
+          python - <<'PY'
+          from sqlalchemy import inspect
+          from engine import db, schema
+
+          present = set(inspect(db.engine()).get_table_names())
+          missing = sorted(set(schema.metadata.tables) - present - {"alembic_version"})
+          if missing:
+              raise SystemExit(
+                  "these tables are declared in engine/schema.py but no migration "
+                  f"creates them: {missing}\n"
+                  'Run: make migration m="describe the change"'
+              )
+          print(f"{len(present)} tables present; schema and migrations agree")
+          PY
+
+  frontend:
+    name: build + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Matches the frontend-builder stage in deploy/Dockerfile.api.
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build
+        # This is the load-bearing one. deploy/Dockerfile.api builds frontend/
+        # in stage 1 and the API serves frontend/dist, so a frontend that fails
+        # to build breaks the API image — not just the UI.
+        working-directory: frontend
+        run: npm run build
+
+      - name: Test
+        working-directory: frontend
+        run: npm test

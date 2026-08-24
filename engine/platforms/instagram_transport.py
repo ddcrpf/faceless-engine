@@ -85,6 +85,8 @@ class InstagramTransport(Protocol):
 
     def recent_media(self, ig_user_id: str, *, limit: int = 25) -> dict: ...
 
+    def media_insights(self, media_id: str, *, metrics: list[str]) -> dict: ...
+
 
 class FakeInstagramTransport:
     """Deterministic in-memory Graph API. Test double for every offline test.
@@ -102,6 +104,7 @@ class FakeInstagramTransport:
         lose_publish_response: bool = False,
         reports_account_id: str | None = None,
         app_scoped_id: str = "28100000000000000",
+        insights: dict[str, int] | None = None,
     ):
         self.ig_user_id = ig_user_id
         self.username = username
@@ -116,6 +119,9 @@ class FakeInstagramTransport:
         self.reports_account_id = reports_account_id or ig_user_id
         self.lose_publish_response = lose_publish_response
         self._processing_polls = processing_polls
+        # Metric name -> value. Absent names are omitted from the response,
+        # which is what Instagram does when it has no data for a series.
+        self.insights = dict(insights or {})
         self._containers: dict[str, dict] = {}
         self._media: list[dict] = []
         self._ids = itertools.count(1)
@@ -226,6 +232,16 @@ class FakeInstagramTransport:
             raise InstagramAuthorizationFailed("token does not grant this account")
         return {"data": self._media[:limit]}
 
+    def media_insights(self, media_id: str, *, metrics: list[str]) -> dict:
+        self.calls.append(("media_insights", media_id))
+        return {
+            "data": [
+                {"name": name, "values": [{"value": self.insights[name]}]}
+                for name in metrics
+                if name in self.insights
+            ]
+        }
+
 
 class GraphTransport:
     """Real Graph API calls.
@@ -296,3 +312,9 @@ class GraphTransport:
         return self._request(
             "GET", f"{ig_user_id}/media", fields="id,timestamp,permalink", limit=limit
         )
+
+    def media_insights(self, media_id: str, *, metrics: list[str]) -> dict:
+        # Verified against the live API: a wrong metric name returns 400 with
+        # the valid set in the message. `saved` is the saves metric; `saves`
+        # does not exist.
+        return self._request("GET", f"{media_id}/insights", metric=",".join(metrics))

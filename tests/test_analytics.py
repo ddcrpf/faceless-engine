@@ -96,13 +96,30 @@ def test_mapping_reads_the_named_series_shape():
     payload = {
         "data": [
             {"name": "views", "values": [{"value": 1200}]},
-            {"name": "reach", "values": [{"value": 900}]},
             {"name": "likes", "values": [{"value": 34}]},
         ]
     }
     assert analytics.map_instagram_insights(payload) == {
-        "views": 1200, "reach": 900, "likes": 34,
+        "views": 1200, "likes": 34,
     }
+
+
+def test_reach_is_dropped_because_there_is_no_column_for_it():
+    """metric_snapshots has no `reach` column, and impressions is reserved for
+    YouTube's CTR denominator. Mapping reach would emit a key that crashes the
+    insert with `Unconsumed column names: reach`. It survives in `raw`."""
+    assert "reach" not in analytics.INSTAGRAM_METRICS
+    assert analytics.map_instagram_insights(
+        {"data": [{"name": "reach", "values": [{"value": 900}]}]}
+    ) == {}
+
+
+def test_a_real_zero_survives_mapping():
+    """Instagram omits a series it has no data for, but a genuine 0 is data.
+    A truthiness check instead of `is not None` would silently drop it."""
+    assert analytics.map_instagram_insights(
+        {"data": [{"name": "likes", "values": [{"value": 0}]}]}
+    ) == {"likes": 0}
 
 
 def test_unknown_series_are_ignored_not_crashed_on():

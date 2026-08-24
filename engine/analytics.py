@@ -26,13 +26,9 @@ HORIZONS: dict[str, dt.timedelta] = {
 #: API. The saves metric is `saved`; `saves` returns a 400 listing every valid
 #: alternative. Keeping this in one named table means a Meta rename is a
 #: one-line change, and `raw` on the row preserves the original either way.
-#: `reach` is extracted here but deliberately dropped when storing to
-#: metric_snapshots, as it has no column of its own (rather than being squeezed
-#: into `impressions`, which the schema reserves for YouTube's CTR denominator).
 INSTAGRAM_METRICS: dict[str, str] = {
     "views": "views",
     "impressions": "impressions",
-    "reach": "reach",
     "likes": "likes",
     "comments": "comments",
     "shares": "shares",

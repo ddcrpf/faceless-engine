@@ -591,6 +591,9 @@ metric_snapshots = Table(
     Column("comments", Integer),
     Column("shares", Integer),
     Column("saves", Integer),
+    # Not mapped from Instagram: `follows` is profile-level (IG User insights),
+    # not media-level, so it is absent from INSTAGRAM_METRICS. Column stays --
+    # another platform may populate it later.
     Column("follows", Integer),
     Column("raw", JSON),
     UniqueConstraint("publication_id", "horizon", name="uq_metric_horizon"),

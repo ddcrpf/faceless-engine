@@ -221,14 +221,48 @@ def test_an_empty_payload_writes_no_snapshot(tmp_db, channel, connected_instagra
     assert rows == []
 
 
-def test_impressions_is_not_requested():
+# The documented valid metrics for REELS media insights. Any name
+# INSTAGRAM_METRICS maps to must be a member of this set: an invalid metric
+# name in the comma-separated `metric` param fails the WHOLE request with a
+# 400, so one dead metric costs every other metric collected in the same call.
+# This is intentionally duplicated from engine/analytics.py rather than
+# imported from it -- the point of the test is to catch a future addition to
+# INSTAGRAM_METRICS that is not actually valid for REELS, which an import
+# from the same module under test could never do.
+DOCUMENTED_REELS_METRICS = frozenset({
+    "comments", "crossposted_views", "facebook_views", "likes", "reach",
+    "saved", "shares", "total_interactions", "views", "ig_reels_avg_watch_time",
+    "ig_reels_video_view_total_time", "reels_skip_rate", "reposts",
+    "total_comments", "total_likes", "total_views",
+})
+
+
+def test_impressions_and_follows_are_not_requested():
     """impressions is deprecated for media created after 2024-07-02 -- which is
-    every video this system will ever produce. An invalid metric name in the
-    comma-separated `metric` param fails the WHOLE request with a 400, so one
-    dead metric would cost every other metric collected in the same call."""
+    every video this system will ever produce. follows is a profile-level (IG
+    User insights) metric, not a media-level one -- it is not in the
+    documented REELS metric set, even though it appeared in a live error
+    message that enumerates metrics valid for *some* media type, not for
+    Reels specifically. An invalid metric name in the comma-separated
+    `metric` param fails the WHOLE request with a 400, so one dead metric
+    costs every other metric collected in the same call."""
     assert "impressions" not in analytics.INSTAGRAM_METRICS
     assert "impressions" not in analytics.INSTAGRAM_METRICS.values()
     assert "impressions" not in analytics.instagram_metric_names()
+
+    assert "follows" not in analytics.INSTAGRAM_METRICS
+    assert "follows" not in analytics.INSTAGRAM_METRICS.values()
+    assert "follows" not in analytics.instagram_metric_names()
+
+
+def test_every_requested_metric_is_a_documented_reels_metric():
+    """The general fix, not just the two specific names: any future addition
+    to INSTAGRAM_METRICS that is not a valid REELS metric must fail this test
+    immediately rather than fail a live request in production."""
+    for name in analytics.instagram_metric_names():
+        assert name in DOCUMENTED_REELS_METRICS, (
+            f"{name!r} is not a documented REELS metric"
+        )
 
 
 def test_mapping_reads_total_value_when_values_array_is_absent():

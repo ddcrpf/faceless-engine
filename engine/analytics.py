@@ -38,13 +38,20 @@ HORIZONS: dict[str, dt.timedelta] = {
 #: fails the WHOLE request with a 400 -- one dead metric would cost every
 #: other metric collected in the same call. The metric_snapshots.impressions
 #: COLUMN stays; it is YouTube's CTR denominator and unrelated to this map.
+#:
+#: `follows` is also deliberately absent, for the same reason: it is a
+#: profile-level (IG User insights) metric, not a media-level one, and is not
+#: in the documented valid REELS metric set -- it only looked valid because it
+#: appeared in a live error message that enumerates metrics valid for *some*
+#: media type, not Reels specifically. The metric_snapshots.follows COLUMN
+#: stays; another platform may populate it later, so an empty column here is
+#: not an oversight.
 INSTAGRAM_METRICS: dict[str, str] = {
     "views": "views",
     "likes": "likes",
     "comments": "comments",
     "shares": "shares",
     "saves": "saved",
-    "follows": "follows",
 }
 
 #: Instagram reports average watch time in milliseconds; the column is seconds.

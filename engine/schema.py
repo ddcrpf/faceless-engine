@@ -599,6 +599,43 @@ metric_snapshots = Table(
     UniqueConstraint("publication_id", "horizon", name="uq_metric_horizon"),
 )
 
+COMMENT_STATES = ("fetched", "drafted", "approved", "rejected", "replied")
+
+# The queue is a state column, not a pipeline the UI has to reconstruct --
+# the same choice the video pipeline makes, for the same reason.
+#
+# `approved` is deliberately distinct from `replied`. Approval is a human
+# decision recorded instantly; posting is a durable external call that can fail
+# or have an unknown outcome. Collapsing them would make "the member approved"
+# and "Instagram accepted" the same fact, and they are not.
+instagram_comments = Table(
+    "instagram_comments",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("publication_id", Integer, ForeignKey("publications.id"),
+           nullable=False, index=True),
+    Column("platform_comment_id", String, nullable=False),
+    Column("author_username", String),
+    Column("text", Text, nullable=False),
+    _ts("posted_at", nullable=False),
+    Column("state", String, nullable=False, default="fetched"),
+    Column("draft_reply", Text),
+    Column("approved_reply", Text),
+    Column("draft_cost_cents", Float),
+    Column("prompt_version_id", Integer, ForeignKey("prompt_versions.id")),
+    Column("reply_operation_id", String),
+    Column("platform_reply_id", String),
+    _ts("replied_at"),
+    Column("decided_by", String, ForeignKey("users.id")),
+    _ts("decided_at"),
+    Column("last_error", String),
+    _ts("fetched_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(_in_list("state", COMMENT_STATES), name="ck_comment_state"),
+    UniqueConstraint("publication_id", "platform_comment_id",
+                     name="uq_comment_platform_id"),
+)
+
 # Every human action at every gate. Feeds the feedback loop and answers
 # "how much of my time is this system actually costing me".
 review_events = Table(

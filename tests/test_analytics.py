@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 
-from engine import analytics
+from sqlalchemy import select
+
+from engine import analytics, schema
 from engine.platforms.instagram_transport import FakeInstagramTransport
 
 
@@ -126,3 +128,120 @@ def test_unknown_series_are_ignored_not_crashed_on():
     """Meta adds metrics without warning. An unrecognised series is not an error."""
     payload = {"data": [{"name": "threads_views", "values": [{"value": 3}]}]}
     assert analytics.map_instagram_insights(payload) == {}
+
+
+def _published(tmp_db, channel_id, *, media_id="media-1", days_ago=3):
+    """A live Instagram publication, published `days_ago` days ago.
+
+    3 days (72h) is the default rather than 2: HORIZONS has no due point
+    between 24h and 72h, so a 2-day-old post only has the 24h horizon due.
+    3 days lands exactly on the 72h boundary, and a horizon is due at its
+    boundary, not after it -- so both 24h and 72h come due together.
+    """
+    now = dt.datetime.now(dt.timezone.utc)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id=channel_id, batch_id="b", title="T",
+            angle="a", form_key="f",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id=channel_id, topic_id="t1",
+            state="published", form_key="f",
+        ))
+        conn.execute(schema.publications.insert().values(
+            channel_id=channel_id, video_id="v1", platform="instagram",
+            operation_id="op-1", operation_marker="m-1", state="live",
+            platform_video_id=media_id,
+            published_at=now - dt.timedelta(days=days_ago),
+        ))
+    return "v1"
+
+
+def test_a_due_horizon_is_collected(tmp_db, channel, connected_instagram):
+    from engine import metrics_job
+
+    channel_id, service = connected_instagram
+    _published(tmp_db, channel_id)
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000",
+        insights={"views": 1200, "saved": 7, "ig_reels_avg_watch_time": 8400},
+    )
+
+    written = metrics_job.collect_for_channel(channel_id, transport=transport)
+
+    with tmp_db.tx() as conn:
+        rows = conn.execute(select(schema.metric_snapshots)).all()
+    assert written == 2, "24h and 72h are both due for a 3-day-old post"
+    assert {r.horizon for r in rows} == {"24h", "72h"}
+    assert rows[0].views == 1200
+    assert rows[0].saves == 7
+    assert rows[0].avg_view_duration_s == 8.4
+    assert rows[0].raw is not None, "the untransformed payload must be kept"
+
+
+def test_a_collected_horizon_is_not_collected_again(tmp_db, channel, connected_instagram):
+    from engine import metrics_job
+
+    channel_id, service = connected_instagram
+    _published(tmp_db, channel_id)
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000", insights={"views": 10},
+    )
+
+    metrics_job.collect_for_channel(channel_id, transport=transport)
+    second = metrics_job.collect_for_channel(channel_id, transport=transport)
+
+    assert second == 0, "re-running the job must not duplicate work"
+
+
+def test_an_empty_payload_writes_no_snapshot(tmp_db, channel, connected_instagram):
+    """An all-null row satisfies the unique constraint and permanently blocks
+    the retry that would have collected the real numbers."""
+    from engine import metrics_job
+
+    channel_id, service = connected_instagram
+    _published(tmp_db, channel_id)
+    transport = FakeInstagramTransport(ig_user_id="17841400000000000", insights={})
+
+    written = metrics_job.collect_for_channel(channel_id, transport=transport)
+
+    with tmp_db.tx() as conn:
+        rows = conn.execute(select(schema.metric_snapshots)).all()
+    assert written == 0
+    assert rows == []
+
+
+def test_one_failing_publication_does_not_abandon_the_others(
+    tmp_db, channel, connected_instagram
+):
+    from engine import metrics_job
+
+    channel_id, service = connected_instagram
+    _published(tmp_db, channel_id, media_id="media-boom", days_ago=3)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.videos.insert().values(
+            id="v2", channel_id=channel_id, topic_id="t1",
+            state="published", form_key="f",
+        ))
+        conn.execute(schema.publications.insert().values(
+            channel_id=channel_id, video_id="v2", platform="instagram",
+            operation_id="op-2", operation_marker="m-2", state="live",
+            platform_video_id="media-ok",
+            published_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3),
+        ))
+
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000", insights={"views": 5},
+    )
+    original = transport.media_insights
+
+    def boom(media_id, *, metrics):
+        if media_id == "media-boom":
+            raise RuntimeError("instagram is unhappy")
+        return original(media_id, metrics=metrics)
+
+    transport.media_insights = boom
+
+    written = metrics_job.collect_for_channel(channel_id, transport=transport)
+
+    assert written == 2, "the healthy publication still had both horizons collected"

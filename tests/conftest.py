@@ -64,6 +64,29 @@ def channel(tmp_db):
 
 
 @pytest.fixture()
+def connected_instagram(tmp_db, channel, monkeypatch):
+    """A channel with a stored Instagram credential."""
+    import base64
+
+    from engine.credential_crypto import CredentialCipher
+    from engine.credentials import CredentialService
+
+    key = base64.urlsafe_b64encode(b"i" * 32).decode()
+    monkeypatch.setenv("CREDENTIAL_KEYS_JSON", json.dumps({"v1": key}))
+    monkeypatch.setenv("CREDENTIAL_ACTIVE_KEY_VERSION", "v1")
+    channel_id, _, _ = channel
+    service = CredentialService(CredentialCipher.from_strings({"v1": key}, "v1"))
+    service.put_instagram(
+        channel_id=channel_id,
+        access_token="long-lived-token",
+        account_id="17841400000000000",
+        account_handle="testaccount",
+        page_id="page-1",
+    )
+    return channel_id, service
+
+
+@pytest.fixture()
 def fake_llm(monkeypatch):
     from engine import llm as llm_mod
 

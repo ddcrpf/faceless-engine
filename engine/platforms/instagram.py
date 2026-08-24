@@ -175,6 +175,10 @@ class InstagramClient:
             permalink = ""
         return permalink or f"https://www.instagram.com/reel/{media_id}/"
 
+    def media_insights(self, media_id: str, *, metrics: list[str]) -> dict:
+        """Read-only. No spend, no public side effect."""
+        return self._transport.media_insights(media_id, metrics=metrics)
+
     def find_recent_media(self, limit: int = 25) -> list[dict]:
         """Recovery aid: the media listing is how a lost publish is resolved."""
         return list(

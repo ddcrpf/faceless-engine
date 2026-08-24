@@ -23,8 +23,18 @@ def test_fake_returns_the_providers_real_response_shape():
 
     assert payload == {
         "data": [
-            {"name": "views", "values": [{"value": 1200}]},
-            {"name": "saved", "values": [{"value": 7}]},
+            {
+                "name": "views",
+                "period": "lifetime",
+                "values": [{"value": 1200}],
+                "total_value": {"value": 1200},
+            },
+            {
+                "name": "saved",
+                "period": "lifetime",
+                "values": [{"value": 7}],
+                "total_value": {"value": 7},
+            },
         ]
     }
 
@@ -209,6 +219,64 @@ def test_an_empty_payload_writes_no_snapshot(tmp_db, channel, connected_instagra
         rows = conn.execute(select(schema.metric_snapshots)).all()
     assert written == 0
     assert rows == []
+
+
+def test_impressions_is_not_requested():
+    """impressions is deprecated for media created after 2024-07-02 -- which is
+    every video this system will ever produce. An invalid metric name in the
+    comma-separated `metric` param fails the WHOLE request with a 400, so one
+    dead metric would cost every other metric collected in the same call."""
+    assert "impressions" not in analytics.INSTAGRAM_METRICS
+    assert "impressions" not in analytics.INSTAGRAM_METRICS.values()
+    assert "impressions" not in analytics.instagram_metric_names()
+
+
+def test_mapping_reads_total_value_when_values_array_is_absent():
+    """Some metrics report only through `total_value.value`, not `values[0]`.
+    A mapper that reads only `values[0]` silently drops these."""
+    payload = {
+        "data": [
+            {"name": "views", "total_value": {"value": 42}},
+        ]
+    }
+    assert analytics.map_instagram_insights(payload) == {"views": 42}
+
+
+def test_mapping_prefers_values_over_total_value_when_both_present():
+    payload = {
+        "data": [
+            {"name": "views", "values": [{"value": 7}], "total_value": {"value": 999}},
+        ]
+    }
+    assert analytics.map_instagram_insights(payload) == {"views": 7}
+
+
+def test_mapping_treats_metric_as_absent_without_either_value_location():
+    payload = {
+        "data": [
+            {"name": "views", "period": "lifetime"},
+        ]
+    }
+    assert analytics.map_instagram_insights(payload) == {}
+
+
+def test_fake_media_insights_returns_period_and_total_value():
+    """The fake must model the documented response shape -- both value
+    locations plus `period` -- not a simplified two-field subset."""
+    transport = FakeInstagramTransport(insights={"views": 1200})
+
+    payload = transport.media_insights("media-1", metrics=["views"])
+
+    assert payload == {
+        "data": [
+            {
+                "name": "views",
+                "period": "lifetime",
+                "values": [{"value": 1200}],
+                "total_value": {"value": 1200},
+            },
+        ]
+    }
 
 
 def test_one_failing_publication_does_not_abandon_the_others(

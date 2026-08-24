@@ -234,9 +234,19 @@ class FakeInstagramTransport:
 
     def media_insights(self, media_id: str, *, metrics: list[str]) -> dict:
         self.calls.append(("media_insights", media_id))
+        # Documented response shape, not the convenient two-field subset: each
+        # series carries `period` and reports its number through BOTH
+        # `values[0].value` and `total_value.value`. An absent metric name is
+        # omitted from `data` entirely -- Meta returns an empty dataset rather
+        # than a zero when it has no data for a series.
         return {
             "data": [
-                {"name": name, "values": [{"value": self.insights[name]}]}
+                {
+                    "name": name,
+                    "period": "lifetime",
+                    "values": [{"value": self.insights[name]}],
+                    "total_value": {"value": self.insights[name]},
+                }
                 for name in metrics
                 if name in self.insights
             ]
@@ -317,4 +327,9 @@ class GraphTransport:
         # Verified against the live API: a wrong metric name returns 400 with
         # the valid set in the message. `saved` is the saves metric; `saves`
         # does not exist.
+        #
+        # Requires BOTH `instagram_business_basic` AND
+        # `instagram_business_manage_insights` on the token. A token missing
+        # the latter fails this call even though every metric name is valid --
+        # the failure looks like a bad request, not a permissions problem.
         return self._request("GET", f"{media_id}/insights", metric=",".join(metrics))

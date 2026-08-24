@@ -9,6 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from engine import schema
+from engine.platforms.instagram_transport import (
+    FakeInstagramTransport,
+    PublishOutcomeUnknown,
+)
 
 
 def _publication(tmp_db, channel_id: str) -> int:
@@ -64,3 +68,54 @@ def test_draft_and_approved_text_are_separate_columns(tmp_db, channel):
 
     assert row.draft_reply != row.approved_reply
     assert row.platform_reply_id is None
+
+
+def test_list_comments_returns_the_documented_shape():
+    """Documented: {"data": [{"timestamp", "text", "id"}]}."""
+    transport = FakeInstagramTransport(comments={
+        "media-1": [{"id": "c1", "text": "This is awesome!",
+                     "timestamp": "2026-08-23T19:16:02+0000"}],
+    })
+
+    payload = transport.list_comments("media-1")
+
+    assert payload == {"data": [{"id": "c1", "text": "This is awesome!",
+                                 "timestamp": "2026-08-23T19:16:02+0000"}]}
+
+
+def test_a_media_with_no_comments_returns_an_empty_list():
+    transport = FakeInstagramTransport(comments={})
+    assert transport.list_comments("media-1") == {"data": []}
+
+
+def test_reply_returns_the_new_reply_id_and_records_it():
+    transport = FakeInstagramTransport(comments={
+        "media-1": [{"id": "c1", "text": "hi", "timestamp": "2026-08-23T19:16:02+0000"}],
+    })
+
+    result = transport.reply_to_comment("c1", message="Thanks!")
+
+    assert result["id"]
+    replies = transport.comment_replies("c1")["data"]
+    assert [r["text"] for r in replies] == ["Thanks!"]
+
+
+def test_a_lost_reply_response_still_posted_the_reply():
+    """The failure that turns a retry into a duplicate public reply.
+
+    The reply IS live; the caller never learns its id. Recovery has to be by
+    interrogation, never by retrying -- which is why the fake can simulate it.
+    """
+    transport = FakeInstagramTransport(
+        comments={"media-1": [{"id": "c1", "text": "hi",
+                               "timestamp": "2026-08-23T19:16:02+0000"}]},
+        lose_reply_response=True,
+    )
+
+    with pytest.raises(PublishOutcomeUnknown):
+        transport.reply_to_comment("c1", message="Thanks!")
+
+    replies = transport.comment_replies("c1")["data"]
+    assert [r["text"] for r in replies] == ["Thanks!"], (
+        "the reply posted even though the caller saw an error"
+    )

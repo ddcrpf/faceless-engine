@@ -87,6 +87,12 @@ class InstagramTransport(Protocol):
 
     def media_insights(self, media_id: str, *, metrics: list[str]) -> dict: ...
 
+    def list_comments(self, media_id: str) -> dict: ...
+
+    def comment_replies(self, comment_id: str) -> dict: ...
+
+    def reply_to_comment(self, comment_id: str, *, message: str) -> dict: ...
+
 
 class FakeInstagramTransport:
     """Deterministic in-memory Graph API. Test double for every offline test.
@@ -105,6 +111,8 @@ class FakeInstagramTransport:
         reports_account_id: str | None = None,
         app_scoped_id: str = "28100000000000000",
         insights: dict[str, int] | None = None,
+        comments: dict[str, list[dict]] | None = None,
+        lose_reply_response: bool = False,
     ):
         self.ig_user_id = ig_user_id
         self.username = username
@@ -122,6 +130,10 @@ class FakeInstagramTransport:
         # Metric name -> value. Absent names are omitted from the response,
         # which is what Instagram does when it has no data for a series.
         self.insights = dict(insights or {})
+        # media id -> list of comment dicts in the documented shape.
+        self.comments = {k: list(v) for k, v in (comments or {}).items()}
+        self.lose_reply_response = lose_reply_response
+        self._replies: dict[str, list[dict]] = {}
         self._containers: dict[str, dict] = {}
         self._media: list[dict] = []
         self._ids = itertools.count(1)
@@ -252,6 +264,28 @@ class FakeInstagramTransport:
             ]
         }
 
+    def list_comments(self, media_id: str) -> dict:
+        self.calls.append(("list_comments", media_id))
+        return {"data": list(self.comments.get(media_id, []))}
+
+    def comment_replies(self, comment_id: str) -> dict:
+        self.calls.append(("comment_replies", comment_id))
+        return {"data": list(self._replies.get(comment_id, []))}
+
+    def reply_to_comment(self, comment_id: str, *, message: str) -> dict:
+        self.calls.append(("reply_to_comment", comment_id))
+        reply_id = f"reply-{next(self._ids)}"
+        # Record BEFORE the lost-response branch: the whole point is that the
+        # reply is live even when the caller never learns its id.
+        self._replies.setdefault(comment_id, []).append({
+            "id": reply_id,
+            "text": message,
+            "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
+        })
+        if self.lose_reply_response:
+            raise PublishOutcomeUnknown("reply response was lost")
+        return {"id": reply_id}
+
 
 class GraphTransport:
     """Real Graph API calls.
@@ -333,3 +367,17 @@ class GraphTransport:
         # the latter fails this call even though every metric name is valid --
         # the failure looks like a bad request, not a permissions problem.
         return self._request("GET", f"{media_id}/insights", metric=",".join(metrics))
+
+    def list_comments(self, media_id: str) -> dict:
+        # Requires instagram_business_manage_comments in addition to
+        # instagram_business_basic. A token without it fails here even though
+        # the request itself is well-formed.
+        return self._request("GET", f"{media_id}/comments",
+                             fields="id,text,timestamp,username")
+
+    def comment_replies(self, comment_id: str) -> dict:
+        return self._request("GET", f"{comment_id}/replies",
+                             fields="id,text,timestamp")
+
+    def reply_to_comment(self, comment_id: str, *, message: str) -> dict:
+        return self._request("POST", f"{comment_id}/replies", message=message)

@@ -186,3 +186,17 @@ class InstagramClient:
                 "data", []
             )
         )
+
+    def list_comments(self, media_id: str) -> list[dict]:
+        return list(self._transport.list_comments(media_id).get("data", []))
+
+    def comment_replies(self, comment_id: str) -> list[dict]:
+        return list(self._transport.comment_replies(comment_id).get("data", []))
+
+    def reply_to_comment(self, comment_id: str, *, message: str) -> str:
+        """Returns the platform reply id. PublishOutcomeUnknown propagates."""
+        raw = self._transport.reply_to_comment(comment_id, message=message)
+        reply_id = str(raw.get("id", ""))
+        if not reply_id:
+            raise PublishDefinitelyRejected("instagram returned no reply id")
+        return reply_id

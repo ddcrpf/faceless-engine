@@ -287,3 +287,85 @@ def test_a_niche_without_a_reply_prompt_is_skipped_not_failed(
         row = conn.execute(select(schema.instagram_comments)).one()
     assert row.state == "fetched"
     assert row.last_error is None, "not opting in is not an error"
+
+
+def _approved_comment(tmp_db, channel_id, *, text="Thanks!") -> int:
+    pub_id = _publication(tmp_db, channel_id)
+    with tmp_db.tx() as conn:
+        return conn.execute(schema.instagram_comments.insert().values(
+            publication_id=pub_id, platform_comment_id="c1", text="Loved this!",
+            posted_at=dt.datetime.now(dt.timezone.utc), state="approved",
+            draft_reply=text, approved_reply=text,
+        )).inserted_primary_key[0]
+
+
+def test_an_approved_reply_is_posted_and_recorded(tmp_db, channel, connected_instagram):
+    from engine import comment_replies
+
+    channel_id, _ = connected_instagram
+    _approved_comment(tmp_db, channel_id)
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000",
+        comments={"media-1": [{"id": "c1", "text": "Loved this!",
+                               "timestamp": "2026-08-23T19:16:02+0000"}]},
+    )
+
+    posted = comment_replies.post_approved_for_channel(channel_id, transport=transport)
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.instagram_comments)).one()
+    assert posted == 1
+    assert row.state == "replied"
+    assert row.platform_reply_id
+    assert row.replied_at is not None
+
+
+def test_a_lost_response_does_not_produce_a_second_reply(
+    tmp_db, channel, connected_instagram
+):
+    """The test this subsystem exists to pass.
+
+    The reply IS live; the caller saw an error. Retrying blindly would post a
+    second public reply. Recovery must be by interrogation.
+    """
+    from engine import comment_replies
+
+    channel_id, _ = connected_instagram
+    _approved_comment(tmp_db, channel_id, text="Thanks!")
+    transport = FakeInstagramTransport(
+        ig_user_id="17841400000000000",
+        comments={"media-1": [{"id": "c1", "text": "Loved this!",
+                               "timestamp": "2026-08-23T19:16:02+0000"}]},
+        lose_reply_response=True,
+    )
+
+    comment_replies.post_approved_for_channel(channel_id, transport=transport)
+
+    # The next run must reconcile, not repost.
+    transport.lose_reply_response = False
+    comment_replies.post_approved_for_channel(channel_id, transport=transport)
+
+    replies = transport.comment_replies("c1")["data"]
+    assert len(replies) == 1, "a second public reply was posted"
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.instagram_comments)).one()
+    assert row.state == "replied"
+    assert row.platform_reply_id
+
+
+def test_a_rejected_comment_is_never_posted(tmp_db, channel, connected_instagram):
+    from engine import comment_replies
+
+    channel_id, _ = connected_instagram
+    comment_id = _approved_comment(tmp_db, channel_id)
+    with tmp_db.tx() as conn:
+        conn.execute(schema.instagram_comments.update()
+                     .where(schema.instagram_comments.c.id == comment_id)
+                     .values(state="rejected"))
+    transport = FakeInstagramTransport(ig_user_id="17841400000000000", comments={})
+
+    posted = comment_replies.post_approved_for_channel(channel_id, transport=transport)
+
+    assert posted == 0
+    assert ("reply_to_comment", "c1") not in transport.calls

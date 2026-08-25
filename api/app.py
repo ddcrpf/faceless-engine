@@ -20,6 +20,7 @@ from api.routes import (
     calendar,
     channel_credentials,
     channels,
+    comments,
     costs,
     gates,
     metrics,
@@ -60,6 +61,7 @@ app.include_router(gates.router, prefix="/api")
 app.include_router(assets.router, prefix="/api")
 app.include_router(channels.router, prefix="/api")
 app.include_router(channel_credentials.router, prefix="/api")
+app.include_router(comments.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(publication_ops.router, prefix="/api")
 app.include_router(ops.router, prefix="/api")

@@ -73,16 +73,51 @@ def resolve_for_channel(channel_id: str) -> EffectiveConfig:
         return _resolve(conn, project_id=_project_of(conn, channel_id), override=None)
 
 
+def _pinned(conn, *, project_id: str, config_id: int) -> EffectiveConfig:
+    row = conn.execute(
+        select(schema.effective_configs.c.config, schema.effective_configs.c.content_hash)
+        .where(schema.effective_configs.c.id == config_id)
+    ).first()
+    if not row:
+        raise ProfileError(f"pinned config {config_id} is missing")
+    return EffectiveConfig(
+        project_id=project_id,
+        raw=dict(row[0]),
+        content_hash=str(row[1]),
+        # Empty by design on a pinned read. Attribution describes the layer
+        # hierarchy as it stands now, which is a settings-UI concern; the pin is
+        # a flattened snapshot and the versions that produced it may since have
+        # been superseded. Live resolution is what carries `sources`.
+        sources={},
+    )
+
+
 def resolve(video_id: str) -> EffectiveConfig:
-    """The only lookup a worker is allowed to do."""
+    """The only lookup a worker is allowed to do.
+
+    Returns the PINNED config whenever `videos.effective_config_id` is set. Live
+    layer resolution runs only when the pin is absent, because re-reading the
+    layers on every tick would let an edit landing mid-pipeline change the rules
+    between the script pass and the revision pass while the item's recorded
+    provenance still named the old config.
+
+    `sources` is empty for a pinned read -- see `_pinned`.
+    """
     with tx() as conn:
         row = conn.execute(
-            select(schema.videos.c.channel_id, schema.videos.c.profile_override)
+            select(
+                schema.videos.c.channel_id,
+                schema.videos.c.profile_override,
+                schema.videos.c.effective_config_id,
+            )
             .where(schema.videos.c.id == video_id)
         ).first()
         if not row:
             raise ProfileError(f"unknown video {video_id!r}")
-        return _resolve(conn, project_id=_project_of(conn, row[0]), override=row[1])
+        project_id = _project_of(conn, row.channel_id)
+        if row.effective_config_id is not None:
+            return _pinned(conn, project_id=project_id, config_id=int(row.effective_config_id))
+        return _resolve(conn, project_id=project_id, override=row.profile_override)
 
 
 def pin(conn, channel_id: str) -> int:

@@ -59,6 +59,13 @@ STREAM_KEYS_BY_PLATFORM = {
 
 STREAM_KEYS = tuple(k for keys in STREAM_KEYS_BY_PLATFORM.values() for k in keys)
 
+PROFILE_SCOPES = ("workspace", "project", "stream")
+
+# The workspace profile is a single row. scope_ref is NOT NULL and empty for it
+# because SQL treats NULLs as distinct in a unique constraint, so a nullable
+# scope_ref would let a second workspace profile exist.
+WORKSPACE_SCOPE_REF = ""
+
 INVITATION_STATES = ("pending", "accepted", "revoked", "expired")
 
 
@@ -273,6 +280,52 @@ channel_connection_attempts = Table(
 
 # Config's source of truth is YAML in git (diffable, reviewable). Every use
 # snapshots it here by content hash, so any historical video is reproducible.
+# Creative configuration. Replaces niche_config_versions, which held a hash of
+# a YAML file in git. Versions are immutable and append-only -- the same
+# discipline script_versions follows, and for the same reason: this is the
+# record of what made a published item.
+creative_profiles = Table(
+    "creative_profiles",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("scope", String, nullable=False),
+    Column("scope_ref", String, nullable=False),
+    Column("active_version_id", Integer),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(_in_list("scope", PROFILE_SCOPES), name="ck_profile_scope"),
+    UniqueConstraint("scope", "scope_ref", name="uq_profile_scope"),
+)
+
+creative_profile_versions = Table(
+    "creative_profile_versions",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("profile_id", String, ForeignKey("creative_profiles.id"), nullable=False,
+           index=True),
+    Column("version_no", Integer, nullable=False),
+    # Complete at workspace scope; partial at project and stream scope -- a
+    # child version carries only what it overrides.
+    Column("groups", JSON, nullable=False),
+    Column("content_hash", String, nullable=False),
+    Column("note", Text),
+    Column("created_by", String, ForeignKey("users.id")),
+    _ts("created_at", nullable=False, default=_now),
+    UniqueConstraint("profile_id", "version_no", name="uq_profile_version_no"),
+    UniqueConstraint("profile_id", "content_hash", name="uq_profile_version_hash"),
+)
+
+# The flattened result of resolving the layers, deduplicated by content hash.
+# This is what an item pins.
+effective_configs = Table(
+    "effective_configs",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("content_hash", String, nullable=False, unique=True),
+    Column("config", JSON, nullable=False),
+    _ts("first_seen_at", nullable=False, default=_now),
+)
+
 niche_config_versions = Table(
     "niche_config_versions",
     metadata,
@@ -363,6 +416,11 @@ videos = Table(
     Column("state_before_failure", String),
     Column("form_key", String, nullable=False),
     Column("niche_config_version_id", Integer, ForeignKey("niche_config_versions.id")),
+    # The item layer, and the pin to what resolving it produced. Both are
+    # recorded: the override says what the user asked for, the pin says what
+    # actually ran.
+    Column("profile_override", JSON),
+    Column("effective_config_id", Integer, ForeignKey("effective_configs.id")),
     # Baked in from day one even though v1 doesn't act on them (DESIGN.md §8).
     Column("experiment_id", String, ForeignKey("experiments.id")),
     Column("variant_key", String),

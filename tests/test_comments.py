@@ -266,12 +266,11 @@ def test_drafting_is_refused_when_the_channel_is_over_budget(tmp_db, channel, fa
 def test_a_niche_without_a_reply_prompt_is_skipped_not_failed(
     tmp_db, channel, fake_llm, monkeypatch
 ):
-    from engine import comment_drafts
-    from engine import niche as niche_mod
+    from engine import comment_drafts, profiles
 
     ch_id, cfg, _ = channel
     _fetched_comment(tmp_db, ch_id)
-    original = niche_mod.for_channel
+    original = profiles.resolve_for_channel
 
     def without_prompt(channel_id):
         loaded = original(channel_id)
@@ -280,7 +279,9 @@ def test_a_niche_without_a_reply_prompt_is_skipped_not_failed(
         }
         return loaded
 
-    monkeypatch.setattr(niche_mod, "for_channel", without_prompt)
+    # Patched on the module that calls it, so the test fails if comment_drafts
+    # ever resolves config through something else again.
+    monkeypatch.setattr(comment_drafts.profiles, "resolve_for_channel", without_prompt)
 
     assert comment_drafts.draft_for_channel(ch_id, llm=fake_llm) == 0
     with tmp_db.tx() as conn:

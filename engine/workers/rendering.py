@@ -27,6 +27,24 @@ def _renew(claim: WorkClaim) -> None:
 
 
 
+def resolve_music_path(render_cfg: dict, work_dir: Path) -> str | None:
+    """Fetch the configured music bed, or None when there is none.
+
+    Replaces a lookup into niches/<key>/assets/music.mp3. That directory never
+    existed, so `music.enabled: true` has silently rendered without music for
+    the life of the project.
+    """
+    music = render_cfg.get("music") or {}
+    if not music.get("enabled"):
+        return None
+    uri = music.get("uri")
+    if not uri:
+        return None
+    dest = work_dir / "music.mp3"
+    storage.download(uri, dest)
+    return str(dest)
+
+
 def _successor_state(cfg) -> State:
     """Where a finished render goes: Gate 3, or straight to publishing.
 
@@ -82,19 +100,17 @@ def render(claim: WorkClaim) -> None:
     ]
 
     render_cfg = cfg["render"]
-    niche_dir = Path(__file__).resolve().parent.parent.parent / "niches" / cfg.key
-    music_path = niche_dir / "assets" / "music.mp3"
-
     style = {
         **cfg["visual"],
         **render_cfg,
-        "music_path": str(music_path) if music_path.exists() else None,
+        "music_path": None,     # set inside the work directory below
     }
 
     renderer = renderer_mod.get(cfg.renderer())
 
     with tempfile.TemporaryDirectory() as tmp_str:
         out_path = Path(tmp_str) / "render.mp4"
+        style["music_path"] = resolve_music_path(render_cfg, Path(tmp_str))
         req = RenderRequest(
             video_id=video_id,
             shots=shots,

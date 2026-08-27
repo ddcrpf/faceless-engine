@@ -88,3 +88,14 @@ def test_missing_prompt_kind_is_rejected():
     del cfg["prompts"]["factcheck"]
     with pytest.raises(ProfileError, match="missing prompt: factcheck"):
         validate_effective(cfg)
+
+
+def test_forms_given_as_a_dict_is_a_config_error_not_a_type_error():
+    """A dict bypasses the keyed-list merge, so it must fail as configuration."""
+    import pytest
+
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import _validate_forms
+
+    with pytest.raises(ProfileError, match="forms must be a list"):
+        _validate_forms({"a": {"description": "A"}})

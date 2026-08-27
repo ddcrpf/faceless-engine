@@ -278,8 +278,6 @@ channel_connection_attempts = Table(
     _ts("created_at", nullable=False, default=_now),
 )
 
-# Config's source of truth is YAML in git (diffable, reviewable). Every use
-# snapshots it here by content hash, so any historical video is reproducible.
 # Creative configuration. Replaced niche_config_versions, which held a hash of
 # a YAML file in git. Versions are immutable and append-only -- the same
 # discipline script_versions follows, and for the same reason: this is the

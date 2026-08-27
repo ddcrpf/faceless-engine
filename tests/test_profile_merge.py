@@ -87,3 +87,28 @@ def test_merging_does_not_mutate_the_input_layers():
     base = {"voice": {"settings": {"stability": 0.45}}}
     merged(("workspace", base), ("project", {"voice": {"settings": {"stability": 0.9}}}))
     assert base["voice"]["settings"]["stability"] == 0.45
+
+
+def test_forms_are_attributed_entry_by_entry():
+    """Per-field provenance is what makes a four-level hierarchy usable, and
+    forms is the collection where layering is subtlest. Whole-list attribution
+    told the user a stream owned forms it never touched."""
+    src = sources_of(
+        ("workspace", {"forms": [{"key": "a", "description": "A", "weight": 1.0},
+                                 {"key": "b", "description": "B", "weight": 1.0},
+                                 {"key": "c", "description": "C", "weight": 1.0}]}),
+        ("stream", {"forms": [{"key": "b", "weight": 0.2}]}),
+    )
+    assert src["forms"] == "workspace"
+    assert src["forms.a"] == "workspace"
+    assert src["forms.a.description"] == "workspace"
+    assert src["forms.c.weight"] == "workspace"
+    assert src["forms.b.weight"] == "stream"
+    assert src["forms.b.description"] == "workspace", "an untouched field keeps its owner"
+
+
+def test_a_form_added_by_a_child_layer_is_attributed_to_it():
+    src = sources_of(("workspace", {"forms": [{"key": "a", "description": "A"}]}),
+                     ("project", {"forms": [{"key": "z", "description": "Z"}]}))
+    assert src["forms.a.description"] == "workspace"
+    assert src["forms.z.description"] == "project"

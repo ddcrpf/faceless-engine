@@ -144,25 +144,6 @@ def validate(cfg: dict[str, Any], expected_key: str | None = None) -> None:
             )
 
 
-def snapshot(cfg: NicheConfig) -> int:
-    """Record this config version in the DB; return its id. Idempotent."""
-    t = schema.niche_config_versions
-    with tx() as conn:
-        row = conn.execute(
-            select(t.c.id).where(
-                t.c.niche_key == cfg.key, t.c.content_hash == cfg.content_hash
-            )
-        ).first()
-        if row:
-            return int(row[0])
-        res = conn.execute(
-            t.insert().values(
-                niche_key=cfg.key, content_hash=cfg.content_hash, config=cfg.raw
-            )
-        )
-        return int(res.inserted_primary_key[0])
-
-
 def for_channel(channel_id: str) -> NicheConfig:
     """The only lookup a worker is allowed to do."""
     with tx() as conn:

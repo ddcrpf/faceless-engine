@@ -52,7 +52,10 @@ def _merge_into(
             _merge_into(dst[key], value, sources, layer, prefix=f"{path}.")
         elif path in KEYED_LISTS and isinstance(value, list) and isinstance(dst.get(key), list):
             dst[key] = _merge_keyed(dst[key], value, KEYED_LISTS[path])
-            sources[path] = layer
+            # The collection itself keeps the layer that supplied it. Only the
+            # entries this layer actually touched change hands -- a stream that
+            # edits one form must not be shown as the source of the others.
+            _claim_children(sources, path, value, layer)
         else:
             dst[key] = copy.deepcopy(value)
             _claim(sources, path, value, layer)
@@ -61,9 +64,24 @@ def _merge_into(
 def _claim(sources: dict[str, str], path: str, value: Any, layer: str) -> None:
     """Attribute a path, and every path beneath it when a whole subtree lands."""
     sources[path] = layer
+    _claim_children(sources, path, value, layer)
+
+
+def _claim_children(sources: dict[str, str], path: str, value: Any, layer: str) -> None:
+    """Attribute everything under `path`, entry by entry for keyed lists.
+
+    Keyed lists merge per entry, so attribution has to be per entry too, keyed
+    on the entry's identity rather than its index: `forms.<key>.<field>`. Index
+    paths would be meaningless the moment a layer adds a form.
+    """
     if isinstance(value, dict):
         for k, v in value.items():
             _claim(sources, f"{path}.{k}", v, layer)
+    elif path in KEYED_LISTS and isinstance(value, list):
+        key_field = KEYED_LISTS[path]
+        for entry in value:
+            if isinstance(entry, dict) and entry.get(key_field) is not None:
+                _claim(sources, f"{path}.{entry[key_field]}", entry, layer)
 
 
 def _merge_keyed(

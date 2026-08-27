@@ -50,6 +50,10 @@ def validate_effective(cfg: dict[str, Any]) -> None:
 def _validate_forms(forms: Any) -> None:
     if not forms:
         raise ProfileError("resolved config must define at least one form")
+    # A dict here bypasses the keyed-list merge entirely, so it has to fail as a
+    # config error rather than as a TypeError from the comprehension below.
+    if not isinstance(forms, list) or not all(isinstance(f, dict) and "key" in f for f in forms):
+        raise ProfileError("forms must be a list of entries, each with a 'key'")
     keys = [f["key"] for f in forms]
     if len(keys) != len(set(keys)):
         raise ProfileError("duplicate form keys")

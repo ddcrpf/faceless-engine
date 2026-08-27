@@ -68,3 +68,18 @@ def test_a_version_number_cannot_repeat_within_a_profile(tmp_db):
             conn.execute(schema.creative_profile_versions.insert().values(
                 profile_id="cp_p1", version_no=1, groups={"a": 2}, content_hash="h2",
             ))
+
+
+def test_videos_no_longer_carries_the_niche_config_pin(tmp_db):
+    from engine import schema
+
+    assert "niche_config_version_id" not in schema.videos.c
+    assert "effective_config_id" in schema.videos.c
+
+
+def test_niche_config_versions_table_is_gone(tmp_db):
+    from sqlalchemy import inspect
+
+    from engine import db
+
+    assert "niche_config_versions" not in set(inspect(db.engine()).get_table_names())

@@ -5,7 +5,7 @@ migration; see migrations/002_pgvector.sql.
 Design notes live in DESIGN.md Part 3. The load-bearing ones:
   - video 1:N publications; metrics hang off publication, not video
   - script_versions is append-only; it is the training corpus
-  - every generated artifact records the prompt_version + niche_config hash
+  - every generated artifact records the prompt_version + effective_config id
   - cost_cents everywhere
 """
 
@@ -217,7 +217,7 @@ audit_events = Table(
 # --------------------------------------------------------------------------
 
 # A channel is one (niche, platform-account) home. Workers are niche-agnostic
-# and load everything they need by channel_id -> niche_config_versions.
+# and load everything they need by channel_id -> project_id -> creative profile.
 channels = Table(
     "channels",
     metadata,
@@ -280,7 +280,7 @@ channel_connection_attempts = Table(
 
 # Config's source of truth is YAML in git (diffable, reviewable). Every use
 # snapshots it here by content hash, so any historical video is reproducible.
-# Creative configuration. Replaces niche_config_versions, which held a hash of
+# Creative configuration. Replaced niche_config_versions, which held a hash of
 # a YAML file in git. Versions are immutable and append-only -- the same
 # discipline script_versions follows, and for the same reason: this is the
 # record of what made a published item.
@@ -326,16 +326,6 @@ effective_configs = Table(
     _ts("first_seen_at", nullable=False, default=_now),
 )
 
-niche_config_versions = Table(
-    "niche_config_versions",
-    metadata,
-    Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("niche_key", String, nullable=False),
-    Column("content_hash", String, nullable=False),
-    Column("config", JSON, nullable=False),
-    _ts("first_seen_at", nullable=False, default=_now),
-    UniqueConstraint("niche_key", "content_hash", name="uq_niche_hash"),
-)
 
 # Prompts are versioned separately from the rest of config: they change most
 # often and attribution ("did my March edit help?") depends on this.
@@ -415,7 +405,6 @@ videos = Table(
     Column("state", String, nullable=False, index=True),
     Column("state_before_failure", String),
     Column("form_key", String, nullable=False),
-    Column("niche_config_version_id", Integer, ForeignKey("niche_config_versions.id")),
     # The item layer, and the pin to what resolving it produced. Both are
     # recorded: the override says what the user asked for, the pin says what
     # actually ran.

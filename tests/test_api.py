@@ -54,18 +54,17 @@ def seeded_channel(tmp_path, monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "local")
 
     from engine import db
-    from engine import niche as niche_mod
+    from engine.profiles.importer import import_yaml_as_workspace
     db.reset_engine()
     db.create_all()
 
-    cfg = niche_mod.load("history-animation")
-    niche_mod.snapshot(cfg)
     with db.tx() as conn:
         conn.execute(schema.channels.insert().values(
-            id="ch1", display_name="Test Channel", niche_key=cfg.key,
+            id="ch1", display_name="Test Channel", niche_key="history-animation",
             platform_accounts={},
         ))
         own_channel(conn, "ch1")
+        import_yaml_as_workspace(conn, "history-animation")
 
     from api.app import app
     with TestClient(app, raise_server_exceptions=True) as c:

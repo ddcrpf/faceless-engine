@@ -50,16 +50,23 @@ def tmp_db(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def channel(tmp_db):
-    from engine import niche as niche_mod
-    from engine import schema
-    cfg = niche_mod.load("history-animation")
-    vid = niche_mod.snapshot(cfg)
+    """A channel, its project, and an active workspace profile.
+
+    The profile is imported from the niche YAML so tests exercise the same
+    config the pipeline runs on. `vid` is now an effective_configs id, not a
+    niche_config_versions id.
+    """
+    from engine import profiles, schema
+    from engine.profiles.importer import import_yaml_as_workspace
     with tmp_db.tx() as conn:
         conn.execute(schema.channels.insert().values(
-            id="ch1", display_name="Test", niche_key=cfg.key, platform_accounts={},
-            status="ready",
+            id="ch1", display_name="Test", niche_key="history-animation",
+            platform_accounts={}, status="ready",
         ))
         own_channel(conn, "ch1")
+        import_yaml_as_workspace(conn, "history-animation")
+        vid = profiles.pin(conn, "ch1")
+    cfg = profiles.resolve_for_channel("ch1")
     return "ch1", cfg, vid
 
 

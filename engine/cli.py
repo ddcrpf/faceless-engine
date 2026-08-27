@@ -17,9 +17,10 @@ import sys
 
 from sqlalchemy import desc, select
 
-from engine import db, pipeline, schema
+from engine import db, pipeline, profiles, schema
 from engine import llm as llm_mod
 from engine import niche as niche_mod
+from engine.profiles.importer import import_yaml_as_workspace
 from engine.renderers import ken_burns  # noqa: F401
 from engine.states import GATES, State
 
@@ -52,24 +53,32 @@ def _maybe_dry_run(args) -> bool:
 
 def cmd_init(args) -> int:
     db.create_all()
-    cfg = niche_mod.load(args.niche)
-    version_id = niche_mod.snapshot(cfg)
+    cfg_raw = niche_mod.load(args.niche)
+    project_id = f"project-{args.channel}"
     with db.tx() as conn:
         exists = conn.execute(
             select(schema.channels.c.id).where(schema.channels.c.id == args.channel)
         ).first()
         if not exists:
+            conn.execute(schema.projects.insert().values(
+                id=project_id, display_name=cfg_raw["display_name"],
+                platform="youtube", timezone="UTC", status="active",
+            ))
             conn.execute(
                 schema.channels.insert().values(
-                    id=args.channel, display_name=cfg["display_name"],
-                    niche_key=cfg.key, platform_accounts={},
+                    id=args.channel, display_name=cfg_raw["display_name"],
+                    niche_key=cfg_raw.key, platform_accounts={},
+                    project_id=project_id,
                     # claim() filters on status=='ready'. Without this the channel is
                     # created as 'draft' and tick() silently claims nothing.
                     status="ready",
                 )
             )
+        import_yaml_as_workspace(conn, args.niche)
+        version_id = profiles.pin(conn, args.channel)
+    cfg = profiles.resolve_for_channel(args.channel)
     print(f"db ready at {db.url()}")
-    print(f"channel {args.channel!r} -> niche {cfg.key} "
+    print(f"channel {args.channel!r} -> project {cfg.project_id} "
           f"(config v{version_id}, hash {cfg.content_hash})")
     return 0
 
@@ -98,21 +107,29 @@ def cmd_seed_examples(args) -> int:
     """Load placeholder few-shot examples so a dry run isn't generating from an
     empty pool. Replace these with your own writing -- see DESIGN.md §5."""
     from engine import fixtures
-    cfg = niche_mod.load(args.niche)
     ex = schema.script_examples
     with db.tx() as conn:
+        row = conn.execute(
+            select(schema.channels.c.project_id).where(
+                schema.channels.c.id == args.channel
+            )
+        ).first()
+        if not row or not row[0]:
+            print(f"channel {args.channel!r} is not bound to a project")
+            return 1
+        project_id = str(row[0])
         existing = conn.execute(
-            select(ex.c.id).where(ex.c.niche_key == cfg.key, ex.c.source == "seed")
+            select(ex.c.id).where(ex.c.project_id == project_id, ex.c.source == "seed")
         ).all()
         if existing and not args.force:
             print(f"{len(existing)} seed examples already present; --force to re-add")
             return 0
         for form_key, body in fixtures.PLACEHOLDER_EXAMPLES:
             conn.execute(ex.insert().values(
-                niche_key=cfg.key, form_key=form_key, body=body,
+                project_id=project_id, form_key=form_key, body=body,
                 source="seed", weight=1.0,
             ))
-    print(f"seeded {len(fixtures.PLACEHOLDER_EXAMPLES)} PLACEHOLDER examples for {cfg.key}")
+    print(f"seeded {len(fixtures.PLACEHOLDER_EXAMPLES)} PLACEHOLDER examples for {project_id}")
     print("  these are filler. replace them with your own scripts before you ship.")
     return 0
 
@@ -125,7 +142,7 @@ def cmd_demo(args) -> int:
     from engine import fixtures
 
     cmd_init(args)
-    cmd_seed_examples(argparse.Namespace(niche=args.niche, force=False))
+    cmd_seed_examples(argparse.Namespace(channel=args.channel, force=False))
     topics.propose_batch(args.channel, n=6, embed=fixtures.embed)
 
     v = schema.videos
@@ -392,7 +409,7 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_tick)
 
     s = sub.add_parser("seed-examples", help="load PLACEHOLDER few-shot examples")
-    s.add_argument("--niche", required=True)
+    s.add_argument("--channel", required=True)
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_seed_examples)
 

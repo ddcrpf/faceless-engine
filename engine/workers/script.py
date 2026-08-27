@@ -10,9 +10,8 @@ from __future__ import annotations
 
 from sqlalchemy import asc, desc, select
 
-from engine import cost, prompts, schema
+from engine import cost, profiles, prompts, schema
 from engine import llm as llm_mod
-from engine import niche as niche_mod
 from engine.db import tx
 from engine.pipeline import (
     WorkClaim,
@@ -21,6 +20,7 @@ from engine.pipeline import (
     transition,
     worker,
 )
+from engine.profiles import selection
 from engine.states import State
 
 
@@ -72,13 +72,13 @@ def draft(claim: WorkClaim, *, llm=None) -> None:
     with tx() as conn:
         row = _video(conn, video_id)
 
-    cfg = niche_mod.for_channel(row.channel_id)
+    cfg = profiles.resolve(video_id)
     form = cfg.form(row.form_key)
     body = cfg["prompts"]["script"]
-    pv_id = prompts.register(cfg.key, "script", body)
+    pv_id = prompts.register(cfg.project_id, "script", body)
 
-    examples = niche_mod.sample_examples(
-        cfg.key, row.form_key, k=int(cfg["prompts"].get("example_k", 3))
+    examples = selection.sample_examples(
+        cfg.project_id, row.form_key, k=int(cfg["prompts"].get("example_k", 3))
     )
     prompt = prompts.render(
         body,
@@ -125,9 +125,9 @@ def revise(claim: WorkClaim, *, llm=None) -> None:
         # not also edit the text, which is most of them.
         notes = latest_revision_note(conn, video_id)
 
-    cfg = niche_mod.for_channel(row.channel_id)
+    cfg = profiles.resolve(video_id)
     body = cfg["prompts"].get("revise") or cfg["prompts"]["script"]
-    pv_id = prompts.register(cfg.key, "script", body)
+    pv_id = prompts.register(cfg.project_id, "script", body)
     prompt = prompts.render(
         body, title=row.title, angle=row.angle, why_now=row.why_now or "",
         form_key=row.form_key, form_description=cfg.form(row.form_key)["description"],
@@ -171,7 +171,7 @@ def promote_to_examples(video_id: str, *, retire_weakest: bool = True) -> int | 
         row = conn.execute(
             select(v.c.channel_id, v.c.form_key).where(v.c.id == video_id)
         ).one()
-        cfg = niche_mod.for_channel(row.channel_id)
+        cfg = profiles.resolve(video_id)
         latest = conn.execute(
             select(sv.c.body, sv.c.source).where(sv.c.video_id == video_id)
             .order_by(desc(sv.c.n)).limit(1)
@@ -181,7 +181,7 @@ def promote_to_examples(video_id: str, *, retire_weakest: bool = True) -> int | 
 
         res = conn.execute(
             ex.insert().values(
-                niche_key=cfg.key, form_key=row.form_key, body=latest.body,
+                project_id=cfg.project_id, form_key=row.form_key, body=latest.body,
                 source="promoted_from_gate2", source_video_id=video_id, weight=1.5,
             )
         )
@@ -190,7 +190,7 @@ def promote_to_examples(video_id: str, *, retire_weakest: bool = True) -> int | 
         cap = int(cfg["prompts"].get("example_pool_cap", 12))
         if retire_weakest:
             active = conn.execute(
-                select(ex.c.id).where(ex.c.niche_key == cfg.key, ex.c.active.is_(True))
+                select(ex.c.id).where(ex.c.project_id == cfg.project_id, ex.c.active.is_(True))
                 .order_by(asc(ex.c.weight), asc(ex.c.created_at))
             ).all()
             # Retire oldest/lowest-weight beyond the cap, never below 4 examples

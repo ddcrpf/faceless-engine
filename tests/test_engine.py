@@ -94,14 +94,6 @@ def test_config_rejects_too_few_forms():
         niche_mod.validate(bad)
 
 
-def test_snapshot_is_idempotent(channel):
-    _, cfg, vid = channel
-    assert niche_mod.snapshot(cfg) == vid
-    with niche_mod.tx() as conn:
-        n = conn.execute(select(schema.niche_config_versions.c.id)).all()
-    assert len(n) == 1
-
-
 def test_form_rotation_respects_cooldown(channel):
     _, cfg, _ = channel
     recent = ["object_as_lens", "counterfactual", "mystery_reveal", "ledger"]

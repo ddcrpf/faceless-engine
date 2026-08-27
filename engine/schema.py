@@ -343,13 +343,13 @@ prompt_versions = Table(
     "prompt_versions",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("niche_key", String, nullable=False),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
     Column("kind", String, nullable=False),          # topic|script|factcheck|caption
     Column("content_hash", String, nullable=False),
     Column("body", Text, nullable=False),
     Column("note", Text),                            # why this version exists
     _ts("created_at", nullable=False, default=_now),
-    UniqueConstraint("niche_key", "kind", "content_hash", name="uq_prompt_hash"),
+    UniqueConstraint("project_id", "kind", "content_hash", name="uq_prompt_project_hash"),
 )
 
 # The few-shot pool. Grows over time; Gate 2 edits get promoted in here and the
@@ -359,7 +359,7 @@ script_examples = Table(
     "script_examples",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("niche_key", String, nullable=False),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
     Column("form_key", String, nullable=False),      # which structure it demonstrates
     Column("body", Text, nullable=False),
     Column("source", String, nullable=False),        # seed|promoted_from_gate2

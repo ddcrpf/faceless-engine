@@ -19,8 +19,7 @@ from pathlib import Path
 import requests
 from sqlalchemy import desc, select
 
-from engine import cost, schema, spend, storage
-from engine import niche as niche_mod
+from engine import cost, profiles, schema, spend, storage
 from engine.db import tx
 from engine.pipeline import WorkClaim, transition, worker
 from engine.states import State
@@ -77,7 +76,7 @@ def voice(claim: WorkClaim) -> None:
             .order_by(desc(sv.c.n)).limit(1)
         ).one()
 
-    cfg = niche_mod.for_channel(row.channel_id)
+    cfg = profiles.resolve(video_id)
     voice_cfg = cfg["voice"]
     voice_id = voice_cfg["voice_id"]
     model_id = voice_cfg["model_id"]

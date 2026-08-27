@@ -12,9 +12,8 @@ from __future__ import annotations
 
 from sqlalchemy import desc, select
 
-from engine import cost, prompts, schema
+from engine import cost, profiles, prompts, schema
 from engine import llm as llm_mod
-from engine import niche as niche_mod
 from engine.db import tx
 from engine.pipeline import WorkClaim, transition, worker
 from engine.states import State
@@ -36,9 +35,9 @@ def check(claim: WorkClaim, *, llm=None) -> None:
             .order_by(desc(sv.c.n)).limit(1)
         ).one()
 
-    cfg = niche_mod.for_channel(channel_id)
+    cfg = profiles.resolve(video_id)
     body = cfg["prompts"]["factcheck"]
-    prompts.register(cfg.key, "factcheck", body)
+    prompts.register(cfg.project_id, "factcheck", body)
     prompt = prompts.render(body, script=latest.body)
 
     # Give this one web search; a fact-checker without retrieval is a vibes check.

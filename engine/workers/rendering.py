@@ -12,8 +12,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from engine import cost, schema, storage
-from engine import niche as niche_mod
+from engine import cost, profiles, schema, storage
 from engine import renderers as renderer_mod
 from engine.db import tx
 from engine.pipeline import WorkClaim, renew_lease, transition, worker
@@ -79,7 +78,7 @@ def render(claim: WorkClaim) -> None:
             .order_by(schema.shots.c.idx)
         ).all()
 
-    cfg = niche_mod.for_channel(row.channel_id)
+    cfg = profiles.resolve(video_id)
 
     captions = [
         CaptionWord(word=w["word"], start_s=w["start_s"], end_s=w["end_s"])

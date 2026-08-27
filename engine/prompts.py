@@ -1,6 +1,7 @@
 """Prompt version registry.
 
-Prompt bodies live in the niche YAML. On use they are hashed and recorded here,
+Prompt bodies come from the project's resolved creative profile. On use they
+are hashed and recorded here,
 and the id is stamped on whatever they produced. Without this the Gate 2
 feedback loop is unattributable: you cannot answer "did the change I made in
 March actually help".
@@ -20,21 +21,21 @@ def content_hash(body: str) -> str:
     return hashlib.sha256(body.strip().encode("utf-8")).hexdigest()[:16]
 
 
-def register(niche_key: str, kind: str, body: str, note: str | None = None) -> int:
-    """Idempotent: same body -> same id."""
+def register(project_id: str, kind: str, body: str, note: str | None = None) -> int:
+    """Idempotent: same body in the same project -> same id."""
     h = content_hash(body)
     t = schema.prompt_versions
     with tx() as conn:
         row = conn.execute(
             select(t.c.id).where(
-                t.c.niche_key == niche_key, t.c.kind == kind, t.c.content_hash == h
+                t.c.project_id == project_id, t.c.kind == kind, t.c.content_hash == h
             )
         ).first()
         if row:
             return int(row[0])
         res = conn.execute(
             t.insert().values(
-                niche_key=niche_key, kind=kind, content_hash=h, body=body, note=note
+                project_id=project_id, kind=kind, content_hash=h, body=body, note=note
             )
         )
         return int(res.inserted_primary_key[0])

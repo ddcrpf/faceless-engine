@@ -14,9 +14,8 @@ import uuid
 from sqlalchemy import desc, select
 
 from engine import budget as budget_mod
-from engine import cost, prompts, schema
+from engine import cost, profiles, prompts, schema
 from engine import llm as llm_mod
-from engine import niche as niche_mod
 from engine.db import tx
 from engine.pipeline import recent_form_keys
 from engine.states import State
@@ -55,14 +54,13 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
         raise budget_mod.BudgetExceeded(decision)
 
     llm = llm or llm_mod.default()
-    cfg = niche_mod.for_channel(channel_id)
-    cfg_version_id = niche_mod.snapshot(cfg)
+    cfg = profiles.resolve_for_channel(channel_id)
 
     recent = recent_form_keys(channel_id, n=20)
-    forms = [niche_mod.pick_form(cfg, recent[i:]) for i in range(n)]
+    forms = [profiles.pick_form(cfg, recent[i:]) for i in range(n)]
 
     prompt_body = cfg["prompts"]["topic"]
-    pv_id = prompts.register(cfg.key, "topic", prompt_body)
+    pv_id = prompts.register(cfg.project_id, "topic", prompt_body)
 
     # Breadth first: over-generate cheaply, then rank. Diversity comes from
     # volume; judgment comes from the ranker.
@@ -104,6 +102,9 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
     batch_id = f"b_{uuid.uuid4().hex[:10]}"
     kept = 0
     with tx() as conn:
+        # Pin every item in this batch to the config resolved right now. Editing
+        # the profile later must not change what these videos ran on.
+        cfg_version_id = profiles.pin(conn, channel_id)
         priors = _prior_embeddings(conn, channel_id)
         for _i, c in enumerate(candidates):
             if kept >= n:
@@ -134,7 +135,7 @@ def propose_batch(channel_id: str, n: int = 10, *, llm=None, embed=None) -> str:
                 schema.videos.insert().values(
                     id=f"v_{uuid.uuid4().hex[:10]}", channel_id=channel_id,
                     topic_id=topic_id, state=State.TOPIC_PROPOSED.value,
-                    form_key=form_key, niche_config_version_id=cfg_version_id,
+                    form_key=form_key, effective_config_id=cfg_version_id,
                     cost_cents=0.0,
                 )
             )

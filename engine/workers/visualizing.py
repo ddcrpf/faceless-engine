@@ -21,9 +21,8 @@ from pathlib import Path
 import requests
 from sqlalchemy import desc, select
 
-from engine import cost, schema, spend, storage
+from engine import cost, profiles, schema, spend, storage
 from engine import llm as llm_mod
-from engine import niche as niche_mod
 from engine import renderers as renderer_mod
 from engine.db import tx
 from engine.pipeline import WorkClaim, renew_lease, transition, worker
@@ -116,7 +115,7 @@ def visualize(claim: WorkClaim) -> None:
             ).order_by(desc(schema.assets.c.created_at)).limit(1)
         ).one()
 
-    cfg = niche_mod.for_channel(row.channel_id)
+    cfg = profiles.resolve(video_id)
 
     # Reconstruct word timestamps from stored params
     word_ts = (voice_asset.params or {}).get("word_timestamps", [])

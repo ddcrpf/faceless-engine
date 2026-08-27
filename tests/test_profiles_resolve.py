@@ -191,3 +191,50 @@ def test_pick_form_falls_back_when_cooldown_exceeds_the_pool(tmp_db):
 
     cfg = _cfg(review={"form_cooldown": 10, "gate3_required": True})
     assert profiles.pick_form(cfg, ["a", "b"]) in {"a", "b"}
+
+
+def test_editing_a_profile_does_not_move_an_in_flight_item(tmp_db):
+    """Resolve-once, stated as a test.
+
+    If config were re-read per tick, editing a prompt while a video sat in
+    SCRIPTING would change the rules between the script pass and the revision
+    pass, and the item's recorded provenance would be false.
+    """
+    from sqlalchemy import select
+
+    from engine import profiles, schema
+    from engine.db import tx
+    from engine.states import State
+
+    with tx() as conn:
+        _seed_project(conn)
+        _activate(conn, scope="workspace", scope_ref=schema.WORKSPACE_SCOPE_REF,
+                  groups=_base_groups())
+        pinned = profiles.pin(conn, "ch-1")
+        conn.execute(schema.topics.insert().values(
+            id="t1", channel_id="ch-1", batch_id="b1", title="T", angle="A",
+            form_key="object_as_lens",
+        ))
+        conn.execute(schema.videos.insert().values(
+            id="v1", channel_id="ch-1", topic_id="t1",
+            state=State.SCRIPTING.value, form_key="object_as_lens",
+            effective_config_id=pinned,
+        ))
+
+    # Someone edits the project profile while v1 is mid-pipeline.
+    with tx() as conn:
+        _activate(conn, scope="project", scope_ref="proj-1",
+                  groups={"prompts": {"target_words": 40}})
+
+    with tx() as conn:
+        still = conn.execute(
+            select(schema.videos.c.effective_config_id)
+            .where(schema.videos.c.id == "v1")
+        ).scalar()
+        stored = conn.execute(
+            select(schema.effective_configs.c.config)
+            .where(schema.effective_configs.c.id == still)
+        ).scalar()
+
+    assert still == pinned
+    assert stored["prompts"]["target_words"] == 130

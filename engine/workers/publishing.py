@@ -9,8 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import desc, select
 
-from engine import niche as niche_mod
-from engine import schema, storage
+from engine import profiles, schema, storage
 from engine.channel_platforms import validate_enabled_platforms
 from engine.credential_crypto import load_cipher
 from engine.credentials import CredentialUnavailable
@@ -289,7 +288,7 @@ def publish(claim: WorkClaim) -> None:
             .where(schema.channels.c.id == video_row.channel_id)
         ).one()
 
-    cfg = niche_mod.for_channel(video_row.channel_id)
+    cfg = profiles.resolve(video_id)
     platforms = validate_enabled_platforms(cfg, list(channel_row.enabled_platforms or []))
     platform = platforms[0]
     # Resolved before the operation exists, so an unimplemented platform cannot

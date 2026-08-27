@@ -1,0 +1,140 @@
+{
+  "factcheck_tools": [
+    {
+      "max_uses": 8,
+      "name": "web_search",
+      "type": "web_search_20260209"
+    }
+  ],
+  "forms": [
+    {
+      "constraints": [
+        "Name the object in the first 8 words.",
+        "Never state the thesis; let the object state it."
+      ],
+      "description": "One physical object carries the whole story. Open on the object, pull outward to the world it implies, return to the object changed.\n",
+      "key": "object_as_lens",
+      "weight": 1.0
+    },
+    {
+      "constraints": [
+        "The fork must be documented, not invented.",
+        "Do not moralise the ending."
+      ],
+      "description": "A decision that nearly went the other way. Establish the fork, follow the road taken, end by naming what the other road cost.\n",
+      "key": "counterfactual",
+      "weight": 1.0
+    },
+    {
+      "constraints": [
+        "The opening anomaly must be literally true, not teased.",
+        "No rhetorical questions."
+      ],
+      "description": "An anomaly stated flatly up front, explained in three tightening beats, resolved with a fact that reframes the opening line.\n",
+      "key": "mystery_reveal",
+      "weight": 1.0
+    },
+    {
+      "constraints": [
+        "At least three links.",
+        "The final link must be verifiable, not vibes."
+      ],
+      "description": "Follow one consequence through time. A → B → C across decades or centuries, each link surprising, the last link in the present.\n",
+      "key": "ledger",
+      "weight": 0.8
+    },
+    {
+      "constraints": [
+        "One day, one place.",
+        "No invented interior monologue; only documented action."
+      ],
+      "description": "Second person, one named individual, one compressed day. The history is background; the day is foreground.\n",
+      "key": "person_pov",
+      "weight": 0.8
+    },
+    {
+      "constraints": [
+        "State both things before connecting either."
+      ],
+      "description": "Two apparently unrelated things, held apart for the first half, connected in the second. The connection must be causal, not thematic.\n",
+      "key": "two_things",
+      "weight": 0.7
+    }
+  ],
+  "prompts": {
+    "comment_reply": "You run the comments on a history channel. Reply to this viewer comment in\none or two friendly, specific sentences -- no hashtags, no emoji, no asking\nthem to follow.\n\nVideo script:\n{script}\n\nComment:\n{comment}\n\nReturn JSON: {\"reply\": str}\n",
+    "example_k": 3,
+    "example_pool_cap": 12,
+    "factcheck": "You are fact-checking a history narration script. You did not write it and\nhave no stake in it.\n\nExtract every checkable factual claim: dates, names, numbers, causal\nassertions, quotations, and superlatives (\"first\", \"largest\", \"only\").\nIgnore stylistic and rhetorical content.\n\nFor each claim, search for corroboration and assign a verdict:\n  supported    - multiple reliable sources agree\n  disputed     - reliable sources disagree\n  unsupported  - you cannot find corroboration\n  unverifiable - not the kind of claim that can be checked\n\nBe strict about superlatives and \"first\" claims; they are the most common\nfailure mode in this genre. Vivid specific details are disproportionately\nlikely to be fabricated - check those hardest.\n\nScript:\n{script}\n\nReturn JSON: {\"claims\": [{\"claim\": str, \"verdict\": str, \"confidence\": float,\n\"evidence\": str, \"sources\": [str]}]}\n",
+    "revise": "Revise this narration script according to the editor's notes.\n\nTopic: {title}\nAngle: {angle}\nForm: {form_key} - {form_description}\nTarget length: {target_words} words.\n\nCurrent script:\n{current_script}\n\nEditor's notes:\n{notes}\n\nChange what the notes ask for and as little else as possible. Preserve any\nphrasing the editor did not object to - they chose it.\n\nReturn JSON: {\"hook\": str, \"beats\": [str], \"script\": str}\n",
+    "script": "Write a narration script for a short-form history video.\n\nTopic: {title}\nAngle: {angle}\nContext: {why_now}\n\nRequired structural form: {form_key}\n{form_description}\nConstraints for this form:\n{form_constraints}\n\nTarget length: {target_words} words of narration. This is spoken aloud by a\nsingle narrator over illustrated stills. There is no host, no dialogue, no\nsound effects carrying meaning.\n\nHard rules:\n- Every date, name, number, and quotation must be one you are confident is\n  accurate. If you are not confident, write around it rather than guessing.\n  A fact-checker reads this next and unsupported claims cost a revision.\n- No rhetorical questions in the first sentence.\n- No \"little did they know\", \"what happened next\", \"the truth is\".\n- Do not explain the significance. Show the thing; let it land.\n- The last line must not restate the first.\n\nReference scripts (match the register and rhythm, not the subject matter):\n{examples}\n\nReturn JSON: {\"hook\": str, \"beats\": [str], \"script\": str}\n",
+    "shot_plan": "You are planning shots for a short-form history video.\nThe narration below will be spoken aloud. Divide it into {n_shots} shots.\nEach shot is a single illustrated still image shown for 3-6 seconds.\n\nNarration:\n{narration}\n\nStyle: {style_suffix}\n\nRules:\n- Each shot must be visually distinct from the previous.\n- Describe only what should be visible. No text, no captions, no modern objects.\n- Be specific: \"a bronze gear mechanism on dark velvet\" not \"ancient machinery\".\n- Match the ink-and-wash illustration style throughout.\n\nReturn JSON: {\"shots\": [{\"intent\": \"str\", \"visual_prompt\": \"str\"}]}\n",
+    "target_words": 130,
+    "temperature": 0.9,
+    "topic": "You are a researcher for a short-form history channel. Propose {n} topic\ncandidates.\n\nAvailable structural forms (assign each topic the form that best fits it):\n{forms}\n\nTopics already covered or proposed - do not repeat or paraphrase these:\n{recent_titles}\n\nRequirements:\n- Specific and verifiable. \"The Roman economy\" is not a topic; \"the day\n  Rome's silver currency lost 40% of its silver\" is.\n- The angle must contain a fact most literate adults do not know.\n- No listicles, no \"top 5\", no \"you won't believe\".\n- Avoid topics that require adjudicating live political disputes.\n- Spread across eras, regions, and forms. If more than a third of your\n  candidates are European, start over.\n\nReturn JSON: {\"topics\": [{\"title\": str, \"angle\": str, \"why_now\": str|null,\n\"form_key\": str, \"score\": float}]}\n"
+  },
+  "publish": {
+    "ai_disclosure": false,
+    "hashtags": [
+      "history",
+      "shorts",
+      "facts"
+    ],
+    "instagram": {
+      "share_to_feed": true
+    },
+    "platforms": [
+      "youtube",
+      "instagram"
+    ],
+    "youtube": {
+      "category_id": "27",
+      "made_for_kids": false
+    }
+  },
+  "render": {
+    "captions": {
+      "font": "Inter-Black",
+      "max_words_visible": 3,
+      "safe_area_bottom_pct": 22,
+      "size_px": 84,
+      "style": "word_pop"
+    },
+    "fps": 30,
+    "height": 1920,
+    "music": {
+      "enabled": true,
+      "gain_db": -22
+    },
+    "preset": "fast",
+    "renderer": "ken_burns",
+    "threads": 1,
+    "width": 1080
+  },
+  "review": {
+    "fact_check_blocks_approval": false,
+    "form_cooldown": 4,
+    "gate3_required": true,
+    "topic_batch_size": 10
+  },
+  "visual": {
+    "model": "flux-1.1-pro",
+    "negative": "text, watermark, signature, modern clothing, photorealism",
+    "provider": "fal",
+    "reference_image": "assets/style_reference.png",
+    "seed_strategy": "fixed_per_video",
+    "shots_per_minute": 11,
+    "style_suffix": "muted ink-and-wash illustration, limited ochre and slate palette, visible paper grain, no text, no lettering, no modern objects, editorial engraving feel, soft directional light\n"
+  },
+  "voice": {
+    "model_id": "eleven_multilingual_v2",
+    "provider": "elevenlabs",
+    "settings": {
+      "similarity_boost": 0.75,
+      "speed": 1.0,
+      "stability": 0.45
+    },
+    "use_provider_timestamps": true,
+    "voice_id": "21m00Tcm4TlvDq8ikWAM"
+  }
+}

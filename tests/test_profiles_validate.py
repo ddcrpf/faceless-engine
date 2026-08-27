@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import copy
+import json
+import pathlib
+
+import pytest
+
+GOLDEN = pathlib.Path(__file__).parent / "fixtures" / "history_animation_golden.json"
+
+
+def valid_cfg() -> dict:
+    """The live config is by definition valid; mutate copies of it."""
+    return copy.deepcopy(json.loads(GOLDEN.read_text(encoding="utf-8")))
+
+
+def test_the_live_config_validates():
+    from engine.profiles.validate import validate_effective
+
+    validate_effective(valid_cfg())
+
+
+def test_missing_required_key_is_rejected():
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    del cfg["voice"]
+    with pytest.raises(ProfileError, match="missing keys"):
+        validate_effective(cfg)
+
+
+def test_fewer_than_three_enabled_forms_is_rejected():
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    for form in cfg["forms"][2:]:
+        form["enabled"] = False
+    with pytest.raises(ProfileError, match=">= 3 forms"):
+        validate_effective(cfg)
+
+
+def test_three_enabled_forms_is_accepted_even_with_others_disabled():
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    for form in cfg["forms"][3:]:
+        form["enabled"] = False
+    validate_effective(cfg)
+
+
+def test_duplicate_form_keys_are_rejected():
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    cfg["forms"].append(dict(cfg["forms"][0]))
+    with pytest.raises(ProfileError, match="duplicate form keys"):
+        validate_effective(cfg)
+
+
+def test_factcheck_without_tools_is_rejected():
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    cfg["factcheck_tools"] = []
+    with pytest.raises(ProfileError, match="needs retrieval"):
+        validate_effective(cfg)
+
+
+def test_placeholder_voice_id_is_rejected():
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    cfg["voice"]["voice_id"] = "REPLACE_ME"
+    with pytest.raises(ProfileError, match="placeholder"):
+        validate_effective(cfg)
+
+
+def test_missing_prompt_kind_is_rejected():
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    del cfg["prompts"]["factcheck"]
+    with pytest.raises(ProfileError, match="missing prompt: factcheck"):
+        validate_effective(cfg)

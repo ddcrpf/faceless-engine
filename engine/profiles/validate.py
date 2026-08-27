@@ -1,0 +1,91 @@
+"""Validation of a resolved configuration.
+
+Ported from engine/niche.py. Two differences from the original:
+
+  - It runs on the *resolved* config, not on a file. An invalid state is
+    reachable by combining two individually valid layers, so validating each
+    layer at edit time is not sufficient.
+  - The form count counts enabled forms, because a layer may disable one.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from engine.profiles.config import ProfileError
+
+REQUIRED_KEYS = {
+    "forms",
+    "prompts",
+    "voice",
+    "visual",
+    "render",
+    "review",
+    "publish",
+    "factcheck_tools",
+}
+
+# Not arbitrary: fewer than 3 structures and consecutive videos start reading as
+# templated, which is the YPP inauthentic-content trigger.
+MIN_ENABLED_FORMS = 3
+
+REQUIRED_PROMPTS = ("topic", "script", "factcheck")
+
+
+def validate_effective(cfg: dict[str, Any]) -> None:
+    missing = REQUIRED_KEYS - set(cfg)
+    if missing:
+        raise ProfileError(f"resolved config missing keys: {sorted(missing)}")
+
+    _validate_forms(cfg["forms"])
+
+    for kind in REQUIRED_PROMPTS:
+        if kind not in cfg["prompts"]:
+            raise ProfileError(f"missing prompt: {kind}")
+
+    _validate_factcheck_tools(cfg.get("factcheck_tools"))
+    _validate_voice(cfg.get("voice", {}))
+
+
+def _validate_forms(forms: Any) -> None:
+    if not forms:
+        raise ProfileError("resolved config must define at least one form")
+    keys = [f["key"] for f in forms]
+    if len(keys) != len(set(keys)):
+        raise ProfileError("duplicate form keys")
+    enabled = [f for f in forms if f.get("enabled", True)]
+    if len(enabled) < MIN_ENABLED_FORMS:
+        raise ProfileError(
+            f"resolved config must define >= 3 forms (anti-template requirement); "
+            f"{len(enabled)} enabled"
+        )
+
+
+def _validate_factcheck_tools(tools: Any) -> None:
+    # A fact-checker with no tools has no retrieval: it grades claims from memory
+    # and fabricates the `sources` it returns, which is worse than no check at
+    # all because the output looks authoritative.
+    if not tools:
+        raise ProfileError(
+            "missing factcheck_tools: the fact-checker needs retrieval, or it "
+            "grades claims from memory and invents its sources"
+        )
+    if not isinstance(tools, list) or not all(isinstance(t, dict) for t in tools):
+        raise ProfileError("factcheck_tools must be a list of tool definitions")
+    for t in tools:
+        if "type" not in t or "name" not in t:
+            raise ProfileError(f"factcheck_tools entry needs 'type' and 'name': {t!r}")
+
+
+def _validate_voice(voice: dict[str, Any]) -> None:
+    # Placeholders pass a presence check but fail at call time. voice_id shipped
+    # as REPLACE_ME in both niches, so voicing 404'd on every attempt while
+    # validation reported the config fine.
+    for field in ("voice_id", "model_id"):
+        value = voice.get(field)
+        if not value:
+            raise ProfileError(f"missing voice.{field}")
+        if str(value).strip().upper().startswith("REPLACE_ME"):
+            raise ProfileError(
+                f"voice.{field} is still the placeholder {value!r} -- set a real value"
+            )

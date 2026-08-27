@@ -74,7 +74,9 @@ def cmd_init(args) -> int:
                     status="ready",
                 )
             )
-        import_yaml_as_workspace(conn, args.niche)
+        # See importer.import_yaml_as_workspace: the workspace profile is
+        # global, so initialising a second channel must not re-point the first.
+        import_yaml_as_workspace(conn, args.niche, only_if_absent=True)
         version_id = profiles.pin(conn, args.channel)
     cfg = profiles.resolve_for_channel(args.channel)
     print(f"db ready at {db.url()}")

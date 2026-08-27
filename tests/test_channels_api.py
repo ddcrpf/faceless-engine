@@ -373,3 +373,37 @@ def test_acknowledge_budget_404s_for_a_channel_the_user_cannot_see(client):
     response = client.post("/api/channels/someone-elses/budget/acknowledge")
 
     assert response.status_code == 404
+
+
+def test_creating_a_channel_on_a_second_niche_leaves_the_workspace_profile_alone(client):
+    """The workspace profile is global and hist-en is live on it.
+
+    An unconditional YAML import on channel creation re-activated it under the
+    new niche's forms, and every in-flight item on the first channel then
+    resolved a config whose form keys it does not have.
+    """
+    from engine import db, profiles
+
+    created = client.post("/api/channels", json=_channel_payload())
+    assert created.status_code == 201
+    before = profiles.resolve_for_channel("history-en")
+    assert "object_as_lens" in {f["key"] for f in before.forms}
+
+    second = client.post("/api/channels", json=_channel_payload(
+        id="science-en", display_name="Science EN", niche_key="science-discovery",
+    ))
+    assert second.status_code == 201
+
+    after = profiles.resolve_for_channel("history-en")
+    assert after.content_hash == before.content_hash
+    assert [f["key"] for f in after.forms] == [f["key"] for f in before.forms]
+
+    from sqlalchemy import func, select
+
+    from engine import schema
+
+    with db.tx() as conn:
+        versions = conn.execute(
+            select(func.count()).select_from(schema.creative_profile_versions)
+        ).scalar_one()
+    assert versions == 1, "no second workspace version was appended"

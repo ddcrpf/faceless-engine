@@ -7,15 +7,44 @@ Deleted together with engine/niche.py once both live channels are migrated.
 
 from __future__ import annotations
 
+from sqlalchemy import select
+
 from engine.profiles import store
 
 # Project identity, not creative configuration. These live on the project row.
 IDENTITY_KEYS = ("niche_key", "display_name")
 
 
-def import_yaml_as_workspace(conn, niche_key: str) -> int:
-    """Write the YAML as the workspace profile's active version. Idempotent."""
+def active_workspace_version(conn) -> int | None:
+    """The workspace profile's active version id, or None if there isn't one."""
+    from engine import schema
+
+    row = conn.execute(
+        select(schema.creative_profiles.c.active_version_id).where(
+            schema.creative_profiles.c.scope == "workspace",
+            schema.creative_profiles.c.scope_ref == schema.WORKSPACE_SCOPE_REF,
+        )
+    ).first()
+    return int(row[0]) if row and row[0] is not None else None
+
+
+def import_yaml_as_workspace(
+    conn, niche_key: str, *, only_if_absent: bool = False
+) -> int:
+    """Write the YAML as the workspace profile's active version. Idempotent.
+
+    With `only_if_absent`, an already-active workspace profile is left alone and
+    its version id returned. Every bootstrap caller must pass it. Without it,
+    creating a channel on a second niche re-activates the single workspace
+    profile under that niche's forms, and items in flight on the first niche
+    then resolve a config whose form keys they do not have.
+    """
     from engine import niche, schema
+
+    if only_if_absent:
+        existing = active_workspace_version(conn)
+        if existing is not None:
+            return existing
 
     cfg = niche.load(niche_key)
     groups = {k: v for k, v in cfg.raw.items() if k not in IDENTITY_KEYS}

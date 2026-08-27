@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from api.deps import CurrentUserDep, require_current_user
 from api.project_access import visible_channel_ids
-from engine import niche, schema
+from engine import profiles, schema
 from engine.credentials import connected_platforms_by_channel
 from engine.db import tx
 from engine.phases import phase_of
@@ -56,7 +56,6 @@ def get_videos(user: CurrentUserDep):
                 v.c.updated_at, v.c.cost_cents, v.c.attempts, v.c.last_error,
                 v.c.next_attempt_at, v.c.hold_reason, v.c.lease_expires_at,
                 t.c.title,
-                c.c.niche_key,
                 c.c.display_name.label("channel_name"),
             )
             .select_from(v.join(t, v.c.topic_id == t.c.id).join(c, v.c.channel_id == c.c.id))
@@ -77,7 +76,9 @@ def get_videos(user: CurrentUserDep):
         health = classify(row)
         if health == "working":
             if row.channel_id not in gate3_required:
-                gate3_required[row.channel_id] = niche.load(row.niche_key).gate3_required
+                gate3_required[row.channel_id] = profiles.resolve_for_channel(
+                    row.channel_id
+                ).gate3_required
             updated_at = row.updated_at
             if updated_at.tzinfo is None:
                 updated_at = updated_at.replace(tzinfo=dt.timezone.utc)

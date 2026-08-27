@@ -15,9 +15,8 @@ import logging
 from sqlalchemy import select
 
 from engine import budget as budget_mod
-from engine import cost, prompts, schema
+from engine import cost, profiles, prompts, schema
 from engine import llm as llm_mod
-from engine import niche as niche_mod
 from engine.db import tx
 
 log = logging.getLogger(__name__)
@@ -30,7 +29,7 @@ def draft_for_channel(channel_id: str, *, llm=None, limit: int = 20) -> int:
     bill: the cap and the budget both bite before the queue is exhausted.
     """
     llm = llm or llm_mod.default()
-    cfg = niche_mod.for_channel(channel_id)
+    cfg = profiles.resolve_for_channel(channel_id)
     template = cfg["prompts"].get("comment_reply")
     if not template:
         # Not opting in is not an error. A niche without a reply prompt should
@@ -61,7 +60,7 @@ def draft_for_channel(channel_id: str, *, llm=None, limit: int = 20) -> int:
                 .order_by(sv.c.n.desc()).limit(1)
             ).scalar() or ""
 
-        prompt_version_id = prompts.register(cfg.key, "comment_reply", template)
+        prompt_version_id = prompts.register(cfg.project_id, "comment_reply", template)
         prompt = prompts.render(template, comment=row.text, script=script)
 
         try:

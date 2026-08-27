@@ -26,6 +26,7 @@ from engine.credential_crypto import CredentialKeyError
 from engine.credentials import CredentialService, connected_platforms_by_channel
 from engine.db import tx
 from engine.pipeline import clear_channel_holds
+from engine.profiles.importer import import_yaml_as_workspace
 
 router = APIRouter(dependencies=[require_current_user])
 
@@ -158,6 +159,10 @@ def create_channel(user: CurrentUserDep, request: ChannelCreate):
             _assert_niche_available(conn, cfg.key)
             values["project_id"] = _resolve_project(conn, user.id, request)
             conn.execute(schema.channels.insert().values(**values))
+            # Bootstrap the workspace profile from the niche YAML if nothing has
+            # created one yet. Temporary: the creation wizard replaces this in
+            # stage 4, and the YAML goes with it.
+            import_yaml_as_workspace(conn, cfg.key)
             row = _channel_or_404(conn, user.id, channel_id)
             result = _serialize_channel(conn, row)
     except IntegrityError:

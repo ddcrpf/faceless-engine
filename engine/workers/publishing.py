@@ -284,7 +284,7 @@ def publish(claim: WorkClaim) -> None:
             ).order_by(desc(schema.assets.c.created_at)).limit(1)
         ).one()
         channel_row = conn.execute(
-            select(schema.channels.c.enabled_platforms, schema.channels.c.niche_key)
+            select(schema.channels.c.enabled_platforms)
             .where(schema.channels.c.id == video_row.channel_id)
         ).one()
 

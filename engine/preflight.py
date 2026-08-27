@@ -21,8 +21,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import select
 
-from engine import niche as niche_mod
-from engine import schema, spend
+from engine import profiles, schema, spend
 from engine.channel_platforms import (
     PlatformConfigurationError,
     validate_enabled_platforms,
@@ -163,7 +162,7 @@ def check_publishing(
 
 
 def check_channel(problems: list[Problem], channel_id: str) -> list[str]:
-    """Validate the channel row and its niche config. Returns its platforms."""
+    """Validate the channel row and its resolved profile. Returns its platforms."""
     with tx() as conn:
         row = conn.execute(
             select(schema.channels).where(schema.channels.c.id == channel_id)
@@ -180,7 +179,7 @@ def check_channel(problems: list[Problem], channel_id: str) -> list[str]:
         ))
 
     try:
-        cfg = niche_mod.for_channel(channel_id)
+        cfg = profiles.resolve_for_channel(channel_id)
     except Exception as exc:  # noqa: BLE001 - reported, not raised
         problems.append(Problem("error", "niche", f"config will not load: {exc}"))
         return []

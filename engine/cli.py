@@ -357,6 +357,17 @@ def cmd_private_beta_assign_legacy_projects(args) -> int:
     return 0
 
 
+def cmd_profiles_import_yaml(args) -> int:
+    """One-time migration: lift a niche YAML into the workspace profile."""
+    from engine.db import tx
+    from engine.profiles.importer import import_yaml_as_workspace
+
+    with tx() as conn:
+        version_id = import_yaml_as_workspace(conn, args.niche_key)
+    print(f"workspace profile active at version id {version_id}")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -389,6 +400,13 @@ def main(argv=None) -> int:
     s.add_argument("--channel", default="hist-en")
     s.add_argument("--niche", default="history-animation")
     s.set_defaults(fn=cmd_demo)
+
+    s = sub.add_parser(
+        "profiles-import-yaml",
+        help="one-time: import a niche YAML as the workspace profile",
+    )
+    s.add_argument("niche_key")
+    s.set_defaults(fn=cmd_profiles_import_yaml)
 
     s = sub.add_parser("board", help="kanban counts")
     s.set_defaults(fn=cmd_board)

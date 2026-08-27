@@ -18,6 +18,48 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+def _abort_if_unattributable(
+    conn, table: str, column: str, orphan_sql: str, resolution: str
+) -> None:
+    """Stop the migration rather than delete rows it could not attribute.
+
+    prompt_versions.id is FK-referenced from topics, script_versions and
+    instagram_comments, so deleting rows here orphans published work on SQLite
+    and raises ForeignKeyViolation mid-upgrade on PostgreSQL. script_examples is
+    the live few-shot pool. Neither is ours to throw away: an unattributable row
+    is an operator decision, and the operator has to be told which rows.
+
+    Called BEFORE any DDL. pysqlite does not open a transaction for DDL, so an
+    abort after `ADD COLUMN` leaves the column behind and the operator's re-run
+    dies on "duplicate column name" instead of on the real problem.
+    """
+    rows = conn.execute(sa.text(orphan_sql)).scalars().all()
+    if not rows:
+        return
+    shown = ", ".join(str(r) for r in rows[:20])
+    if len(rows) > 20:
+        shown += f", ... ({len(rows) - 20} more)"
+    raise RuntimeError(
+        f"{len(rows)} {table} row(s) have no {column} and this migration will not "
+        f"delete them. Row ids: {shown}. {resolution} Then re-run the migration."
+    )
+
+
+def _check_upgrade_attributable(conn) -> None:
+    resolution = (
+        "Their niche_key matches no channel bound to a project. Bind a channel "
+        "on that niche to a project, or delete the rows deliberately."
+    )
+    for table in ("script_examples", "prompt_versions"):
+        _abort_if_unattributable(
+            conn, table, "project_id",
+            f"SELECT id FROM {table} WHERE niche_key NOT IN "
+            "(SELECT niche_key FROM channels WHERE project_id IS NOT NULL) "
+            "ORDER BY id",
+            resolution,
+        )
+
+
 def upgrade() -> None:
     """Scope the prompt registry and the few-shot pool to projects.
 
@@ -31,9 +73,14 @@ def upgrade() -> None:
 
     script_examples is the live few-shot pool feeding every script generation.
     An empty pool degrades output immediately, so the pool is COPIED to every
-    project whose channel used that niche rather than assigned to one.
+    project whose channel used that niche rather than assigned to one. The
+    original rows keep their ids and go to the earliest such project.
+
+    A row that maps to no project-bearing channel aborts the migration. See
+    _abort_if_unattributable.
     """
     conn = op.get_bind()
+    _check_upgrade_attributable(conn)
 
     op.add_column("prompt_versions", sa.Column("project_id", sa.String(), nullable=True))
     op.add_column("script_examples", sa.Column("project_id", sa.String(), nullable=True))
@@ -47,20 +94,36 @@ def upgrade() -> None:
         )
     """))
 
+    # Copies for every project on the niche EXCEPT the earliest, which the
+    # original row itself is assigned to below.
     conn.execute(sa.text("""
         INSERT INTO script_examples
             (niche_key, project_id, form_key, body, source, source_video_id,
              weight, active, created_at)
-        SELECT e.niche_key, c.project_id, e.form_key, e.body, e.source,
+        SELECT e.niche_key, p.project_id, e.form_key, e.body, e.source,
                e.source_video_id, e.weight, e.active, e.created_at
         FROM script_examples e
-        JOIN channels c ON c.niche_key = e.niche_key
-        WHERE e.project_id IS NULL AND c.project_id IS NOT NULL
+        JOIN (
+            SELECT DISTINCT niche_key, project_id FROM channels
+            WHERE project_id IS NOT NULL
+        ) p ON p.niche_key = e.niche_key
+        WHERE e.project_id IS NULL
+          AND p.project_id <> (
+              SELECT c.project_id FROM channels c
+              WHERE c.niche_key = e.niche_key AND c.project_id IS NOT NULL
+              ORDER BY c.created_at LIMIT 1
+          )
     """))
-    conn.execute(sa.text("DELETE FROM script_examples WHERE project_id IS NULL"))
+    conn.execute(sa.text("""
+        UPDATE script_examples SET project_id = (
+            SELECT c.project_id FROM channels c
+            WHERE c.niche_key = script_examples.niche_key
+              AND c.project_id IS NOT NULL
+            ORDER BY c.created_at LIMIT 1
+        )
+        WHERE project_id IS NULL
+    """))
 
-    # Rows whose niche no longer maps to any project cannot be attributed.
-    conn.execute(sa.text("DELETE FROM prompt_versions WHERE project_id IS NULL"))
 
     with op.batch_alter_table("prompt_versions", schema=None) as batch_op:
         batch_op.alter_column("project_id", nullable=False)
@@ -90,9 +153,23 @@ def downgrade() -> None:
     """Restore niche_key from each row's project channel.
 
     Lossy by nature: the copies made for a second project collapse back onto the
-    shared niche key.
+    shared niche key. A row whose project has no channel aborts the downgrade
+    rather than being deleted -- the same reasoning as on the way up.
     """
     conn = op.get_bind()
+
+    unresolved = (
+        "Their project has no channel to take a niche_key from. Attach a channel "
+        "to that project, or delete the rows deliberately."
+    )
+    for table in ("prompt_versions", "script_examples"):
+        _abort_if_unattributable(
+            conn, table, "niche_key",
+            f"SELECT id FROM {table} WHERE project_id NOT IN "
+            "(SELECT project_id FROM channels WHERE project_id IS NOT NULL) "
+            "ORDER BY id",
+            unresolved,
+        )
 
     op.add_column("prompt_versions", sa.Column("niche_key", sa.String(), nullable=True))
     op.add_column("script_examples", sa.Column("niche_key", sa.String(), nullable=True))
@@ -105,7 +182,6 @@ def downgrade() -> None:
                 ORDER BY c.created_at LIMIT 1
             )
         """))
-        conn.execute(sa.text(f"DELETE FROM {table} WHERE niche_key IS NULL"))
 
     with op.batch_alter_table("prompt_versions", schema=None) as batch_op:
         batch_op.alter_column("niche_key", nullable=False)

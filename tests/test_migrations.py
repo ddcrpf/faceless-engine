@@ -328,3 +328,282 @@ def test_bootstrap_assigns_every_migrated_channel_project_to_an_owner(migration_
     assert unowned == 0
     assert [(row["operation_id"], row["state"]) for row in publications] == [("op1", "live")]
     assert scripts == ["the original draft"]
+
+
+def _seed_profiles_era(engine, *, niche_configs=(), prompt_niches=(), example_niches=()):
+    """A database at 9107a67db6c5: one project-bearing channel on hist-a.
+
+    `niche_configs` are (niche_key, content_hash, config_json) snapshots, each
+    pinned by a video. `prompt_niches` and `example_niches` name the niche_key of
+    extra rows in the two tables 23d2b71ab1a9 rescopes.
+    """
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO projects "
+            "(id, display_name, platform, timezone, status, created_at, updated_at) "
+            "VALUES ('proj-a', 'A', 'youtube', 'UTC', 'active', "
+            "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ))
+        conn.execute(text(
+            "INSERT INTO channels "
+            "(id, display_name, niche_key, project_id, active, platform_accounts, "
+            "enabled_platforms, created_at, status, timezone, weekly_target, cadence, "
+            "storage_prefix, updated_at) VALUES "
+            "('ch-a', 'A', 'hist-a', 'proj-a', 1, '{}', '[\"youtube\"]', "
+            "CURRENT_TIMESTAMP, 'ready', 'UTC', 7, '{}', 'channels/ch-a', "
+            "CURRENT_TIMESTAMP)"
+        ))
+        for i, (niche_key, content_hash, config_json) in enumerate(niche_configs, start=1):
+            conn.execute(
+                text(
+                    "INSERT INTO niche_config_versions "
+                    "(id, niche_key, content_hash, config, first_seen_at) "
+                    "VALUES (:i, :n, :h, :c, CURRENT_TIMESTAMP)"
+                ),
+                {"i": i, "n": niche_key, "h": content_hash, "c": config_json},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO topics "
+                    "(id, channel_id, batch_id, title, angle, form_key, cost_cents, "
+                    "created_at) VALUES "
+                    "(:t, 'ch-a', 'b1', 'T', 'A', 'ledger', 0, CURRENT_TIMESTAMP)"
+                ),
+                {"t": f"t{i}"},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO videos "
+                    "(id, channel_id, topic_id, state, form_key, attempts, cost_cents, "
+                    "niche_config_version_id, created_at, updated_at) VALUES "
+                    "(:v, 'ch-a', :t, 'published', 'ledger', 0, 0, :i, "
+                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {"v": f"v{i}", "t": f"t{i}", "i": i},
+            )
+        for i, niche_key in enumerate(prompt_niches, start=1):
+            conn.execute(
+                text(
+                    "INSERT INTO prompt_versions "
+                    "(id, niche_key, kind, content_hash, body, created_at) VALUES "
+                    "(:i, :n, 'script', :h, :b, CURRENT_TIMESTAMP)"
+                ),
+                {"i": i, "n": niche_key, "h": f"ph{i}", "b": f"prompt body {i}"},
+            )
+        for i, niche_key in enumerate(example_niches, start=1):
+            conn.execute(
+                text(
+                    "INSERT INTO script_examples "
+                    "(id, niche_key, form_key, body, source, weight, active, created_at) "
+                    "VALUES (:i, :n, 'ledger', :b, 'seed', 1.0, 1, CURRENT_TIMESTAMP)"
+                ),
+                {"i": i, "n": niche_key, "b": f"example body {i}"},
+            )
+
+
+def test_scoping_migration_aborts_rather_than_delete_prompt_versions(migration_db):
+    """prompt_versions.id is FK-referenced from topics, script_versions and
+    instagram_comments. Deleting an unattributable row orphans published work."""
+    command.upgrade(_config(), "9107a67db6c5")
+    _seed_profiles_era(migration_db, prompt_niches=("hist-a", "retired-niche"))
+
+    with pytest.raises(RuntimeError, match=r"1 prompt_versions row\(s\) have no project_id"):
+        command.upgrade(_config(), "head")
+
+    with migration_db.connect() as conn:
+        bodies = conn.execute(
+            text("SELECT body FROM prompt_versions ORDER BY id")
+        ).scalars().all()
+    assert bodies == ["prompt body 1", "prompt body 2"], "nothing was deleted"
+    # The abort must land before any DDL: pysqlite does not open a transaction
+    # for ALTER TABLE, so a half-applied column would make the operator's re-run
+    # die on "duplicate column name" instead of on the real problem.
+    columns = {c["name"] for c in inspect(migration_db).get_columns("prompt_versions")}
+    assert "project_id" not in columns
+
+
+def test_scoping_migration_aborts_rather_than_empty_the_few_shot_pool(migration_db):
+    command.upgrade(_config(), "9107a67db6c5")
+    _seed_profiles_era(migration_db, example_niches=("hist-a", "retired-niche"))
+
+    with pytest.raises(RuntimeError, match=r"1 script_examples row\(s\) have no project_id"):
+        command.upgrade(_config(), "head")
+
+    with migration_db.connect() as conn:
+        bodies = conn.execute(
+            text("SELECT body FROM script_examples ORDER BY id")
+        ).scalars().all()
+    assert "example body 2" in bodies, "the unattributable example survived"
+    columns = {c["name"] for c in inspect(migration_db).get_columns("script_examples")}
+    assert "project_id" not in columns, "the abort landed before any DDL"
+
+
+def test_scoping_migration_attributes_every_row_it_can(migration_db):
+    command.upgrade(_config(), "9107a67db6c5")
+    _seed_profiles_era(
+        migration_db, prompt_niches=("hist-a",), example_niches=("hist-a", "hist-a")
+    )
+
+    command.upgrade(_config(), "head")
+
+    with migration_db.connect() as conn:
+        prompts = conn.execute(
+            text("SELECT id, project_id, body FROM prompt_versions ORDER BY id")
+        ).mappings().all()
+        examples = conn.execute(
+            text("SELECT id, project_id, body FROM script_examples ORDER BY id")
+        ).mappings().all()
+
+    assert [(r["id"], r["project_id"]) for r in prompts] == [(1, "proj-a")]
+    assert [(r["id"], r["project_id"], r["body"]) for r in examples] == [
+        (1, "proj-a", "example body 1"),
+        (2, "proj-a", "example body 2"),
+    ]
+
+
+def test_scoping_downgrade_aborts_rather_than_delete_a_row_it_cannot_map_back(
+    migration_db,
+):
+    command.upgrade(_config(), "9107a67db6c5")
+    _seed_profiles_era(migration_db, prompt_niches=("hist-a",))
+    command.upgrade(_config(), "head")
+    with migration_db.begin() as conn:
+        # A project with no channel: the downgrade has no niche_key to restore.
+        conn.execute(text(
+            "INSERT INTO projects "
+            "(id, display_name, platform, timezone, status, created_at, updated_at) "
+            "VALUES ('proj-orphan', 'Orphan', 'youtube', 'UTC', 'active', "
+            "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ))
+        conn.execute(text(
+            "INSERT INTO prompt_versions "
+            "(id, project_id, kind, content_hash, body, created_at) VALUES "
+            "(99, 'proj-orphan', 'script', 'orphan', 'orphan body', CURRENT_TIMESTAMP)"
+        ))
+
+    with pytest.raises(RuntimeError, match=r"1 prompt_versions row\(s\) have no niche_key"):
+        command.downgrade(_config(), "9107a67db6c5")
+
+    with migration_db.connect() as conn:
+        bodies = conn.execute(
+            text("SELECT body FROM prompt_versions ORDER BY id")
+        ).scalars().all()
+    assert "orphan body" in bodies
+    columns = {c["name"] for c in inspect(migration_db).get_columns("prompt_versions")}
+    assert "niche_key" not in columns, "the abort landed before any DDL"
+
+
+def test_scoping_downgrade_restores_niche_key_when_every_row_maps_back(migration_db):
+    command.upgrade(_config(), "9107a67db6c5")
+    _seed_profiles_era(
+        migration_db, prompt_niches=("hist-a",), example_niches=("hist-a",)
+    )
+    command.upgrade(_config(), "head")
+
+    command.downgrade(_config(), "9107a67db6c5")
+
+    with migration_db.connect() as conn:
+        prompts = conn.execute(
+            text("SELECT niche_key, body FROM prompt_versions ORDER BY id")
+        ).mappings().all()
+        examples = conn.execute(
+            text("SELECT niche_key, body FROM script_examples ORDER BY id")
+        ).mappings().all()
+    assert [(r["niche_key"], r["body"]) for r in prompts] == [("hist-a", "prompt body 1")]
+    assert [(r["niche_key"], r["body"]) for r in examples] == [("hist-a", "example body 1")]
+
+
+def _golden_config(**over) -> str:
+    import json
+
+    cfg = json.loads(
+        (ROOT / "tests" / "fixtures" / "history_animation_golden.json")
+        .read_text(encoding="utf-8")
+    )
+    cfg.update({"niche_key": "hist-a", "display_name": "A"})
+    cfg.update(over)
+    return json.dumps(cfg)
+
+
+def test_repoint_migration_dedupes_configs_shared_across_niches(migration_db):
+    """The old constraint was UNIQUE(niche_key, content_hash); effective_configs
+    is unique on content_hash alone, so a straight copy raised IntegrityError."""
+    command.upgrade(_config(), "9107a67db6c5")
+    shared = _golden_config()
+    _seed_profiles_era(migration_db, niche_configs=[
+        ("hist-a", "samehash", shared),
+        ("hist-b", "samehash", shared),
+    ])
+
+    command.upgrade(_config(), "head")
+
+    with migration_db.connect() as conn:
+        configs = conn.execute(
+            text("SELECT id, content_hash FROM effective_configs")
+        ).mappings().all()
+        pins = conn.execute(
+            text("SELECT id, effective_config_id FROM videos ORDER BY id")
+        ).mappings().all()
+
+    assert [r["content_hash"] for r in configs] == ["samehash"]
+    only = configs[0]["id"]
+    assert [(r["id"], r["effective_config_id"]) for r in pins] == [
+        ("v1", only), ("v2", only)
+    ]
+
+
+def test_repoint_migration_bootstraps_the_workspace_profile(migration_db):
+    """Between `alembic upgrade head` and a manual YAML import there was no
+    workspace profile, so resolve_for_channel raised, GET /api/videos 500d and
+    every worker burned a retry attempt on every claimable video."""
+    from engine import profiles
+
+    command.upgrade(_config(), "9107a67db6c5")
+    _seed_profiles_era(migration_db, niche_configs=[("hist-a", "h1", _golden_config())])
+
+    command.upgrade(_config(), "head")
+
+    with migration_db.connect() as conn:
+        profile = conn.execute(text(
+            "SELECT p.scope, p.scope_ref, v.version_no, v.note FROM creative_profiles p "
+            "JOIN creative_profile_versions v ON v.id = p.active_version_id"
+        )).mappings().one()
+
+    assert (profile["scope"], profile["scope_ref"], profile["version_no"]) == (
+        "workspace", "", 1
+    )
+    assert "bootstrapped" in profile["note"]
+
+    db.reset_engine()
+    cfg = profiles.resolve_for_channel("ch-a")
+    assert cfg.project_id == "proj-a"
+    assert "niche_key" not in cfg.raw, "identity keys belong on the project row"
+    assert len(cfg.forms) >= 3
+
+
+def test_repoint_migration_leaves_an_existing_workspace_profile_alone(migration_db):
+    command.upgrade(_config(), "9107a67db6c5")
+    _seed_profiles_era(migration_db, niche_configs=[("hist-a", "h1", _golden_config())])
+    with migration_db.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO creative_profiles "
+            "(id, scope, scope_ref, active_version_id, created_at, updated_at) VALUES "
+            "('cp_existing', 'workspace', '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ))
+        conn.execute(text(
+            "INSERT INTO creative_profile_versions "
+            "(id, profile_id, version_no, groups, content_hash, note, created_at) VALUES "
+            "(1, 'cp_existing', 1, '{}', 'hand', 'hand made', CURRENT_TIMESTAMP)"
+        ))
+
+    command.upgrade(_config(), "head")
+
+    with migration_db.connect() as conn:
+        ids = conn.execute(
+            text("SELECT id FROM creative_profiles ORDER BY id")
+        ).scalars().all()
+        notes = conn.execute(
+            text("SELECT note FROM creative_profile_versions ORDER BY id")
+        ).scalars().all()
+    assert ids == ["cp_existing"]
+    assert notes == ["hand made"]

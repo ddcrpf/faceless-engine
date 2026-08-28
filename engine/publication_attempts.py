@@ -67,6 +67,7 @@ _SAFE_ERROR_CODES = {
     "instagram.container_error",
     "instagram.container_expired",
     "instagram.published_media_missing",
+    "instagram.published_media_ambiguous",
 }
 
 

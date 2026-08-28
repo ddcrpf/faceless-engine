@@ -17,6 +17,7 @@ from engine.platforms.youtube_resumable import (
 )
 from engine.publication_attempts import (
     begin_attempt,
+    mark_definite_failure,
     mark_live,
     require_reconciliation,
 )
@@ -59,7 +60,7 @@ def _existing_result(row):
     if state is PublicationState.LIVE:
         return Found(row.platform_video_id, row.url)
     if state is PublicationState.RECONCILIATION_REQUIRED:
-        return Unresolved(row.ambiguity_code or "youtube.reconciliation_required")
+        return Unresolved(row.ambiguity_code or "publication.reconciliation_required")
     return None
 
 
@@ -181,6 +182,31 @@ def reconcile_publication(
 # caption marker: an Instagram caption is the copy the audience reads.
 
 
+def _mark_instagram_absent(
+    publication_id: int, claim: WorkClaim, code: str
+) -> DefinitelyAbsent:
+    """Record that no public post exists, so the bounded retry path can resume.
+
+    `new_upload` accepts `failed`, so the next tick opens a fresh container. A
+    new container cannot duplicate a post that was never created -- which is
+    why this is a definite failure and not an operator escalation.
+    """
+    with tx() as conn:
+        attempt = begin_attempt(conn, claim, publication_id, "automatic_reconcile")
+        mark_definite_failure(conn, claim, publication_id, attempt.id, code)
+    return DefinitelyAbsent(code)
+
+
+def _mark_instagram_unresolved(
+    publication_id: int, claim: WorkClaim, code: str
+) -> Unresolved:
+    """Record a genuinely ambiguous outcome for an operator to resolve."""
+    with tx() as conn:
+        attempt = begin_attempt(conn, claim, publication_id, "automatic_reconcile")
+        require_reconciliation(conn, claim, publication_id, attempt.id, code)
+    return Unresolved(code)
+
+
 def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, client):
     with tx() as conn:
         row = conn.execute(
@@ -194,23 +220,26 @@ def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, cl
     if not container_id:
         # No container was ever recorded, so no Reel can exist for this
         # operation. Refusing to guess is the whole point.
-        return Unresolved("instagram.no_container")
+        return _mark_instagram_absent(
+            publication_id, claim, "instagram.no_container"
+        )
 
     status = client.container_status(container_id)
 
     if status == ContainerStatus.PUBLISHED.value:
+        # A Reel exists, but nothing ties it to THIS operation. Instagram has no
+        # equivalent of the YouTube operation marker -- deliberately, because an
+        # Instagram caption is the copy the audience reads -- so the media
+        # listing cannot identify our post. Taking the most recent item would
+        # attribute a Reel the creator published manually, or from another
+        # system, to this production. An operator names the media id instead.
         media = client.find_recent_media()
-        if not media:
-            return Unresolved("instagram.published_media_missing")
-        item = media[0]
-        media_id = str(item["id"])
-        url = str(item.get("permalink") or f"https://www.instagram.com/reel/{media_id}/")
-        with tx() as conn:
-            attempt = begin_attempt(conn, claim, publication_id, "automatic_reconcile")
-            mark_live(
-                conn, claim, publication_id, attempt.id, RemotePublication(media_id, url)
-            )
-        return Found(media_id, url)
+        code = (
+            "instagram.published_media_missing"
+            if not media
+            else "instagram.published_media_ambiguous"
+        )
+        return _mark_instagram_unresolved(publication_id, claim, code)
 
     if status == ContainerStatus.FINISHED.value:
         # Processed but never published. Publishing it is safe: the container is
@@ -218,6 +247,12 @@ def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, cl
         return Resumable(0)
 
     if status in (ContainerStatus.ERROR.value, ContainerStatus.EXPIRED.value):
-        return DefinitelyAbsent(f"instagram.container_{status.lower()}")
+        return _mark_instagram_absent(
+            publication_id, claim, f"instagram.container_{status.lower()}"
+        )
 
-    return Unresolved("instagram.container_in_progress")
+    # Still encoding after `await_container` already polled to its documented
+    # limit. Whether a Reel appears is genuinely unknown from here.
+    return _mark_instagram_unresolved(
+        publication_id, claim, "instagram.container_in_progress"
+    )

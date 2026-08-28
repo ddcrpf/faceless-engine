@@ -247,8 +247,12 @@ def test_a_lost_instagram_publish_response_never_duplicates(
     """The scenario the whole design exists for.
 
     The Reel posts, the response is lost. The video must not be marked live on
-    a guess, and the retry must resolve the existing post rather than create a
-    second one.
+    a guess, and the retry must not create a second one.
+
+    Recovery stops short of declaring which Reel it was. Instagram has no
+    operation marker, so the media listing cannot prove that the most recent
+    Reel came from this operation rather than from the creator's own posting.
+    The operation escalates for a person to resolve by naming the media id.
     """
     video_id, transport = _instagram_ready(
         tmp_db, channel, fake_storage, tmp_path, monkeypatch, lose_publish_response=True
@@ -258,7 +262,6 @@ def test_a_lost_instagram_publish_response_never_duplicates(
     assert transport.published_count == 1
     assert _publication(tmp_db, video_id).state in ("reconciling", "reconciliation_required")
 
-    # Recovery: the same operation resolves to the post that already exists.
     transport.lose_publish_response = False
     with tmp_db.tx() as conn:
         conn.execute(
@@ -270,8 +273,15 @@ def test_a_lost_instagram_publish_response_never_duplicates(
 
     row = _publication(tmp_db, video_id)
     assert transport.published_count == 1, "recovery must not create a second Reel"
-    assert row.state == "live"
-    assert row.platform_video_id
+    assert row.state == "reconciliation_required"
+    assert row.platform_video_id is None
+    # The hold and the queue entry must arrive together. A held channel with no
+    # queue row is a production nobody can see or recover.
+    with tmp_db.tx() as conn:
+        video = conn.execute(
+            select(schema.videos.c.hold_reason).where(schema.videos.c.id == video_id)
+        ).one()
+    assert video.hold_reason == "publication.reconciliation_required"
 
 
 def test_the_platform_gate_and_the_publisher_registry_stay_in_step():

@@ -60,6 +60,7 @@ from engine.publications import (
     ensure_operation,
 )
 from engine.reconciliation import (
+    DefinitelyAbsent,
     Found,
     Resumable,
     Unresolved,
@@ -451,6 +452,11 @@ def _publish_instagram(context: PublishContext) -> None:
         )
         if isinstance(result, Found):
             return
+        if isinstance(result, DefinitelyAbsent):
+            # No Reel exists, so this is an ordinary failure, not an operator
+            # question. Holding the channel here would turn a retryable attempt
+            # into a stuck production nobody is waiting on.
+            raise RuntimeError(result.reason)
         if not isinstance(result, Resumable):
             raise ChannelHoldRequired(
                 context.channel_id, "publication.reconciliation_required"

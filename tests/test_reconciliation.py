@@ -17,7 +17,14 @@ from engine.platforms.youtube_resumable import (
 from engine.publication_attempts import begin_attempt
 from engine.publication_sessions import store_session_uri
 from engine.publications import ensure_operation
-from engine.reconciliation import Found, Resumable, Unresolved, reconcile_publication
+from engine.reconciliation import (
+    DefinitelyAbsent,
+    Found,
+    Resumable,
+    Unresolved,
+    reconcile_instagram_publication,
+    reconcile_publication,
+)
 from engine.states import State
 
 
@@ -254,3 +261,181 @@ def test_lease_loss_during_probe_cannot_finalize_provider_result(
         publication = conn.execute(select(schema.publications)).one()
     assert publication.state == "reconciling"
     assert publication.platform_video_id is None
+
+
+# --------------------------------------------------------------------------
+# Instagram
+# --------------------------------------------------------------------------
+#
+# Instagram has no operation marker, so the container is the only evidence.
+# What the container says decides whether an outcome is a definite failure the
+# pipeline may retry, or a genuine ambiguity a person must resolve. Collapsing
+# those two would either manufacture operator work or risk a duplicate post.
+
+
+@pytest.fixture()
+def instagram_operation(tmp_db, channel, fake_llm):
+    """An Instagram publication left mid-flight, with a recorded container."""
+    from engine.publication_containers import record_container
+    from engine.workers import topics as topics_worker
+
+    topics_worker.propose_batch("ch1", n=1)
+    with tmp_db.tx() as conn:
+        video_id = conn.execute(select(schema.videos.c.id)).scalar_one()
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == video_id)
+            .values(state="publishing", lease_token="lease-1", leased_by="ticker-1")
+        )
+        claim = WorkClaim(video_id, State.PUBLISHING, "lease-1", "ticker-1")
+        operation = ensure_operation(conn, claim, "instagram")
+        attempt = begin_attempt(conn, claim, operation.id, "new_upload")
+        record_container(conn, claim, operation.id, attempt.id, "container-1")
+    return operation, claim
+
+
+class InstagramClient:
+    def __init__(self, *, status, media=None):
+        self.status = status
+        self.media = media if media is not None else []
+        self.publish_calls = 0
+
+    def container_status(self, container_id):
+        return self.status
+
+    def find_recent_media(self, limit=25):
+        return self.media
+
+    def publish(self, container_id):
+        self.publish_calls += 1
+        raise AssertionError("reconciliation must not publish")
+
+
+def _publication(tmp_db):
+    with tmp_db.tx() as conn:
+        return conn.execute(select(schema.publications)).one()
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        ("ERROR", "instagram.container_error"),
+        ("EXPIRED", "instagram.container_expired"),
+    ],
+)
+def test_dead_container_is_a_definite_failure_not_an_operator_question(
+    tmp_db, instagram_operation, status, code
+):
+    operation, claim = instagram_operation
+    client = InstagramClient(status=status)
+
+    result = reconcile_instagram_publication(operation.id, claim=claim, client=client)
+
+    assert result == DefinitelyAbsent(code)
+    publication = _publication(tmp_db)
+    # `failed`, not `reconciliation_required`: no Reel exists, so there is
+    # nothing for a person to decide and the normal retry path owns it.
+    assert publication.state == "failed"
+    assert publication.ambiguity_code is None
+    assert client.publish_calls == 0
+
+
+def test_missing_container_is_a_definite_failure(tmp_db, channel, fake_llm):
+    from engine.workers import topics as topics_worker
+
+    topics_worker.propose_batch("ch1", n=1)
+    with tmp_db.tx() as conn:
+        video_id = conn.execute(select(schema.videos.c.id)).scalar_one()
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == video_id)
+            .values(state="publishing", lease_token="lease-1", leased_by="ticker-1")
+        )
+        claim = WorkClaim(video_id, State.PUBLISHING, "lease-1", "ticker-1")
+        operation = ensure_operation(conn, claim, "instagram")
+        begin_attempt(conn, claim, operation.id, "new_upload")
+
+    result = reconcile_instagram_publication(
+        operation.id, claim=claim, client=InstagramClient(status="IN_PROGRESS")
+    )
+
+    assert result == DefinitelyAbsent("instagram.no_container")
+    assert _publication(tmp_db).state == "failed"
+
+
+def test_definite_failure_allows_a_fresh_upload_attempt(tmp_db, instagram_operation):
+    operation, claim = instagram_operation
+    reconcile_instagram_publication(
+        operation.id, claim=claim, client=InstagramClient(status="ERROR")
+    )
+
+    with tmp_db.tx() as conn:
+        attempt = begin_attempt(conn, claim, operation.id, "new_upload")
+
+    assert attempt.number == 3
+    assert _publication(tmp_db).state == "uploading"
+
+
+def test_container_still_encoding_escalates_to_the_operator_queue(
+    tmp_db, instagram_operation
+):
+    operation, claim = instagram_operation
+
+    result = reconcile_instagram_publication(
+        operation.id, claim=claim, client=InstagramClient(status="IN_PROGRESS")
+    )
+
+    assert result == Unresolved("instagram.container_in_progress")
+    publication = _publication(tmp_db)
+    assert publication.state == "reconciliation_required"
+    assert publication.ambiguity_code == "instagram.container_in_progress"
+
+
+def test_published_container_never_claims_an_unattributable_reel(
+    tmp_db, instagram_operation
+):
+    operation, claim = instagram_operation
+    # A Reel the creator posted from another system. Nothing ties it to this
+    # operation, so "most recent" is not evidence.
+    client = InstagramClient(
+        status="PUBLISHED",
+        media=[{"id": "unrelated-reel", "permalink": "https://instagram.test/other"}],
+    )
+
+    result = reconcile_instagram_publication(operation.id, claim=claim, client=client)
+
+    assert result == Unresolved("instagram.published_media_ambiguous")
+    publication = _publication(tmp_db)
+    assert publication.state == "reconciliation_required"
+    assert publication.platform_video_id is None
+    assert publication.url is None
+
+
+def test_published_container_with_no_media_escalates_as_missing(
+    tmp_db, instagram_operation
+):
+    operation, claim = instagram_operation
+
+    result = reconcile_instagram_publication(
+        operation.id, claim=claim, client=InstagramClient(status="PUBLISHED", media=[])
+    )
+
+    assert result == Unresolved("instagram.published_media_missing")
+    assert _publication(tmp_db).ambiguity_code == "instagram.published_media_missing"
+
+
+def test_finished_container_is_resumable_without_escalation(
+    tmp_db, instagram_operation
+):
+    operation, claim = instagram_operation
+
+    result = reconcile_instagram_publication(
+        operation.id, claim=claim, client=InstagramClient(status="FINISHED")
+    )
+
+    assert result == Resumable(0)
+    # The container is processed and unconsumed, so publishing it is the next
+    # step. Nothing is escalated and nothing is failed.
+    publication = _publication(tmp_db)
+    assert publication.state == "uploading"
+    assert publication.ambiguity_code is None

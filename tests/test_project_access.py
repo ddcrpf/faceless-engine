@@ -224,7 +224,7 @@ def test_aggregates_never_count_another_project(client_a):
     assert "Secret title b" not in client_a.get("/api/costs").text
 
 
-def test_member_can_invite_and_toggle_youtube_longform(client_a):
+def test_member_can_invite_and_toggle_a_producible_stream(client_a):
     invitation = client_a.post(
         "/api/projects/project-a/invitations", json={"email": "SISTER@example.com"}
     )
@@ -232,10 +232,27 @@ def test_member_can_invite_and_toggle_youtube_longform(client_a):
     assert invitation.json()["email"] == "sister@example.com"
 
     response = client_a.patch(
-        "/api/projects/project-a/streams/youtube_longform", json={"enabled": True}
+        "/api/projects/project-a/streams/youtube_short", json={"enabled": True}
     )
     assert response.status_code == 200
     assert response.json()["enabled"] is True
+    assert response.json()["available"] is True
+
+
+def test_a_stream_with_no_production_path_cannot_be_turned_on(client_a):
+    """Publishing ignores the stream key and uses enabled_platforms[0].
+
+    Long-form has no production path, so enabling it would promise a
+    destination that never receives anything.
+    """
+    response = client_a.patch(
+        "/api/projects/project-a/streams/youtube_longform", json={"enabled": True}
+    )
+
+    assert response.status_code == 422
+    streams = client_a.get("/api/projects/project-a/streams").json()
+    longform = next(s for s in streams if s["key"] == "youtube_longform")
+    assert longform == {**longform, "enabled": False, "available": False}
 
 
 def test_non_member_cannot_invite_into_another_project(client_a):

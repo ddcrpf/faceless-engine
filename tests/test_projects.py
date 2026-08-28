@@ -246,7 +246,7 @@ def test_member_can_only_toggle_platform_stream_keys(tmp_db):
     )
 
     stream = set_stream_enabled(
-        actor_user_id="user-a", project_id=project["id"], key="youtube_longform", enabled=True
+        actor_user_id="user-a", project_id=project["id"], key="youtube_short", enabled=True
     )
 
     assert stream["enabled"] is True
@@ -254,6 +254,53 @@ def test_member_can_only_toggle_platform_stream_keys(tmp_db):
         set_stream_enabled(
             actor_user_id="user-a", project_id=project["id"], key="instagram_reel", enabled=True
         )
+
+
+def test_a_new_project_only_enables_streams_it_can_produce(tmp_db):
+    _seed_user(tmp_db)
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Shorts",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+
+    with tmp_db.tx() as conn:
+        streams = {
+            row.key: row.enabled
+            for row in conn.execute(
+                select(schema.project_streams).where(
+                    schema.project_streams.c.project_id == project["id"]
+                )
+            ).all()
+        }
+
+    assert streams == {"youtube_short": True, "youtube_longform": False}
+
+
+def test_turning_on_a_stream_with_no_production_path_is_refused(tmp_db):
+    _seed_user(tmp_db)
+    project = create_project(
+        actor_user_id="user-a",
+        display_name="History Shorts",
+        platform="youtube",
+        timezone="UTC",
+        monthly_budget_cents=None,
+    )
+
+    with pytest.raises(ProjectValidationError):
+        set_stream_enabled(
+            actor_user_id="user-a", project_id=project["id"],
+            key="youtube_longform", enabled=True,
+        )
+
+    # Turning it off stays allowed: that direction promises nothing.
+    off = set_stream_enabled(
+        actor_user_id="user-a", project_id=project["id"],
+        key="youtube_longform", enabled=False,
+    )
+    assert off["enabled"] is False
 
 
 def test_audit_writer_redacts_sensitive_keys_and_ignores_malformed_detail(tmp_db):

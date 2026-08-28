@@ -607,3 +607,39 @@ def test_repoint_migration_leaves_an_existing_workspace_profile_alone(migration_
         ).scalars().all()
     assert ids == ["cp_existing"]
     assert notes == ["hand made"]
+
+
+def test_stream_migration_turns_off_streams_with_no_production_path(migration_db):
+    """Projects were seeded with every stream on, including inert ones.
+
+    Publishing resolves its destination from channels.enabled_platforms[0] and
+    ignores the stream key, so long-form and the non-Reel Instagram surfaces
+    were destinations a creator could switch on and never receive anything from.
+    """
+    command.upgrade(_config(), "a651319ce5ea")
+    with migration_db.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO projects "
+                "(id, display_name, platform, timezone, status, created_at, updated_at) "
+                "VALUES ('p1', 'Shorts', 'youtube', 'UTC', 'active', "
+                "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+        for index, key in enumerate(("youtube_short", "youtube_longform")):
+            conn.execute(
+                text(
+                    "INSERT INTO project_streams "
+                    "(id, project_id, key, enabled, settings, created_at, updated_at) "
+                    f"VALUES ('s{index}', 'p1', '{key}', 1, '{{}}', "
+                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                )
+            )
+
+    command.upgrade(_config(), "head")
+
+    with migration_db.begin() as conn:
+        rows = dict(
+            conn.execute(text("SELECT key, enabled FROM project_streams")).all()
+        )
+    assert rows == {"youtube_short": 1, "youtube_longform": 0}

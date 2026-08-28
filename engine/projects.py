@@ -104,7 +104,9 @@ def create_project_in(
                 id=str(uuid.uuid4()),
                 project_id=project_id,
                 key=key,
-                enabled=True,
+                # A stream nothing can produce starts off, so a new project
+                # never shows a destination it cannot deliver to.
+                enabled=key in schema.PRODUCIBLE_STREAM_KEYS,
                 settings={},
                 created_at=now,
                 updated_at=now,
@@ -275,6 +277,12 @@ def set_stream_enabled(
             raise ProjectAccessDenied("project is unavailable")
         if key not in schema.STREAM_KEYS_BY_PLATFORM[project.platform]:
             raise ProjectValidationError("stream key is not supported by this platform")
+        if enabled and key not in schema.PRODUCIBLE_STREAM_KEYS:
+            # Refused at the source rather than hidden in the UI: enabling this
+            # would promise a destination with no production path behind it.
+            raise ProjectValidationError(
+                "this format cannot be produced yet, so it cannot be turned on"
+            )
         result = conn.execute(
             schema.project_streams.update()
             .where(

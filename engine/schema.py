@@ -59,6 +59,15 @@ STREAM_KEYS_BY_PLATFORM = {
 
 STREAM_KEYS = tuple(k for keys in STREAM_KEYS_BY_PLATFORM.values() for k in keys)
 
+# Streams that can actually be produced today. Publishing resolves its
+# destination from channels.enabled_platforms[0] and ignores the stream key
+# entirely, so only the vertical short-form path exists: a YouTube upload and an
+# Instagram Reel. The rest are declared destinations with no production path.
+#
+# This is the one place that answers "can we make this?", so the enable
+# boundary and any future production-start boundary agree.
+PRODUCIBLE_STREAM_KEYS = ("youtube_short", "instagram_reel")
+
 PROFILE_SCOPES = ("workspace", "project", "stream")
 
 # The workspace profile is a single row. scope_ref is NOT NULL and empty for it

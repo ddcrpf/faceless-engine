@@ -351,6 +351,10 @@ export interface ProjectStream {
   project_id: string
   key: ProjectStreamKey
   enabled: boolean
+  // Whether this format can be produced at all, which is a different question
+  // from whether the creator has it switched on. Turning on an unavailable
+  // stream is refused by the API, so it must not render as a working toggle.
+  available: boolean
   settings: Record<string, unknown>
   monthly_budget_cents: number | null
   created_at: string

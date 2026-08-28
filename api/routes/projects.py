@@ -68,7 +68,16 @@ def _streams(conn, project_id: str) -> list[dict]:
         .where(schema.project_streams.c.project_id == project_id)
         .order_by(schema.project_streams.c.key)
     ).all()
-    return [_serialize(row) for row in rows]
+    # `available` says whether this format can be produced at all, which is a
+    # different question from whether the creator has it switched on. Without
+    # it a surface can only render a toggle that fails when used.
+    return [
+        {
+            **_serialize(row),
+            "available": row.key in schema.PRODUCIBLE_STREAM_KEYS,
+        }
+        for row in rows
+    ]
 
 
 @router.get("/me")
@@ -189,4 +198,7 @@ def update_stream(
         raise HTTPException(404, "project not found") from None
     except projects_service.ProjectValidationError as exc:
         raise HTTPException(422, str(exc)) from None
-    return _iso(stream)
+    return {
+        **_iso(stream),
+        "available": stream["key"] in schema.PRODUCIBLE_STREAM_KEYS,
+    }

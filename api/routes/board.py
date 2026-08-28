@@ -19,8 +19,14 @@ router = APIRouter(dependencies=[require_current_user])
 _SKIP = {State.TOPIC_REJECTED.value, State.KILLED.value}
 
 
+# Lease columns are selected because `classify` needs them, but they never
+# leave the process: AGENTS.md forbids serializing a worker lease over a
+# runtime API, and a lease is a worker-fencing detail, not creator information.
+_INTERNAL_FIELDS = {"lease_expires_at"}
+
+
 def _serialize(row) -> dict:
-    d = dict(row._mapping)
+    d = {k: v for k, v in row._mapping.items() if k not in _INTERNAL_FIELDS}
     for k, v in d.items():
         if isinstance(v, dt.datetime):
             d[k] = v.isoformat()

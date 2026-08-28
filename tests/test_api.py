@@ -7,6 +7,7 @@ development authentication bypass. Private-beta authentication has separate test
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import json
 from urllib.parse import parse_qs, urlparse
@@ -176,6 +177,54 @@ def test_videos_projection_reports_a_blocked_video_without_an_eta(seeded_channel
     assert "402" in video["blocked_reason"]
 
 
+def test_videos_projection_never_serializes_a_worker_lease(seeded_channel):
+    # AGENTS.md: a runtime API must never serialize a worker lease. The lease
+    # window is read to classify health; it must not reach the response.
+    c, channel_id = seeded_channel
+    from engine import db
+
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == video_id)
+            .values(
+                state=State.VISUALIZING.value,
+                lease_token="lease-secret",
+                leased_by="worker-1",
+                lease_expires_at=dt.datetime.now(dt.timezone.utc)
+                + dt.timedelta(minutes=5),
+            )
+        )
+
+    video = next(
+        row for row in c.get("/api/videos").json() if row["id"] == video_id
+    )
+
+    assert video["health"] == "working"
+    assert not {"lease_token", "leased_by", "lease_expires_at"} & set(video)
+    assert "lease-secret" not in json.dumps(video)
+
+
+def test_worker_runs_never_serializes_a_worker_lease(seeded_channel):
+    c, channel_id = seeded_channel
+    from engine import db
+
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(schema.worker_runs.insert().values(
+            worker="scripter", video_id=video_id, state=State.SCRIPTING.value,
+            lease_token="lease-secret", leased_by="worker-1", ok=True,
+            duration_ms=120, cost_cents=0.0,
+        ))
+
+    body = c.get("/api/ops/worker-runs").json()
+
+    assert [row["worker"] for row in body] == ["scripter"]
+    assert not {"lease_token", "leased_by"} & set(body[0])
+    assert "lease-secret" not in json.dumps(body)
+
+
 def test_costs_groups_stages_with_mean_cost(seeded_channel):
     c, channel_id = seeded_channel
     from engine import cost, db
@@ -302,7 +351,17 @@ def test_create_channel_normalizes_slug_and_starts_draft(client):
     assert body["id"] == "my-new-channel"
     assert body["status"] == "draft"
     assert body["active"] is False
-    assert body["storage_prefix"] == "channels/my-new-channel"
+    # Internal storage layout stays server-side; the row still carries it.
+    assert "storage_prefix" not in body
+    from engine import db
+
+    with db.tx() as conn:
+        stored = conn.execute(
+            select(schema.channels.c.storage_prefix).where(
+                schema.channels.c.id == "my-new-channel"
+            )
+        ).scalar_one()
+    assert stored == "channels/my-new-channel"
 
 
 def test_duplicate_non_archived_niche_is_rejected(client):
@@ -382,7 +441,62 @@ def test_activate_returns_structured_blockers(client):
     assert response.status_code == 409
     detail = response.json()["detail"]
     assert detail["message"] == "channel is not ready"
-    assert all(set(item) == {"severity", "where", "message"} for item in detail["problems"])
+    assert all(set(item) == {"severity", "area", "message"} for item in detail["problems"])
+
+
+def test_channel_readiness_never_names_deployment_configuration(client, monkeypatch):
+    """Preflight is an operator diagnostic. The API must not forward its text.
+
+    The raw problems name provider environment variables and, when the database
+    is unreachable, carry a SQLAlchemy error string that can include the
+    connection target. Every project member can reach this endpoint.
+    """
+    for variable in (
+        "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "REPLICATE_API_KEY",
+        "STORAGE_ENDPOINT_URL", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    create = {
+        "id": "leaky", "display_name": "Leaky", "niche_key": "history-animation",
+        "timezone": "UTC", "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=create).status_code == 201
+
+    detail = client.get("/api/channels/leaky").text
+    blockers = client.post("/api/channels/leaky/activate")
+
+    assert blockers.status_code == 409
+    for body in (detail, blockers.text):
+        for secret_ish in (
+            "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "REPLICATE_API_KEY",
+            "STORAGE_ACCESS_KEY", "DATABASE_URL", "sqlite:///",
+        ):
+            assert secret_ish not in body
+
+
+def test_deployment_problems_collapse_to_one_creator_facing_issue(
+    client, monkeypatch
+):
+    """Six unset variables are one problem to a creator, not six identical rows."""
+    for variable in (
+        "ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "REPLICATE_API_KEY",
+        "STORAGE_ENDPOINT_URL", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    create = {
+        "id": "collapsed", "display_name": "Collapsed",
+        "niche_key": "history-animation", "timezone": "UTC",
+        "weekly_target": 7, "cadence": {},
+    }
+    assert client.post("/api/channels", json=create).status_code == 201
+
+    problems = client.post("/api/channels/collapsed/activate").json()["detail"]["problems"]
+
+    system = [item for item in problems if item["area"] == "system"]
+    assert len(system) == 1
+    # The connection blocker stays separate and countable: it is the one the
+    # creator can actually act on.
+    assert [item["area"] for item in problems if item["area"] != "system"] == ["youtube"]
 
 
 def test_archive_releases_niche_for_reuse(client):

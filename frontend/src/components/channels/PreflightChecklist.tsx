@@ -11,12 +11,12 @@ export default function PreflightChecklist({ problems }: { problems: PreflightPr
   return (
     <div className="space-y-2">
       {problems.map((problem, index) => (
-        <div key={`${problem.where}-${index}`} className={`rounded-lg border px-3 py-2.5 text-sm ${
+        <div key={`${problem.area}-${index}`} className={`rounded-lg border px-3 py-2.5 text-sm ${
           problem.severity === 'error'
             ? 'border-error/25 bg-error-container/45 text-on-error-container'
             : 'border-outline-variant bg-surface-container-low text-on-surface-variant'
         }`}>
-          <span className="font-semibold capitalize">{problem.where}</span>
+          <span className="font-semibold capitalize">{problem.area}</span>
           <span className="mx-2 opacity-40">/</span>{problem.message}
         </div>
       ))}

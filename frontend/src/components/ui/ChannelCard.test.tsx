@@ -17,7 +17,6 @@ const pausedChannel: Channel = {
   weekly_target: 7,
   cadence: {},
   monthly_budget_cents: null,
-  storage_prefix: 'channels/hist-en',
   connected_platforms: [],
   created_at: '2026-08-15T00:00:00Z',
 }

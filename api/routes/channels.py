@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from api import creator_language
 from api.deps import CurrentUserDep, require_current_user
 from api.project_access import (
     channel_project_or_404,
@@ -70,8 +71,18 @@ def _timezone(value: str) -> str:
     return value
 
 
+# `storage_prefix` is internal storage layout. `platform_accounts` is written
+# once as {} at creation and never updated, so anything bound to it is
+# permanently blank -- `connected_platforms` is the maintained answer.
+_INTERNAL_CHANNEL_FIELDS = {"storage_prefix", "platform_accounts"}
+
+
 def _serialize(row) -> dict:
-    result = dict(row._mapping)
+    result = {
+        key: value
+        for key, value in row._mapping.items()
+        if key not in _INTERNAL_CHANNEL_FIELDS
+    }
     for key, value in result.items():
         if isinstance(value, dt.datetime):
             result[key] = value.isoformat()
@@ -191,7 +202,7 @@ def get_channel(user: CurrentUserDep, channel_id: str):
         # when the truth is "we cannot tell". Use a distinct key so callers
         # can't mistake "unreadable" for "absent".
         result["credentials"] = {"available": False}
-    result["preflight"] = [problem.__dict__ for problem in preflight.run(channel_id)]
+    result["preflight"] = creator_language.project_preflight(preflight.run(channel_id))
     return result
 
 
@@ -237,7 +248,11 @@ def _set_status(user_id: str, channel_id: str, lifecycle_status: str) -> dict:
 def activate_channel(user: CurrentUserDep, channel_id: str):
     with tx() as conn:
         _channel_or_404(conn, user.id, channel_id)
-    blocking = [problem.__dict__ for problem in preflight.errors(preflight.run(channel_id))]
+    # Projected before counting: the number a creator sees must be the number
+    # of distinct things they were told about, not the raw internal count.
+    blocking = creator_language.project_preflight(
+        preflight.errors(preflight.run(channel_id))
+    )
     if blocking:
         raise HTTPException(409, {"message": "channel is not ready", "problems": blocking})
     return _set_status(user.id, channel_id, "ready")

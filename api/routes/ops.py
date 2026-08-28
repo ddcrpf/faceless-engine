@@ -41,7 +41,13 @@ def get_worker_runs(user: CurrentUserDep):
     wr, v = schema.worker_runs, schema.videos
     with tx() as conn:
         rows = conn.execute(
-            select(wr)
+            # Explicit columns, not select(wr): the row carries lease_token and
+            # leased_by, and AGENTS.md forbids serializing a worker lease over a
+            # runtime API. A lease is the capability that completes worker work.
+            select(
+                wr.c.id, wr.c.worker, wr.c.video_id, wr.c.state, wr.c.ok,
+                wr.c.duration_ms, wr.c.cost_cents, wr.c.error, wr.c.started_at,
+            )
             .select_from(wr.join(v, wr.c.video_id == v.c.id))
             .where(v.c.channel_id.in_(visible_channel_ids(user.id)))
             .order_by(desc(wr.c.started_at)).limit(50)

@@ -125,7 +125,6 @@ export interface Channel {
   weekly_target: number
   cadence: Record<string, unknown>
   monthly_budget_cents: number | null
-  storage_prefix: string | null
   connected_platforms: string[]
   created_at: string
 }
@@ -150,7 +149,9 @@ export interface CredentialStatus {
 
 export interface PreflightProblem {
   severity: 'error' | 'warning'
-  where: string
+  // A product area, not an engine subsystem. Deployment failures arrive
+  // collapsed into a single 'system' entry with no configuration detail.
+  area: string
   message: string
 }
 

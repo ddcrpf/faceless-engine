@@ -21,7 +21,11 @@ def test_instagram_preflight_blocks_a_missing_credential(tmp_db, channel):
     preflight.check_publishing(problems, "ch1", ["instagram"])
 
     assert problems == [
-        preflight.Problem("error", "instagram", "channel has no connected Instagram credential")
+        preflight.Problem(
+            "error", "instagram",
+            "channel has no connected Instagram credential",
+            "instagram.not_connected",
+        )
     ]
 
 
@@ -42,7 +46,11 @@ def test_instagram_preflight_blocks_an_unverified_credential(tmp_db, channel):
     preflight.check_publishing(problems, "ch1", ["instagram"])
 
     assert problems == [
-        preflight.Problem("error", "instagram", "channel Instagram identity is not verified")
+        preflight.Problem(
+            "error", "instagram",
+            "channel Instagram identity is not verified",
+            "instagram.not_verified",
+        )
     ]
 
 
@@ -64,5 +72,9 @@ def test_instagram_preflight_warns_when_the_token_expires_within_a_week(tmp_db, 
     preflight.check_publishing(problems, "ch1", ["instagram"])
 
     assert problems == [
-        preflight.Problem("warning", "instagram", "channel Instagram token expires within 7 days")
+        preflight.Problem(
+            "warning", "instagram",
+            "channel Instagram token expires within 7 days",
+            "instagram.expiring",
+        )
     ]

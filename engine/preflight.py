@@ -34,16 +34,25 @@ class Problem:
     severity: str  # "error" blocks a live run; "warning" is worth knowing
     where: str
     message: str
+    # Stable identifier for the condition. `message` is an operator diagnostic
+    # and names environment variables, paths, and provider errors, so the API
+    # projects this instead of forwarding the text. Matching on message strings
+    # would break the moment the wording changed.
+    code: str = ""
 
     def __str__(self) -> str:
         mark = "ERROR" if self.severity == "error" else "warn "
         return f"[{mark}] {self.where}: {self.message}"
 
 
-def _env(problems: list[Problem], name: str, *, where: str, hint: str = "") -> str | None:
+def _env(
+    problems: list[Problem], name: str, *, where: str, code: str, hint: str = ""
+) -> str | None:
     value = os.environ.get(name)
     if not value:
-        problems.append(Problem("error", where, f"{name} is not set{hint and ' -- ' + hint}"))
+        problems.append(
+            Problem("error", where, f"{name} is not set{hint and ' -- ' + hint}", code)
+        )
         return None
     return value
 
@@ -55,18 +64,19 @@ def check_database(problems: list[Problem]) -> None:
             "DATABASE_URL is not set, so this process is using the local SQLite "
             f"fallback ({url()}). In a container that is an empty database that "
             "looks healthy and reports zeros.",
+            "database.unset",
         ))
     try:
         from engine import db
 
         db.assert_schema_ready()
     except Exception as exc:  # noqa: BLE001 - reported, not raised
-        problems.append(Problem("error", "database", str(exc)))
+        problems.append(Problem("error", "database", str(exc), "database.unavailable"))
 
 
 def check_storage(problems: list[Problem]) -> None:
     for var in ("STORAGE_ENDPOINT_URL", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY"):
-        _env(problems, var, where="storage")
+        _env(problems, var, where="storage", code="storage.not_configured")
 
     public = os.environ.get("STORAGE_PUBLIC_URL") or os.environ.get("STORAGE_ENDPOINT_URL")
     if public and _looks_internal(public):
@@ -75,6 +85,7 @@ def check_storage(problems: list[Problem]) -> None:
             f"STORAGE_PUBLIC_URL resolves to an internal address ({public}). "
             "Instagram fetches the render from this URL over the public "
             "internet; it will fail ~200s into publishing with an opaque error.",
+            "storage.not_reachable",
         ))
 
 
@@ -87,9 +98,9 @@ def _looks_internal(u: str) -> bool:
 
 
 def check_providers(problems: list[Problem]) -> None:
-    _env(problems, "ANTHROPIC_API_KEY", where="anthropic")
-    _env(problems, "ELEVENLABS_API_KEY", where="elevenlabs")
-    _env(problems, "REPLICATE_API_KEY", where="replicate",
+    _env(problems, "ANTHROPIC_API_KEY", where="anthropic", code="provider.not_configured")
+    _env(problems, "ELEVENLABS_API_KEY", where="elevenlabs", code="provider.not_configured")
+    _env(problems, "REPLICATE_API_KEY", where="replicate", code="provider.not_configured",
          hint="note the exact casing; REPLICATE_API_KEY, not Replicate_API_KEY")
 
 
@@ -109,7 +120,11 @@ def check_publishing(
             ).first()
         if credential is None:
             problems.append(
-                Problem("error", "youtube", "channel has no connected YouTube credential")
+                Problem(
+                    "error", "youtube",
+                    "channel has no connected YouTube credential",
+                    "youtube.not_connected",
+                )
             )
         elif credential.status != "connected":
             problems.append(
@@ -117,11 +132,16 @@ def check_publishing(
                     "error",
                     "youtube",
                     f"channel YouTube credential status is {credential.status}",
+                    "youtube.not_connected",
                 )
             )
         elif credential.verified_at is None:
             problems.append(
-                Problem("error", "youtube", "channel YouTube identity is not verified")
+                Problem(
+                    "error", "youtube",
+                    "channel YouTube identity is not verified",
+                    "youtube.not_verified",
+                )
             )
     if "instagram" in platforms:
         with tx() as conn:
@@ -137,7 +157,11 @@ def check_publishing(
             ).first()
         if credential is None:
             problems.append(
-                Problem("error", "instagram", "channel has no connected Instagram credential")
+                Problem(
+                    "error", "instagram",
+                    "channel has no connected Instagram credential",
+                    "instagram.not_connected",
+                )
             )
         elif credential.status != "connected":
             problems.append(
@@ -145,11 +169,16 @@ def check_publishing(
                     "error",
                     "instagram",
                     f"channel Instagram credential status is {credential.status}",
+                    "instagram.not_connected",
                 )
             )
         elif credential.verified_at is None:
             problems.append(
-                Problem("error", "instagram", "channel Instagram identity is not verified")
+                Problem(
+                    "error", "instagram",
+                    "channel Instagram identity is not verified",
+                    "instagram.not_verified",
+                )
             )
         elif credential.expires_at is not None:
             expires_at = credential.expires_at
@@ -157,7 +186,11 @@ def check_publishing(
                 expires_at = expires_at.replace(tzinfo=dt.timezone.utc)
             if expires_at <= dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=7):
                 problems.append(
-                    Problem("warning", "instagram", "channel Instagram token expires within 7 days")
+                    Problem(
+                        "warning", "instagram",
+                        "channel Instagram token expires within 7 days",
+                        "instagram.expiring",
+                    )
                 )
 
 
@@ -169,25 +202,32 @@ def check_channel(problems: list[Problem], channel_id: str) -> list[str]:
         ).first()
 
     if row is None:
-        problems.append(Problem("error", "channel", f"no channel {channel_id!r} in the database"))
+        problems.append(Problem(
+            "error", "channel",
+            f"no channel {channel_id!r} in the database",
+            "channel.missing",
+        ))
         return []
 
     if row.status != "ready":
         problems.append(Problem(
             "warning", "channel",
             f"channel status is {row.status}, so claim() will not pick up its videos",
+            "channel.not_ready",
         ))
 
     try:
         cfg = profiles.resolve_for_channel(channel_id)
     except Exception as exc:  # noqa: BLE001 - reported, not raised
-        problems.append(Problem("error", "niche", f"config will not load: {exc}"))
+        problems.append(Problem(
+            "error", "niche", f"config will not load: {exc}", "profile.invalid"
+        ))
         return []
 
     try:
         return validate_enabled_platforms(cfg, list(row.enabled_platforms or []))
     except PlatformConfigurationError as exc:
-        problems.append(Problem("error", "platforms", str(exc)))
+        problems.append(Problem("error", "platforms", str(exc), "platforms.invalid"))
         return []
 
 
@@ -197,6 +237,7 @@ def check_spend_switch(problems: list[Problem]) -> None:
             "warning", "spend",
             f"{spend.ENV_VAR} is not set, so no paid provider will be called. "
             "This is the safe default; set it when you mean to publish.",
+            "spend.dry_run",
         ))
 
 

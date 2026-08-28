@@ -101,7 +101,15 @@ def test_publication_migration_creates_attempt_and_resolution_tables(migration_d
 
     table_names = set(inspect(migration_db).get_table_names())
 
-    assert {"publication_attempts", "publication_resolution_events"} <= table_names
+    assert {
+        "publication_attempts",
+        "publication_resolution_events",
+        "production_drafts",
+        "production_draft_references",
+        "draft_operations",
+        "draft_cost_previews",
+        "production_starts",
+    } <= table_names
 
 
 def test_publication_migration_refuses_unsafe_downgrade(migration_db):
@@ -256,6 +264,8 @@ def test_private_beta_migration_bridges_each_channel_to_one_project(migration_db
         ).mappings().all()
         members = conn.execute(text("SELECT COUNT(*) FROM project_members")).scalar_one()
 
+    table_names = set(inspect(migration_db).get_table_names())
+
     assert [row["id"] for row in channels] == ["ch1", "ch2"]
     assert all(row["project_id"] for row in channels)
     assert len({row["project_id"] for row in channels}) == 2
@@ -271,6 +281,13 @@ def test_private_beta_migration_bridges_each_channel_to_one_project(migration_db
     ]
     # Ownership comes from the controlled bootstrap command, never from a migration.
     assert members == 0
+    assert {
+        "production_drafts",
+        "production_draft_references",
+        "draft_operations",
+        "draft_cost_previews",
+        "production_starts",
+    } <= table_names
 
 
 def test_private_beta_downgrade_keeps_channel_and_publication_history(migration_db):

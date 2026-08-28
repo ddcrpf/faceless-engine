@@ -69,6 +69,9 @@ STREAM_KEYS = tuple(k for keys in STREAM_KEYS_BY_PLATFORM.values() for k in keys
 PRODUCIBLE_STREAM_KEYS = ("youtube_short", "instagram_reel")
 
 PROFILE_SCOPES = ("workspace", "project", "stream")
+DRAFT_STATUSES = ("editable", "started", "archived")
+DRAFT_REFERENCE_SOURCE_KINDS = ("description", "url", "upload")
+DRAFT_OPERATION_STATES = ("committed", "uncertain")
 
 # The workspace profile is a single row. scope_ref is NOT NULL and empty for it
 # because SQL treats NULLs as distinct in a unique constraint, so a nullable
@@ -334,6 +337,88 @@ effective_configs = Table(
 )
 
 
+# Creator work that has not yet entered the paid production pipeline. Drafts
+# are project-scoped and remain independently addressable after a start records
+# their approved revision as provenance.
+production_drafts = Table(
+    "production_drafts",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
+    Column("created_by_user_id", String, ForeignKey("users.id"), nullable=False, index=True),
+    Column("revision", Integer, nullable=False, default=1),
+    Column("status", String, nullable=False, default="editable"),
+    Column("working_title", String),
+    Column("stream_key", String),
+    Column("brief", JSON),
+    Column("profile_override", JSON),
+    Column("approval_override", JSON),
+    Column("max_authorized_cost_cents", Integer),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(_in_list("status", DRAFT_STATUSES), name="ck_production_draft_status"),
+    CheckConstraint("revision >= 1", name="ck_production_draft_revision"),
+)
+
+production_draft_references = Table(
+    "production_draft_references",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("draft_id", String, ForeignKey("production_drafts.id"), nullable=False, index=True),
+    Column("source_kind", String, nullable=False),
+    Column("source_value", Text),
+    Column("storage_uri", String),
+    Column("display_name", String),
+    Column("media_type", String),
+    Column("intended_use", String),
+    Column("rights_status", String),
+    Column("attribution", Text),
+    Column("restrictions", Text),
+    _ts("created_at", nullable=False, default=_now),
+    _ts("updated_at", nullable=False, default=_now, onupdate=_now),
+    CheckConstraint(
+        _in_list("source_kind", DRAFT_REFERENCE_SOURCE_KINDS),
+        name="ck_production_draft_reference_source_kind",
+    ),
+)
+
+draft_operations = Table(
+    "draft_operations",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("actor_user_id", String, ForeignKey("users.id"), nullable=False, index=True),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
+    Column("operation_key", String, nullable=False),
+    Column("kind", String, nullable=False),
+    Column("request_hash", String, nullable=False),
+    Column("state", String, nullable=False, default="committed"),
+    Column("draft_id", String, ForeignKey("production_drafts.id"), index=True),
+    Column("result", JSON),
+    _ts("created_at", nullable=False, default=_now),
+    CheckConstraint(_in_list("state", DRAFT_OPERATION_STATES), name="ck_draft_operation_state"),
+    UniqueConstraint("actor_user_id", "operation_key", name="uq_draft_operation_actor_key"),
+)
+
+draft_cost_previews = Table(
+    "draft_cost_previews",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("draft_id", String, ForeignKey("production_drafts.id"), nullable=False, index=True),
+    Column("draft_revision", Integer, nullable=False),
+    Column("fingerprint", String, nullable=False),
+    Column("low_cents", Integer, nullable=False),
+    Column("likely_cents", Integer, nullable=False),
+    Column("high_cents", Integer, nullable=False),
+    Column("stage_breakdown", JSON, nullable=False),
+    Column("assumptions", JSON, nullable=False),
+    Column("unpriced_stages", JSON, nullable=False),
+    Column("currency", String, nullable=False),
+    Column("budget_snapshot", JSON, nullable=False),
+    _ts("created_at", nullable=False, default=_now),
+    UniqueConstraint("draft_id", "fingerprint", name="uq_draft_cost_preview_fingerprint"),
+)
+
+
 # Prompts are versioned separately from the rest of config: they change most
 # often and attribution ("did my March edit help?") depends on this.
 prompt_versions = Table(
@@ -417,6 +502,12 @@ videos = Table(
     # actually ran.
     Column("profile_override", JSON),
     Column("effective_config_id", Integer, ForeignKey("effective_configs.id")),
+    # Nullability preserves legacy items, which did not originate from a
+    # creator draft. New starts record the exact creator-selected provenance.
+    Column("stream_key", String),
+    Column("production_draft_id", String, ForeignKey("production_drafts.id")),
+    Column("production_brief", JSON),
+    Column("authorized_cost_cents", Integer),
     # Baked in from day one even though v1 doesn't act on them (DESIGN.md §8).
     Column("experiment_id", String, ForeignKey("experiments.id")),
     Column("variant_key", String),
@@ -433,6 +524,7 @@ videos = Table(
     _ts("created_at", nullable=False, default=_now),
     _ts("updated_at", nullable=False, default=_now, onupdate=_now),
     _ts("published_at"),
+    UniqueConstraint("production_draft_id", name="uq_videos_production_draft_id"),
 )
 
 Index(
@@ -440,6 +532,29 @@ Index(
     videos.c.state,
     videos.c.next_attempt_at,
     videos.c.lease_expires_at,
+)
+
+production_starts = Table(
+    "production_starts",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("draft_id", String, ForeignKey("production_drafts.id"), nullable=False),
+    Column("operation_id", String, ForeignKey("draft_operations.id"), nullable=False),
+    Column("actor_user_id", String, ForeignKey("users.id"), nullable=False, index=True),
+    Column("project_id", String, ForeignKey("projects.id"), nullable=False, index=True),
+    Column("draft_revision", Integer, nullable=False),
+    Column("stream_key", String, nullable=False),
+    Column("destination_snapshot", JSON, nullable=False),
+    Column("effective_config_id", Integer, ForeignKey("effective_configs.id"), nullable=False),
+    Column("cost_preview_id", String, ForeignKey("draft_cost_previews.id"), nullable=False),
+    Column("max_authorized_cost_cents", Integer, nullable=False),
+    Column("approval_snapshot", JSON, nullable=False),
+    Column("rights_snapshot", JSON, nullable=False),
+    Column("video_id", String, ForeignKey("videos.id"), nullable=False),
+    _ts("created_at", nullable=False, default=_now),
+    UniqueConstraint("draft_id", name="uq_production_start_draft"),
+    UniqueConstraint("operation_id", name="uq_production_start_operation"),
+    UniqueConstraint("video_id", name="uq_production_start_video"),
 )
 
 # Append-only. Never UPDATE. This table is the feedback-loop corpus.

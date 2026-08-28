@@ -51,6 +51,7 @@ class DraftValidationContext:
     connection: Mapping[str, Any] | None
     brief: Mapping[str, Any] | None
     effective_config: EffectiveConfig | Mapping[str, Any] | None
+    connection_project_matches: bool | None = None
     profile_override: Mapping[str, Any] | None = None
     references: Sequence[Mapping[str, Any]] = ()
     approval_policy: Mapping[str, Any] | None = None
@@ -64,16 +65,16 @@ class DraftValidationContext:
     already_started: bool = False
 
     def with_language(self, language_pack: str | None) -> DraftValidationContext:
-        brief = dict(self.brief or {})
+        brief = dict(self.brief) if isinstance(self.brief, Mapping) else {}
         brief["language_pack"] = language_pack
         return replace(self, brief=brief)
 
     def with_missing_intent_and_unverified_account(self) -> DraftValidationContext:
-        brief = dict(self.brief or {})
+        brief = dict(self.brief) if isinstance(self.brief, Mapping) else {}
         brief.pop("core_idea", None)
         brief.pop("existing_script", None)
         brief.pop("script", None)
-        connection = dict(self.connection or {})
+        connection = dict(self.connection) if isinstance(self.connection, Mapping) else {}
         connection["verified_at"] = None
         return replace(self, brief=brief, connection=connection)
 
@@ -106,7 +107,7 @@ def validate_draft(context: DraftValidationContext) -> list[BriefProblem]:
 
 
 def _validate_membership(context: DraftValidationContext, problems: list[BriefProblem]) -> None:
-    if not context.member:
+    if context.member is not True:
         problems.append(
             _problem(
                 "project.membership_required",
@@ -118,13 +119,22 @@ def _validate_membership(context: DraftValidationContext, problems: list[BriefPr
 
 
 def _validate_project(context: DraftValidationContext, problems: list[BriefProblem]) -> None:
-    if not context.project_active:
+    if context.project_active is not True:
         problems.append(
             _problem(
                 "project.inactive",
                 "project",
                 "This project is not active for new productions.",
                 "Reactivate the project",
+            )
+        )
+    if not _meaningful(context.project_id):
+        problems.append(
+            _problem(
+                "project.context_invalid",
+                "project",
+                "The project context needs attention before starting.",
+                "Choose an accessible project",
             )
         )
 
@@ -140,10 +150,21 @@ def _validate_stream(context: DraftValidationContext, problems: list[BriefProble
             )
         )
         return False
+    streams = _sequence_or_none(context.streams)
+    if streams is None:
+        problems.append(
+            _problem(
+                "destination.streams_invalid",
+                "stream_key",
+                "Destination formats need attention before starting.",
+                "Choose a destination",
+            )
+        )
+        return False
     stream = next(
         (
             item
-            for item in context.streams
+            for item in streams
             if isinstance(item, Mapping)
             and item.get("key") == context.stream_key
             and item.get("project_id") == context.project_id
@@ -195,12 +216,43 @@ def _validate_connection(context: DraftValidationContext, problems: list[BriefPr
             )
         )
         return
-    if connection.get("verified_at") is None:
+    verified_at = _verification_timestamp(connection.get("verified_at"))
+    if verified_at == "missing":
         problems.append(
             _problem(
                 "destination.account_unverified",
                 "destination",
                 "Verify the destination account before starting.",
+                "Reconnect account",
+            )
+        )
+    elif verified_at == "invalid":
+        problems.append(
+            _problem(
+                "destination.account_verification_invalid",
+                "destination",
+                "Reconnect the destination account before starting.",
+                "Reconnect account",
+            )
+        )
+    project_match = context.connection_project_matches
+    if project_match is not None and not isinstance(project_match, bool):
+        problems.append(
+            _problem(
+                "destination.account_project_invalid",
+                "destination",
+                "Reconnect the destination account before starting.",
+                "Reconnect account",
+            )
+        )
+    elif project_match is False or not _meaningful(context.project_id) or (
+        project_match is None and connection.get("project_id") != context.project_id
+    ):
+        problems.append(
+            _problem(
+                "destination.account_project_mismatch",
+                "destination",
+                "Connect an account for this project before starting.",
                 "Reconnect account",
             )
         )
@@ -236,7 +288,20 @@ def _validate_connection(context: DraftValidationContext, problems: list[BriefPr
 
 
 def _validate_intent(context: DraftValidationContext, problems: list[BriefProblem]) -> None:
-    brief = context.brief or {}
+    if context.brief is None:
+        brief: Mapping[str, Any] = {}
+    elif not isinstance(context.brief, Mapping):
+        problems.append(
+            _problem(
+                "brief.invalid",
+                "brief",
+                "The production brief needs attention before starting.",
+                "Describe the video",
+            )
+        )
+        return
+    else:
+        brief = context.brief
     if not _meaningful(brief.get("core_idea")) and not _meaningful(
         brief.get("existing_script") or brief.get("script")
     ):
@@ -337,8 +402,10 @@ def _validate_production(production: Mapping[str, Any], problems: list[BriefProb
 
 
 def _validate_profile(context: DraftValidationContext, problems: list[BriefProblem]) -> None:
-    if context.profile_override:
+    if context.profile_override is not None:
         try:
+            if not isinstance(context.profile_override, Mapping):
+                raise TypeError("profile override must be an object")
             reject_internal_paths(dict(context.profile_override))
         except (ProfileError, TypeError, ValueError, AttributeError):
             problems.append(
@@ -363,14 +430,18 @@ def _validate_profile(context: DraftValidationContext, problems: list[BriefProbl
     try:
         validate_effective(raw)
     except (ProfileError, TypeError, KeyError, AttributeError):
-        problems.append(
-            _problem(
-                "production.configuration_invalid",
-                "production",
-                "The production settings need attention before starting.",
-                "Review production settings",
+        render = raw.get("render")
+        captions = render.get("captions") if isinstance(render, Mapping) else None
+        music = render.get("music") if isinstance(render, Mapping) else None
+        if _valid_captions(captions) and _valid_music(music):
+            problems.append(
+                _problem(
+                    "production.configuration_invalid",
+                    "production",
+                    "The production settings need attention before starting.",
+                    "Review production settings",
+                )
             )
-        )
 
 
 def _validate_media(
@@ -432,7 +503,15 @@ def _validate_media(
 
 
 def _validate_references(context: DraftValidationContext, problems: list[BriefProblem]) -> None:
-    for reference in context.references:
+    references = _sequence_or_none(context.references)
+    if references is None:
+        problems.append(
+            _rights_problem(
+                "references.invalid", "Source declarations need attention before starting."
+            )
+        )
+        return
+    for reference in references:
         if not isinstance(reference, Mapping):
             problems.append(
                 _rights_problem(
@@ -441,6 +520,20 @@ def _validate_references(context: DraftValidationContext, problems: list[BriefPr
             )
             continue
         intent = reference.get("intended_use")
+        if reference.get("source_kind") not in schema.DRAFT_REFERENCE_SOURCE_KINDS:
+            problems.append(
+                _rights_problem(
+                    "references.declaration_invalid", "A source rights declaration needs attention."
+                )
+            )
+        if not _has_provenance(reference):
+            problems.append(
+                _rights_problem(
+                    "references.provenance_required",
+                    "Record where this source came from before starting.",
+                )
+            )
+        _validate_reference_booleans(reference, problems)
         if intent == "rights_review_required":
             problems.append(
                 _rights_problem(
@@ -457,19 +550,6 @@ def _validate_references(context: DraftValidationContext, problems: list[BriefPr
                 )
             )
             continue
-        if reference.get("source_kind") not in schema.DRAFT_REFERENCE_SOURCE_KINDS:
-            problems.append(
-                _rights_problem(
-                    "references.declaration_invalid", "A source rights declaration needs attention."
-                )
-            )
-        if not _has_provenance(reference):
-            problems.append(
-                _rights_problem(
-                    "references.provenance_required",
-                    "Record where this source came from before starting.",
-                )
-            )
         if reference.get("rights_status") not in _REFERENCE_INTENTS[intent]:
             problems.append(
                 _rights_problem(
@@ -477,28 +557,8 @@ def _validate_references(context: DraftValidationContext, problems: list[BriefPr
                     "Record rights information that matches this source use.",
                 )
             )
-        attribution_required = reference.get("attribution_required")
-        if attribution_required is not None and not isinstance(attribution_required, bool):
-            problems.append(
-                _rights_problem(
-                    "references.declaration_invalid", "A source rights declaration needs attention."
-                )
-            )
-        elif attribution_required is True and not _meaningful(reference.get("attribution")):
-            problems.append(
-                _rights_problem(
-                    "references.attribution_required",
-                    "Add the required source attribution before starting.",
-                )
-            )
         may_publish = reference.get("may_publish")
-        if may_publish is not None and not isinstance(may_publish, bool):
-            problems.append(
-                _rights_problem(
-                    "references.declaration_invalid", "A source rights declaration needs attention."
-                )
-            )
-        elif intent == "inspiration_only" and may_publish is True:
+        if intent == "inspiration_only" and may_publish is True:
             problems.append(
                 _rights_problem(
                     "references.publish_not_allowed",
@@ -508,18 +568,59 @@ def _validate_references(context: DraftValidationContext, problems: list[BriefPr
 
 
 def _validate_approval(context: DraftValidationContext, problems: list[BriefProblem]) -> None:
-    policy = context.approval_policy or {}
-    preserved = (
-        context.approval_safeguards_preserved
-        and policy.get("safeguards_preserved", True) is not False
-    )
-    if not preserved:
+    if context.approval_policy is None:
+        policy: Mapping[str, Any] = {}
+    elif not isinstance(context.approval_policy, Mapping):
+        problems.append(
+            _problem(
+                "approval.policy_invalid",
+                "approval_policy",
+                "Approval settings need attention before starting.",
+                "Review approvals",
+            )
+        )
+        return
+    else:
+        policy = context.approval_policy
+    values = (context.approval_safeguards_preserved, policy.get("safeguards_preserved", True))
+    if not all(isinstance(value, bool) for value in values):
+        problems.append(
+            _problem(
+                "approval.safeguards_invalid",
+                "approval_policy",
+                "Approval safeguards need attention before starting.",
+                "Review approvals",
+            )
+        )
+    elif not all(values):
         problems.append(
             _problem(
                 "approval.safeguards_required",
                 "approval_policy",
                 "Approval settings must keep required safety checks.",
                 "Review approvals",
+            )
+        )
+
+
+def _validate_reference_booleans(
+    reference: Mapping[str, Any], problems: list[BriefProblem]
+) -> None:
+    for field in ("attribution_required", "may_publish"):
+        value = reference.get(field)
+        if value is not None and not isinstance(value, bool):
+            problems.append(
+                _rights_problem(
+                    "references.declaration_invalid", "A source rights declaration needs attention."
+                )
+            )
+    if reference.get("attribution_required") is True and not _meaningful(
+        reference.get("attribution")
+    ):
+        problems.append(
+            _rights_problem(
+                "references.attribution_required",
+                "Add the required source attribution before starting.",
             )
         )
 
@@ -704,6 +805,8 @@ def _raw_config(config: EffectiveConfig | Mapping[str, Any] | None) -> Mapping[s
 
 
 def _stream_platform(stream_key: str | None) -> str | None:
+    if not isinstance(stream_key, str):
+        return None
     for platform, keys in schema.STREAM_KEYS_BY_PLATFORM.items():
         if stream_key in keys:
             return platform
@@ -725,6 +828,19 @@ def _parse_expiry(value: Any) -> dt.datetime | str | None:
     if parsed.tzinfo is None:
         return "invalid"
     return parsed.astimezone(dt.timezone.utc)
+
+
+def _verification_timestamp(value: Any) -> dt.datetime | str:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "missing"
+    parsed = _parse_expiry(value)
+    return "invalid" if parsed == "invalid" or parsed is None else parsed
+
+
+def _sequence_or_none(value: Any) -> Sequence[Any] | None:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return value
+    return None
 
 
 def _valid_preview(preview: Mapping[str, Any]) -> bool:

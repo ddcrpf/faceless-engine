@@ -10,6 +10,7 @@ Ported from engine/niche.py. Two differences from the original:
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from engine.profiles.config import ProfileError
@@ -51,6 +52,7 @@ def validate_effective(cfg: dict[str, Any]) -> None:
 
     _validate_factcheck_tools(cfg.get("factcheck_tools"))
     _validate_voice(cfg.get("voice", {}))
+    _validate_render(cfg.get("render"))
     if "production" in cfg:
         _validate_production(cfg["production"])
 
@@ -131,3 +133,30 @@ def _validate_production(production: Any) -> None:
         raise ProfileError("production target duration must be a positive whole number")
     if not isinstance(production["hook_enabled"], bool):
         raise ProfileError("production hook setting must be true or false")
+
+
+def _validate_render(render: Any) -> None:
+    if not isinstance(render, dict):
+        raise ProfileError("render settings must be an object")
+    captions = render.get("captions")
+    if not isinstance(captions, dict):
+        raise ProfileError("render captions settings must be an object")
+    size = captions.get("size_px")
+    safe_area = captions.get("safe_area_bottom_pct")
+    if (
+        not isinstance(size, int)
+        or isinstance(size, bool)
+        or size <= 0
+        or not _finite_number(safe_area)
+        or not 0 <= safe_area < 100
+    ):
+        raise ProfileError("render captions settings are invalid")
+    music = render.get("music")
+    if not isinstance(music, dict):
+        raise ProfileError("render music settings must be an object")
+    if not isinstance(music.get("enabled"), bool) or not _finite_number(music.get("gain_db")):
+        raise ProfileError("render music settings are invalid")
+
+
+def _finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)

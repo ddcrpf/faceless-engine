@@ -45,6 +45,7 @@ def context(effective_config, streams):
         stream_key="youtube_short",
         streams=streams,
         connection={
+            "project_id": "project-1",
             "platform": "youtube",
             "status": "connected",
             "verified_at": datetime.now(timezone.utc),
@@ -133,6 +134,19 @@ def test_options_return_safe_effective_media_summaries(effective_config, streams
     assert body["music"] == {"enabled": True, "can_toggle": True}
 
 
+def test_options_skip_malformed_streams_and_never_guess_music_state(effective_config):
+    from engine.briefs.options import supported_options
+
+    raw = copy.deepcopy(effective_config.raw)
+    raw["render"]["music"]["enabled"] = "yes"
+    malformed_config = replace(effective_config, raw=raw)
+
+    body = supported_options(malformed_config, [None, "stream", {"key": "youtube_short"}])
+
+    assert body["streams"] == []
+    assert body["music"] == {"available": False}
+
+
 def test_missing_language_never_falls_back_to_english(context):
     from engine.briefs.validation import validate_draft
 
@@ -185,6 +199,38 @@ def test_invalid_or_expired_serialized_connection_expiry_blocks_start(context, e
     )
 
     assert [(problem.code, problem.field) for problem in problems] == [(code, "destination")]
+
+
+@pytest.mark.parametrize(
+    ("connection", "code"),
+    [
+        ({"project_id": "project-2"}, "destination.account_project_mismatch"),
+        ({"verified_at": ""}, "destination.account_unverified"),
+        ({"verified_at": "not-a-timestamp"}, "destination.account_verification_invalid"),
+    ],
+)
+def test_connection_requires_project_binding_and_valid_verification(context, connection, code):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(replace(context, connection={**context.connection, **connection}))
+
+    assert code in {problem.code for problem in problems}
+
+
+def test_explicit_trusted_connection_match_can_prove_project_scope(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            connection={
+                key: value for key, value in context.connection.items() if key != "project_id"
+            },
+            connection_project_matches=True,
+        )
+    )
+
+    assert problems == []
 
 
 def test_missing_preview_does_not_hide_missing_cost_authorization(context):
@@ -307,9 +353,57 @@ def test_rights_review_reference_blocks_start(context):
         )
     )
 
-    assert [(p.code, p.field, p.recovery) for p in problems] == [
-        ("references.rights_review_required", "references", "Review source rights")
-    ]
+    assert {p.code for p in problems} == {
+        "references.rights_review_required",
+        "references.declaration_invalid",
+        "references.provenance_required",
+    }
+
+
+def test_unknown_rights_intent_keeps_independent_declaration_problems(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            references=(
+                {
+                    "intended_use": "unknown",
+                    "attribution_required": "yes",
+                    "may_publish": "yes",
+                },
+            ),
+        )
+    )
+
+    assert {p.code for p in problems} == {
+        "references.intent_unsupported",
+        "references.declaration_invalid",
+        "references.provenance_required",
+    }
+
+
+def test_unknown_rights_intent_keeps_required_attribution_problem(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            references=(
+                {
+                    "source_kind": "description",
+                    "source_value": "source",
+                    "intended_use": "unknown",
+                    "attribution_required": True,
+                },
+            ),
+        )
+    )
+
+    assert {p.code for p in problems} == {
+        "references.intent_unsupported",
+        "references.attribution_required",
+    }
 
 
 @pytest.mark.parametrize(
@@ -411,6 +505,39 @@ def test_non_boolean_attribution_requirement_is_not_accepted(context):
     assert [(problem.code, problem.field) for problem in problems] == [
         ("references.declaration_invalid", "references")
     ]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "code"),
+    [
+        ("streams", None, "destination.streams_invalid"),
+        ("brief", ["not-a-brief"], "brief.invalid"),
+        ("references", None, "references.invalid"),
+        ("references", "not-a-list", "references.invalid"),
+        ("references", ("not-a-reference",), "references.declaration_invalid"),
+        ("approval_policy", ["not-a-policy"], "approval.policy_invalid"),
+    ],
+)
+def test_malformed_dynamic_validation_inputs_return_safe_problems(context, field, value, code):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(replace(context, **{field: value}))
+
+    assert code in {problem.code for problem in problems}
+
+
+def test_non_boolean_approval_safeguards_are_not_accepted(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            approval_safeguards_preserved=1,
+            approval_policy={"safeguards_preserved": 1},
+        )
+    )
+
+    assert {problem.code for problem in problems} == {"approval.safeguards_invalid"}
 
 
 def test_unsupported_voice_returns_safe_language_problem(context, effective_config):

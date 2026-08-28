@@ -154,6 +154,24 @@ def test_invalid_complete_production_defaults_are_rejected(production):
         validate_effective(cfg)
 
 
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("music", "enabled"), "yes"),
+        (("captions", "size_px"), "84"),
+    ],
+)
+def test_malformed_creator_writable_media_settings_are_rejected(path, value):
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    cfg["render"][path[0]][path[1]] = value
+
+    with pytest.raises(ProfileError, match="render"):
+        validate_effective(cfg)
+
+
 def test_forms_given_as_a_dict_is_a_config_error_not_a_type_error():
     """A dict bypasses the keyed-list merge, so it must fail as configuration."""
     import pytest

@@ -21,6 +21,12 @@ secrets/
 # subagent-driven-development scratch workspace
 .superpowers/
 
+# Locally installed agent skills and harness hooks. Third-party and carrying no
+# licence, so they are not vendored here -- see the note in AGENTS.md.
+.agents/
+.codex/
+.impeccable/
+
 # macOS folder metadata
 .DS_Store
 **/.DS_Store

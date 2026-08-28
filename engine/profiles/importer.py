@@ -29,19 +29,23 @@ def active_workspace_version(conn) -> int | None:
 
 
 def import_yaml_as_workspace(
-    conn, niche_key: str, *, only_if_absent: bool = False
+    conn, niche_key: str, *, replace_active: bool = False
 ) -> int:
     """Write the YAML as the workspace profile's active version. Idempotent.
 
-    With `only_if_absent`, an already-active workspace profile is left alone and
-    its version id returned. Every bootstrap caller must pass it. Without it,
-    creating a channel on a second niche re-activates the single workspace
-    profile under that niche's forms, and items in flight on the first niche
-    then resolve a config whose form keys they do not have.
+    Safe by default: an already-active workspace profile is left alone and its
+    version id returned. Replacing it re-activates the single workspace profile
+    under a different niche's forms, and items in flight on the first niche then
+    resolve a config whose form keys they do not have -- so replacement is
+    opt-in, and only the explicit operator migration command opts in.
+
+    AGENTS.md invariant 4 depends on this default. Guarding at the call sites
+    instead would make the invariant hold only while every caller remembers a
+    keyword argument.
     """
     from engine import niche, schema
 
-    if only_if_absent:
+    if not replace_active:
         existing = active_workspace_version(conn)
         if existing is not None:
             return existing

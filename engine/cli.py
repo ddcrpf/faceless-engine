@@ -74,9 +74,9 @@ def cmd_init(args) -> int:
                     status="ready",
                 )
             )
-        # See importer.import_yaml_as_workspace: the workspace profile is
-        # global, so initialising a second channel must not re-point the first.
-        import_yaml_as_workspace(conn, args.niche, only_if_absent=True)
+        # Legacy bridge. The import leaves an active workspace profile alone,
+        # so initialising a second channel cannot re-point the first.
+        import_yaml_as_workspace(conn, args.niche)
         version_id = profiles.pin(conn, args.channel)
     cfg = profiles.resolve_for_channel(args.channel)
     print(f"db ready at {db.url()}")
@@ -382,7 +382,7 @@ def cmd_profiles_import_yaml(args) -> int:
     from engine.profiles.importer import import_yaml_as_workspace
 
     with tx() as conn:
-        version_id = import_yaml_as_workspace(conn, args.niche_key)
+        version_id = import_yaml_as_workspace(conn, args.niche_key, replace_active=True)
     print(f"workspace profile active at version id {version_id}")
     return 0
 

@@ -159,12 +159,12 @@ def create_channel(user: CurrentUserDep, request: ChannelCreate):
             _assert_niche_available(conn, cfg.key)
             values["project_id"] = _resolve_project(conn, user.id, request)
             conn.execute(schema.channels.insert().values(**values))
-            # Bootstrap the workspace profile from the niche YAML if nothing has
-            # created one yet. only_if_absent is load-bearing: the workspace
-            # profile is global, so an unconditional import would re-point every
-            # existing channel at this niche's config. Temporary -- the creation
-            # wizard replaces this in stage 4, and the YAML goes with it.
-            import_yaml_as_workspace(conn, cfg.key, only_if_absent=True)
+            # Legacy bridge: bootstrap the workspace profile from the niche
+            # YAML when none exists. The import is safe by default and leaves an
+            # active profile alone -- the workspace profile is global, so
+            # replacing it would re-point every existing channel at this niche's
+            # config. Removed with the YAML per the spec's removal condition.
+            import_yaml_as_workspace(conn, cfg.key)
             row = _channel_or_404(conn, user.id, channel_id)
             result = _serialize_channel(conn, row)
     except IntegrityError:

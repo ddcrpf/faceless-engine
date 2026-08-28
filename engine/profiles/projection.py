@@ -29,6 +29,12 @@ WRITABLE: frozenset[str] = frozenset(
         # Script length. The rest of `prompts` is prompt bodies and sampling
         # parameters.
         "prompts.target_words",
+        "production.language_pack",
+        "production.register",
+        "production.script_presentation",
+        "production.recipe_key",
+        "production.target_duration_s",
+        "production.hook_enabled",
         "voice.settings.speed",
         # The only caption fields the renderer actually reads.
         "render.captions.size_px",

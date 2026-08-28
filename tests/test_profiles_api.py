@@ -68,6 +68,35 @@ def test_effective_config_marks_which_fields_this_layer_overrides(client, projec
     assert body["overridden"].get("prompts.temperature") is not True
 
 
+def test_production_settings_accept_only_the_creator_visible_fields(client, project):
+    r = client.put(
+        f"/api/projects/{project}/profile",
+        json={
+            "groups": {
+                "production": {
+                    "language_pack": "hindi",
+                    "register": "conversational",
+                    "script_presentation": "devanagari",
+                    "recipe_key": "illustrated_documentary",
+                    "target_duration_s": 45,
+                    "hook_enabled": True,
+                }
+            },
+            "note": "video defaults",
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    assert r.json()["settings"]["production"] == {
+        "language_pack": "hindi",
+        "register": "conversational",
+        "script_presentation": "devanagari",
+        "recipe_key": "illustrated_documentary",
+        "target_duration_s": 45,
+        "hook_enabled": True,
+    }
+
+
 def test_form_preview_reports_field_level_override_and_source_paths(client, project):
     r = client.post(
         f"/api/projects/{project}/profile/preview",
@@ -107,6 +136,14 @@ def test_the_contract_carries_no_internal_identifiers(client, project):
     raw = r.text
     for leak in ("profile_id", "active_version_id", "content_hash",
                  "creative_profile", "scope_ref", "niche_key"):
+        assert leak not in raw, f"{leak} leaked into the product contract"
+
+
+def test_the_contract_hides_worker_configuration_details(client, project):
+    r = client.get(f"/api/projects/{project}/profile")
+    assert r.status_code == 200, r.text
+    raw = r.text
+    for leak in ("voice_id", "model_id", "ken_burns", "Write a narration script"):
         assert leak not in raw, f"{leak} leaked into the product contract"
 
 

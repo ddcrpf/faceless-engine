@@ -150,20 +150,13 @@ export default function Overview() {
               {failed.map(fv => (
                 <div key={fv.id} className="px-4 py-3 bg-linen flex flex-col gap-1">
                   <div className="flex items-center gap-3">
-                    <span className="text-xs font-mono text-ink truncate max-w-[200px]">{fv.id}</span>
-                    {fv.state_before_failure && (
-                      <span className="text-xs text-on-surface-variant">
-                        {fv.state_before_failure}
-                      </span>
-                    )}
-                    <span className="text-xs text-on-surface-variant ml-auto">
+                    <span className="text-sm font-medium text-ink truncate">{fv.title}</span>
+                    <span className="text-xs text-on-surface-variant ml-auto shrink-0">
                       {fv.attempts} attempt{fv.attempts !== 1 ? 's' : ''}
                     </span>
                   </div>
-                  {fv.last_error && (
-                    <p className="text-xs text-error truncate">
-                      {fv.last_error.slice(0, 80)}
-                    </p>
+                  {fv.reason && (
+                    <p className="text-xs text-error">{fv.reason}</p>
                   )}
                 </div>
               ))}

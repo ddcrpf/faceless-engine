@@ -361,18 +361,20 @@ class CredentialService:
         if row is None:
             return None
         metadata = row._mapping["metadata"] or {}
+        # Identity and health only, per invariant 7. Deliberately absent:
+        # `project_id` is the Google Cloud project behind the OAuth app, `scopes`
+        # are OAuth scope URLs, and `last_error` is raw provider text. None of
+        # the three describe the creator's account, and all three are developer
+        # infrastructure. Operators read them in logs.
         return {
             "platform": platform,
             "status": row.status,
-            "project_id": metadata.get("project_id"),
             "account_id": metadata.get("account_id"),
             "account_handle": metadata.get("account_handle"),
-            "scopes": list(row.scopes or []),
             "verified_at": _iso(row.verified_at),
             "refreshed_at": _iso(row.refreshed_at),
             "expires_at": _iso(row.expires_at),
             "revoked_at": _iso(row.revoked_at),
-            "last_error": row.last_error,
             "created_at": _iso(row.created_at),
             "updated_at": _iso(row.updated_at),
         }

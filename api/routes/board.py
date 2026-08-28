@@ -5,6 +5,7 @@ import datetime as dt
 from fastapi import APIRouter
 from sqlalchemy import func, select
 
+from api import creator_language
 from api.deps import CurrentUserDep, require_current_user
 from api.project_access import visible_channel_ids
 from engine import profiles, schema
@@ -19,10 +20,13 @@ router = APIRouter(dependencies=[require_current_user])
 _SKIP = {State.TOPIC_REJECTED.value, State.KILLED.value}
 
 
-# Lease columns are selected because `classify` needs them, but they never
-# leave the process: AGENTS.md forbids serializing a worker lease over a
-# runtime API, and a lease is a worker-fencing detail, not creator information.
-_INTERNAL_FIELDS = {"lease_expires_at"}
+# Selected because `classify` and the stopped-reason projection need them, but
+# they never leave the process. A lease is worker fencing, which AGENTS.md
+# forbids serializing over a runtime API. `last_error` is
+# f"{type(exc).__name__}: {exc}" from pipeline.tick and can carry a provider URL
+# with its query string.
+# `hold_reason` is an internal code superseded by the mapped `blocked_reason`.
+_INTERNAL_FIELDS = {"lease_expires_at", "last_error", "hold_reason"}
 
 
 def _serialize(row) -> dict:
@@ -102,7 +106,11 @@ def get_videos(user: CurrentUserDep):
             "connected_platforms": connected.get(row.channel_id, []),
             "phase": phase_of(row.state),
             "health": health,
-            "blocked_reason": row.last_error if health == "blocked" else None,
+            "blocked_reason": (
+                creator_language.stopped_reason(row.hold_reason, row.attempts)
+                if health in ("blocked", "held")
+                else None
+            ),
             "next_gate": estimate.next_gate if estimate else None,
             "eta_seconds": estimate.seconds if estimate else None,
             "eta_confidence": estimate.confidence if estimate else "none",

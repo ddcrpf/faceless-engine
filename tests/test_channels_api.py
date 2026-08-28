@@ -287,22 +287,22 @@ def test_channel_detail_reports_safe_status_for_every_enabled_platform(client):
         "instagram": {
             "platform": "instagram",
             "status": "connected",
-            "project_id": None,
             "account_id": "17841400000000000",
             "account_handle": "",
-            "scopes": [
-                "instagram_business_basic",
-                "instagram_business_content_publish",
-            ],
             "verified_at": None,
             "refreshed_at": None,
             "expires_at": "2026-10-01T00:00:00",
             "revoked_at": None,
-            "last_error": None,
             "created_at": detail.json()["credentials"]["instagram"]["created_at"],
             "updated_at": detail.json()["credentials"]["instagram"]["updated_at"],
         },
     }
+    # Identity and health only. project_id is the OAuth application's cloud
+    # project, scopes are OAuth scope URLs, and last_error is raw provider
+    # text -- none of them describe the creator's account.
+    assert not {"project_id", "scopes", "last_error"} & set(
+        detail.json()["credentials"]["instagram"]
+    )
 
 
 def test_channel_can_reuse_a_project_the_creator_already_belongs_to(client):

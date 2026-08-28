@@ -37,9 +37,11 @@ export default function CredentialStatus({ credential, unreadable }: CredentialS
           {credential.verified_at ? 'Verified' : credential.status}
         </span>
       </div>
-      <p className="mt-3 text-xs text-on-surface-variant">
-        Project {credential.project_id || '—'} · {credential.scopes.length} scopes
-      </p>
+      {credential.expires_at && (
+        <p className="mt-3 text-xs text-on-surface-variant">
+          Connection expires {new Date(credential.expires_at).toLocaleDateString()}
+        </p>
+      )}
     </div>
   )
 }

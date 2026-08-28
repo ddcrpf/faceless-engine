@@ -174,7 +174,14 @@ def test_videos_projection_reports_a_blocked_video_without_an_eta(seeded_channel
     video = next(row for row in response.json() if row["id"] == video_id)
     assert video["health"] == "blocked"
     assert video["eta_seconds"] is None
-    assert "402" in video["blocked_reason"]
+    # The creator is told the video stopped, not which provider returned what.
+    # videos.last_error is f"{type(exc).__name__}: {exc}" and can carry a
+    # provider URL and its query string.
+    assert video["blocked_reason"] == (
+        "This video stopped after 3 attempts and needs attention."
+    )
+    assert "Replicate" not in json.dumps(video)
+    assert "402" not in json.dumps(video)
 
 
 def test_videos_projection_never_serializes_a_worker_lease(seeded_channel):
@@ -223,6 +230,55 @@ def test_worker_runs_never_serializes_a_worker_lease(seeded_channel):
     assert [row["worker"] for row in body] == ["scripter"]
     assert not {"lease_token", "leased_by"} & set(body[0])
     assert "lease-secret" not in json.dumps(body)
+
+
+def test_failure_projections_never_carry_raw_exception_text(seeded_channel):
+    """pipeline.tick stores f"{type(exc).__name__}: {exc}" verbatim.
+
+    A provider error routinely carries the request URL and its query string.
+    Membership is all-or-nothing, so there is no operator-only endpoint to put
+    that behind: it has to stop at the API boundary.
+    """
+    c, channel_id = seeded_channel
+    from engine import db
+
+    raw = (
+        "HTTPError: 402 Client Error for url: "
+        "https://api.replicate.test/v1/predictions?token=abc123"
+    )
+    video_id = _seed_topic_proposed(db, channel_id)
+    with db.tx() as conn:
+        conn.execute(
+            schema.videos.update()
+            .where(schema.videos.c.id == video_id)
+            .values(
+                state=State.FAILED.value,
+                state_before_failure=State.VISUALIZING.value,
+                attempts=3,
+                last_error=raw,
+            )
+        )
+        conn.execute(schema.worker_runs.insert().values(
+            worker="visualizer", video_id=video_id, state=State.VISUALIZING.value,
+            ok=False, duration_ms=90, cost_cents=0.0, error=raw,
+        ))
+
+    bodies = [
+        c.get("/api/videos").text,
+        c.get("/api/ops/failed").text,
+        c.get("/api/ops/worker-runs").text,
+    ]
+
+    for body in bodies:
+        assert "api.replicate.test" not in body
+        assert "token=abc123" not in body
+        assert "HTTPError" not in body
+    failed = c.get("/api/ops/failed").json()
+    assert failed[0]["reason"] == (
+        "This video stopped after 3 attempts and needs attention."
+    )
+    # The backend state name goes with it: "visualizing" is not creator language.
+    assert "state_before_failure" not in failed[0]
 
 
 def test_costs_groups_stages_with_mean_cost(seeded_channel):

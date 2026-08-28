@@ -131,18 +131,17 @@ export interface Channel {
 
 export type ChannelStatus = 'draft' | 'ready' | 'paused' | 'archived'
 
+// Identity and health only. The OAuth application's cloud project, its scope
+// URLs, and raw provider errors are not part of the creator contract.
 export interface CredentialStatus {
   platform: 'instagram' | 'youtube'
   status: 'connected' | 'error' | 'revoked'
-  project_id: string | null
   account_id: string | null
   account_handle: string | null
-  scopes: string[]
   verified_at: string | null
   refreshed_at: string | null
   expires_at: string | null
   revoked_at: string | null
-  last_error: string | null
   created_at: string
   updated_at: string
 }
@@ -217,9 +216,12 @@ export interface MetricRow {
 
 export interface FailedVideo {
   id: string
-  state_before_failure: string | null
+  title: string
   attempts: number
-  last_error: string | null
+  updated_at: string
+  // Already creator language. The raw error and the backend state name stay
+  // server-side; operators read them in logs and through the CLI.
+  reason: string | null
 }
 
 export interface WorkerRun {
@@ -229,7 +231,6 @@ export interface WorkerRun {
   ok: boolean
   duration_ms: number | null
   cost_cents: number | null
-  error: string | null
   started_at: string
 }
 

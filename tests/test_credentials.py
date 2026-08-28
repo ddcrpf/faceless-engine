@@ -391,7 +391,7 @@ def test_instagram_import_persists_a_credential_without_returning_the_token(clie
     assert body["status"] == "connected"
     assert body["account_id"] == "17841400000000000"
     assert body["account_handle"] == "@testaccount"
-    assert body["scopes"] == ["instagram_basic", "instagram_content_publish"]
+    assert "scopes" not in body
     assert body["verified_at"] is None
     assert body["expires_at"] == "2026-10-21T00:00:00"
     assert payload["access_token"] not in resp.text

@@ -12,7 +12,11 @@ from engine import schema
 from engine.briefs.options import LANGUAGE_PACKS, RECIPES
 from engine.profiles.config import EffectiveConfig, ProfileError
 from engine.profiles.projection import reject_internal_paths
-from engine.profiles.validate import validate_effective
+from engine.profiles.validate import (
+    MediaProfileError,
+    validate_effective,
+    validate_non_media_effective,
+)
 
 _LANGUAGE_KEYS = frozenset(item["key"] for item in LANGUAGE_PACKS)
 _RECIPE_KEYS = frozenset(item["key"] for item in RECIPES)
@@ -245,8 +249,11 @@ def _validate_connection(context: DraftValidationContext, problems: list[BriefPr
                 "Reconnect account",
             )
         )
-    elif project_match is False or not _meaningful(context.project_id) or (
-        project_match is None and connection.get("project_id") != context.project_id
+    elif (
+        ("project_id" in connection and connection.get("project_id") != context.project_id)
+        or project_match is False
+        or not _meaningful(context.project_id)
+        or (project_match is None and "project_id" not in connection)
     ):
         problems.append(
             _problem(
@@ -429,19 +436,24 @@ def _validate_profile(context: DraftValidationContext, problems: list[BriefProbl
         return
     try:
         validate_effective(raw)
+    except MediaProfileError:
+        try:
+            validate_non_media_effective(raw)
+        except (ProfileError, TypeError, KeyError, AttributeError):
+            _append_configuration_problem(problems)
     except (ProfileError, TypeError, KeyError, AttributeError):
-        render = raw.get("render")
-        captions = render.get("captions") if isinstance(render, Mapping) else None
-        music = render.get("music") if isinstance(render, Mapping) else None
-        if _valid_captions(captions) and _valid_music(music):
-            problems.append(
-                _problem(
-                    "production.configuration_invalid",
-                    "production",
-                    "The production settings need attention before starting.",
-                    "Review production settings",
-                )
-            )
+        _append_configuration_problem(problems)
+
+
+def _append_configuration_problem(problems: list[BriefProblem]) -> None:
+    problems.append(
+        _problem(
+            "production.configuration_invalid",
+            "production",
+            "The production settings need attention before starting.",
+            "Review production settings",
+        )
+    )
 
 
 def _validate_media(
@@ -606,14 +618,13 @@ def _validate_approval(context: DraftValidationContext, problems: list[BriefProb
 def _validate_reference_booleans(
     reference: Mapping[str, Any], problems: list[BriefProblem]
 ) -> None:
-    for field in ("attribution_required", "may_publish"):
-        value = reference.get(field)
-        if value is not None and not isinstance(value, bool):
-            problems.append(
-                _rights_problem(
-                    "references.declaration_invalid", "A source rights declaration needs attention."
-                )
+    values = (reference.get("attribution_required"), reference.get("may_publish"))
+    if any(value is not None and not isinstance(value, bool) for value in values):
+        problems.append(
+            _rights_problem(
+                "references.declaration_invalid", "A source rights declaration needs attention."
             )
+        )
     if reference.get("attribution_required") is True and not _meaningful(
         reference.get("attribution")
     ):

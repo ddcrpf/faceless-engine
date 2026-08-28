@@ -233,6 +233,22 @@ def test_explicit_trusted_connection_match_can_prove_project_scope(context):
     assert problems == []
 
 
+def test_connection_project_identity_cannot_conflict_with_trusted_match(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            connection={**context.connection, "project_id": "project-2"},
+            connection_project_matches=True,
+        )
+    )
+
+    assert [(problem.code, problem.field) for problem in problems] == [
+        ("destination.account_project_mismatch", "destination")
+    ]
+
+
 def test_missing_preview_does_not_hide_missing_cost_authorization(context):
     from engine.briefs.validation import validate_draft
 
@@ -507,6 +523,30 @@ def test_non_boolean_attribution_requirement_is_not_accepted(context):
     ]
 
 
+def test_multiple_malformed_reference_booleans_report_one_declaration_problem(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            references=(
+                {
+                    "source_kind": "description",
+                    "source_value": "owned material",
+                    "intended_use": "creator_owned",
+                    "rights_status": "creator_declared",
+                    "attribution_required": "yes",
+                    "may_publish": "yes",
+                },
+            ),
+        )
+    )
+
+    assert [(problem.code, problem.field) for problem in problems] == [
+        ("references.declaration_invalid", "references")
+    ]
+
+
 @pytest.mark.parametrize(
     ("field", "value", "code"),
     [
@@ -615,6 +655,37 @@ def test_invalid_effective_captions_and_music_block_start(context, effective_con
     assert {
         problem.code for problem in validate_draft(replace(context, effective_config=invalid_media))
     } == {"captions.configuration_invalid", "music.configuration_invalid"}
+
+
+def test_invalid_media_does_not_hide_independent_profile_failure(context, effective_config):
+    from engine.briefs.validation import validate_draft
+
+    raw = copy.deepcopy(effective_config.raw)
+    raw["render"]["music"]["enabled"] = "yes"
+    raw["factcheck_tools"] = []
+    invalid_config = replace(effective_config, raw=raw)
+    problems = validate_draft(replace(context, effective_config=invalid_config))
+
+    assert {problem.code for problem in problems} == {
+        "music.configuration_invalid",
+        "production.configuration_invalid",
+    }
+
+
+def test_invalid_media_does_not_hide_later_profile_failure(context, effective_config):
+    from engine.briefs.validation import validate_draft
+
+    raw = copy.deepcopy(effective_config.raw)
+    raw["render"]["music"]["enabled"] = "yes"
+    raw["production"]["register"] = ""
+    invalid_config = replace(effective_config, raw=raw)
+    problems = validate_draft(replace(context, effective_config=invalid_config))
+
+    assert {problem.code for problem in problems} == {
+        "music.configuration_invalid",
+        "production.configuration_invalid",
+        "production.register_required",
+    }
 
 
 def test_projection_allows_only_supported_production_overrides():

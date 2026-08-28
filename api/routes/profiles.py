@@ -26,6 +26,7 @@ from engine import schema
 from engine.db import tx
 from engine.profiles import projection, store
 from engine.profiles.config import ProfileError
+from engine.profiles.merge import KEYED_LISTS
 
 router = APIRouter(dependencies=[require_current_user])
 
@@ -47,18 +48,34 @@ def _scope_ref(project_id: str, stream_key: str | None) -> tuple[str, str]:
     return "project", project_id
 
 
+def _flatten_keyed(entries: list[Any], path: str, key_field: str) -> dict[str, Any]:
+    """Expand a keyed list into the same per-entry paths used by attribution."""
+    out: dict[str, Any] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get(key_field) is None:
+            return {path: entries}
+        identity = entry[key_field]
+        for field, value in entry.items():
+            if field != key_field:
+                out |= _flatten(value, f"{path}.{identity}.{field}.")
+    return out
+
+
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
     """Dotted paths for the fields a layer actually sets.
 
-    Lists are treated as leaves except `forms`, which merges by key, so the UI
-    can mark one edited form without implying the whole library was replaced.
+    Keyed lists expand per entry so form overrides and comparisons agree with
+    the merge layer's `forms.<key>.<field>` attribution paths.
     """
+    path = prefix.rstrip(".")
     out: dict[str, Any] = {}
     if isinstance(value, dict):
         for key, inner in value.items():
-            out |= _flatten(inner, f"{prefix}{key}." if prefix or key else key)
+            out |= _flatten(inner, f"{prefix}{key}.")
         return out
-    return {prefix.rstrip("."): value} if prefix else out
+    if path in KEYED_LISTS and isinstance(value, list):
+        return _flatten_keyed(value, path, KEYED_LISTS[path])
+    return {path: value} if path else out
 
 
 def _overridden(groups: dict[str, Any]) -> dict[str, bool]:

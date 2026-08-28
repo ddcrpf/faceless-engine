@@ -68,6 +68,38 @@ def test_effective_config_marks_which_fields_this_layer_overrides(client, projec
     assert body["overridden"].get("prompts.temperature") is not True
 
 
+def test_form_preview_reports_field_level_override_and_source_paths(client, project):
+    r = client.post(
+        f"/api/projects/{project}/profile/preview",
+        json={
+            "groups": {
+                "forms": [
+                    {
+                        "key": "object_as_lens",
+                        "description": "Lead with one revealing object.",
+                        "enabled": True,
+                    }
+                ]
+            }
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    form = next(
+        entry for entry in body["settings"]["forms"]
+        if entry["key"] == "object_as_lens"
+    )
+    assert form["description"] == "Lead with one revealing object."
+    assert form["enabled"] is True
+    assert body["overridden"] == {
+        "forms.object_as_lens.description": True,
+        "forms.object_as_lens.enabled": True,
+    }
+    assert body["sources"]["forms.object_as_lens.description"] == "project"
+    assert body["sources"]["forms.object_as_lens.enabled"] == "project"
+
+
 def test_the_contract_carries_no_internal_identifiers(client, project):
     r = client.get(f"/api/projects/{project}/profile")
     assert r.status_code == 200, r.text
@@ -111,6 +143,51 @@ def test_comparing_two_versions_reports_changed_fields(client, project):
     assert body["changed"] == [
         {"field": "prompts.target_words", "from": 90, "to": 80}
     ]
+
+
+def test_comparing_form_versions_reports_only_creator_visible_form_fields(client, project):
+    from engine.db import tx
+    from engine.profiles import store
+
+    with tx() as conn:
+        for description, enabled, weight in (
+            ("Follow one object.", True, 1.0),
+            ("Follow one revealing object.", False, 0.4),
+        ):
+            store.create_version(
+                conn,
+                scope="project",
+                scope_ref=project,
+                groups={
+                    "forms": [
+                        {
+                            "key": "object_as_lens",
+                            "description": description,
+                            "enabled": enabled,
+                            "weight": weight,
+                        }
+                    ]
+                },
+                note="form comparison",
+                created_by="dev-user",
+            )
+
+    r = client.get(f"/api/projects/{project}/profile/compare?a=1&b=2")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["changed"] == [
+        {
+            "field": "forms.object_as_lens.description",
+            "from": "Follow one object.",
+            "to": "Follow one revealing object.",
+        },
+        {
+            "field": "forms.object_as_lens.enabled",
+            "from": True,
+            "to": False,
+        },
+    ]
+    assert "weight" not in r.text
 
 
 def test_activating_a_version_that_does_not_exist_is_404(client, project):
@@ -264,6 +341,29 @@ def test_applying_an_override_changes_the_effective_value_and_pins_it(client, vi
     assert stored["prompts"]["target_words"] == 70, (
         "the override must be pinned, not merely returned"
     )
+
+
+def test_video_form_override_reports_field_level_override_and_source_paths(client, video):
+    r = client.put(
+        f"/api/videos/{video}/override",
+        json={
+            "groups": {
+                "forms": [
+                    {
+                        "key": "object_as_lens",
+                        "description": "Frame the story through one object.",
+                    }
+                ]
+            }
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["overridden"] == {
+        "forms.object_as_lens.description": True,
+    }
+    assert body["sources"]["forms.object_as_lens.description"] == "item"
 
 
 def test_clearing_an_override_returns_to_inherited(client, video):

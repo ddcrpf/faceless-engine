@@ -54,6 +54,17 @@ def upload(local_path: Path, key: str) -> str:
     return f"s3://{bucket}/{key}"
 
 
+def delete(uri: str) -> None:
+    """Delete one object by its server-generated storage URI."""
+    bucket, key = _parse_uri(uri)
+    _client().delete_object(Bucket=bucket, Key=key)
+
+
+def delete_key(key: str) -> None:
+    """Delete one object by a server-generated key."""
+    _client().delete_object(Bucket=_bucket(), Key=key)
+
+
 def download(uri: str, dest: Path) -> None:
     """Download a URI to a local path."""
     bucket, key = _parse_uri(uri)
@@ -83,6 +94,13 @@ class FakeStorage:
     def download(self, uri: str, dest: Path) -> None:
         _, key = _parse_uri(uri)
         dest.write_bytes(self._store[key])
+
+    def delete(self, uri: str) -> None:
+        _, key = _parse_uri(uri)
+        self._store.pop(key, None)
+
+    def delete_key(self, key: str) -> None:
+        self._store.pop(key, None)
 
     def presigned_url(self, uri: str, expires_s: int = 3600) -> str:
         return f"https://fake.example.com/{uri}"

@@ -157,6 +157,8 @@ def fake_storage(monkeypatch):
     fs = FakeStorage()
 
     monkeypatch.setattr("engine.storage.upload", fs.upload)
+    monkeypatch.setattr("engine.storage.delete", fs.delete)
+    monkeypatch.setattr("engine.storage.delete_key", fs.delete_key)
     monkeypatch.setattr("engine.storage.download", fs.download)
     monkeypatch.setattr("engine.storage.presigned_url", fs.presigned_url)
 

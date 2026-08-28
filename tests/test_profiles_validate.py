@@ -90,6 +90,70 @@ def test_missing_prompt_kind_is_rejected():
         validate_effective(cfg)
 
 
+@pytest.mark.parametrize(
+    "production",
+    [
+        {
+            "language_pack": "english",
+            "register": "friendly",
+            "script_presentation": "roman",
+            "recipe_key": "illustrated_documentary",
+            "target_duration_s": 30,
+            "hook_enabled": True,
+        },
+        {
+            "language_pack": "hindi",
+            "register": "",
+            "script_presentation": "devanagari",
+            "recipe_key": "illustrated_documentary",
+            "target_duration_s": 30,
+            "hook_enabled": True,
+        },
+        {
+            "language_pack": "hindi",
+            "register": "friendly",
+            "script_presentation": "roman",
+            "recipe_key": "illustrated_documentary",
+            "target_duration_s": 30,
+            "hook_enabled": True,
+        },
+        {
+            "language_pack": "hindi",
+            "register": "friendly",
+            "script_presentation": "devanagari",
+            "recipe_key": "planned_recipe",
+            "target_duration_s": 30,
+            "hook_enabled": True,
+        },
+        {
+            "language_pack": "hindi",
+            "register": "friendly",
+            "script_presentation": "devanagari",
+            "recipe_key": "illustrated_documentary",
+            "target_duration_s": 0,
+            "hook_enabled": True,
+        },
+        {
+            "language_pack": "hindi",
+            "register": "friendly",
+            "script_presentation": "devanagari",
+            "recipe_key": "illustrated_documentary",
+            "target_duration_s": 30,
+            "hook_enabled": 1,
+        },
+    ],
+)
+def test_invalid_complete_production_defaults_are_rejected(production):
+    from engine.profiles.config import ProfileError
+    from engine.profiles.validate import validate_effective
+
+    cfg = valid_cfg()
+    cfg["production"] = production
+
+    with pytest.raises(ProfileError, match="production"):
+        validate_effective(cfg)
+
+
 def test_forms_given_as_a_dict_is_a_config_error_not_a_type_error():
     """A dict bypasses the keyed-list merge, so it must fail as configuration."""
     import pytest

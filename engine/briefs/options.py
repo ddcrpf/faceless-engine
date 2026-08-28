@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from engine import schema
 from engine.profiles.config import EffectiveConfig
 
 LANGUAGE_PACKS = (
@@ -15,6 +16,9 @@ LANGUAGE_PACKS = (
 RECIPES = (
     {"key": "illustrated_documentary", "label": "Illustrated documentary"},
 )
+
+_MULTILINGUAL_VOICE_MODELS = frozenset({"eleven_multilingual_v2"})
+_CAPTION_PRESENTATIONS = ["devanagari", "mixed", "roman"]
 
 
 def supported_options(
@@ -36,11 +40,28 @@ def supported_options(
         "streams": [
             {"key": str(stream["key"])}
             for stream in streams
-            if stream.get("enabled") is True
+            if project_id is not None
+            and stream.get("enabled") is True
             and stream.get("key")
-            and (project_id is None or stream.get("project_id") == project_id)
+            and stream.get("project_id") == project_id
+            and stream["key"] in schema.PRODUCIBLE_STREAM_KEYS
         ],
-        "narrator": {"source": "inherited"},
-        "captions": {"source": "inherited"},
-        "music": {"enabled": bool(music.get("enabled", False))},
+        "narrator": {
+            "source": "inherited",
+            "language_packs": _narrator_language_packs(raw),
+        },
+        "captions": {
+            "source": "inherited",
+            "script_presentations": _CAPTION_PRESENTATIONS,
+        },
+        "music": {"enabled": bool(music.get("enabled", False)), "can_toggle": True},
     }
+
+
+def _narrator_language_packs(raw: Mapping[str, Any]) -> list[str]:
+    voice = raw.get("voice")
+    if not isinstance(voice, Mapping):
+        return []
+    if voice.get("model_id") in _MULTILINGUAL_VOICE_MODELS:
+        return [item["key"] for item in LANGUAGE_PACKS]
+    return []

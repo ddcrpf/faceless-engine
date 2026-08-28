@@ -45,15 +45,25 @@ def context(effective_config, streams):
         stream_key="youtube_short",
         streams=streams,
         connection={
+            "platform": "youtube",
             "status": "connected",
             "verified_at": datetime.now(timezone.utc),
             "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
         },
-        brief={"core_idea": "नमक का इतिहास", "language_pack": "hindi",
-               "recipe_key": "illustrated_documentary",
-               "script_presentation": "devanagari"},
+        brief={
+            "core_idea": "नमक का इतिहास",
+            "language_pack": "hindi",
+            "recipe_key": "illustrated_documentary",
+            "script_presentation": "devanagari",
+        },
         effective_config=effective_config,
-        preview={"fresh": True, "high_cents": 40, "unpriced_stages": []},
+        preview={
+            "fresh": True,
+            "low_cents": 20,
+            "likely_cents": 30,
+            "high_cents": 40,
+            "unpriced_stages": [],
+        },
         max_authorized_cost_cents=50,
         budget_allows_start=True,
     )
@@ -72,10 +82,28 @@ def test_only_implemented_recipe_is_offered(effective_config, streams):
 def test_options_omit_enabled_streams_from_another_project(effective_config, streams):
     from engine.briefs.options import supported_options
 
-    body = supported_options(effective_config, [
-        *streams,
-        {"project_id": "project-2", "key": "instagram_reel", "enabled": True},
-    ])
+    body = supported_options(
+        effective_config,
+        [
+            *streams,
+            {"project_id": "project-2", "key": "instagram_reel", "enabled": True},
+        ],
+    )
+
+    assert body["streams"] == [{"key": "youtube_short"}]
+
+
+def test_options_omit_non_producible_and_unscoped_streams(effective_config, streams):
+    from engine.briefs.options import supported_options
+
+    body = supported_options(
+        effective_config,
+        [
+            {"project_id": "project-1", "key": "youtube_longform", "enabled": True},
+            {"key": "youtube_short", "enabled": True},
+            *streams,
+        ],
+    )
 
     assert body["streams"] == [{"key": "youtube_short"}]
 
@@ -89,14 +117,28 @@ def test_options_never_expose_provider_or_renderer_internals(effective_config, s
         assert internal not in raw
 
 
+def test_options_return_safe_effective_media_summaries(effective_config, streams):
+    from engine.briefs.options import supported_options
+
+    body = supported_options(effective_config, streams)
+
+    assert body["narrator"] == {
+        "source": "inherited",
+        "language_packs": ["hindi", "hinglish"],
+    }
+    assert body["captions"] == {
+        "source": "inherited",
+        "script_presentations": ["devanagari", "mixed", "roman"],
+    }
+    assert body["music"] == {"enabled": True, "can_toggle": True}
+
+
 def test_missing_language_never_falls_back_to_english(context):
     from engine.briefs.validation import validate_draft
 
     problems = validate_draft(context.with_language(None))
 
-    assert [(p.code, p.field) for p in problems] == [
-        ("brief.language_required", "language_pack")
-    ]
+    assert [(p.code, p.field) for p in problems] == [("brief.language_required", "language_pack")]
 
 
 def test_validation_returns_all_independent_problems(context):
@@ -104,35 +146,270 @@ def test_validation_returns_all_independent_problems(context):
 
     problems = validate_draft(context.with_missing_intent_and_unverified_account())
 
-    assert {p.code for p in problems} == {
-        "brief.intent_required", "destination.account_unverified"
+    assert {p.code for p in problems} == {"brief.intent_required", "destination.account_unverified"}
+
+
+def test_non_producible_stream_and_wrong_connection_platform_block_start(context, streams):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            stream_key="youtube_longform",
+            streams=[{**streams[1], "enabled": True}],
+            connection={**context.connection, "platform": "instagram"},
+        )
+    )
+
+    assert {(problem.code, problem.field) for problem in problems} == {
+        ("destination.stream_unsupported", "stream_key"),
+        ("destination.account_platform_mismatch", "destination"),
     }
+
+
+@pytest.mark.parametrize(
+    ("expires_at", "code"),
+    [
+        ("not-a-timestamp", "destination.account_expiry_invalid"),
+        ("2000-01-01T00:00:00+00:00", "destination.account_expired"),
+    ],
+)
+def test_invalid_or_expired_serialized_connection_expiry_blocks_start(context, expires_at, code):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            connection={**context.connection, "expires_at": expires_at},
+        )
+    )
+
+    assert [(problem.code, problem.field) for problem in problems] == [(code, "destination")]
 
 
 def test_missing_preview_does_not_hide_missing_cost_authorization(context):
     from engine.briefs.validation import validate_draft
 
-    problems = validate_draft(replace(
-        context,
-        preview=None,
-        max_authorized_cost_cents=None,
-    ))
+    problems = validate_draft(
+        replace(
+            context,
+            preview=None,
+            max_authorized_cost_cents=None,
+        )
+    )
 
     assert {problem.code for problem in problems} == {
-        "preview.required", "cost.authorization_required"
+        "preview.required",
+        "cost.authorization_required",
+    }
+
+
+def test_malformed_cost_inputs_return_safe_problems_without_type_errors(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            preview={"fresh": True, "low_cents": 0, "likely_cents": 1, "high_cents": True},
+            max_authorized_cost_cents=True,
+            item_cost_limit_cents=-1,
+            project_cost_limit_cents="50",
+            budget_remaining_cents=False,
+        )
+    )
+
+    assert {problem.code for problem in problems} == {
+        "preview.invalid",
+        "cost.authorization_invalid",
+        "cost.item_limit_invalid",
+        "cost.project_limit_invalid",
+        "budget.limit_invalid",
+    }
+
+
+def test_non_boolean_preview_freshness_is_invalid(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            preview={
+                "fresh": 1,
+                "low_cents": 0,
+                "likely_cents": 1,
+                "high_cents": 2,
+                "unpriced_stages": [],
+            },
+        )
+    )
+
+    assert [(problem.code, problem.field) for problem in problems] == [
+        ("preview.invalid", "preview")
+    ]
+
+
+def test_stale_preview_does_not_hide_unpriced_work(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            preview={
+                "fresh": False,
+                "low_cents": 0,
+                "likely_cents": 1,
+                "high_cents": 2,
+                "unpriced_stages": ["voice"],
+            },
+        )
+    )
+
+    assert {problem.code for problem in problems} == {"preview.stale", "cost.unpriced_stage"}
+
+
+def test_cost_limits_are_evaluated_independently(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            preview={
+                "fresh": True,
+                "low_cents": 10,
+                "likely_cents": 20,
+                "high_cents": 50,
+                "unpriced_stages": [],
+            },
+            max_authorized_cost_cents=40,
+            item_cost_limit_cents=30,
+            project_cost_limit_cents=20,
+            budget_remaining_cents=10,
+            budget_allows_start=False,
+        )
+    )
+
+    assert {problem.code for problem in problems} == {
+        "cost.authorization_exceeded",
+        "cost.item_limit_exceeded",
+        "cost.project_limit_exceeded",
+        "budget.limit_exceeded",
+        "budget.start_unavailable",
     }
 
 
 def test_rights_review_reference_blocks_start(context):
     from engine.briefs.validation import validate_draft
 
-    problems = validate_draft(replace(
-        context,
-        references=({"intended_use": "rights_review_required"},),
-    ))
+    problems = validate_draft(
+        replace(
+            context,
+            references=({"intended_use": "rights_review_required"},),
+        )
+    )
 
     assert [(p.code, p.field, p.recovery) for p in problems] == [
         ("references.rights_review_required", "references", "Review source rights")
+    ]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {
+            "source_kind": "description",
+            "source_value": "Pacing reference",
+            "intended_use": "inspiration_only",
+            "rights_status": "creator_declared",
+        },
+        {
+            "source_kind": "upload",
+            "storage_uri": "drafts/owned.mp4",
+            "intended_use": "creator_owned",
+            "rights_status": "creator_declared",
+        },
+        {
+            "source_kind": "url",
+            "source_value": "https://archive.example/license",
+            "intended_use": "licensed",
+            "rights_status": "licensed",
+        },
+        {
+            "source_kind": "url",
+            "source_value": "https://archive.example/public-domain",
+            "intended_use": "public_domain",
+            "rights_status": "public_domain",
+        },
+    ],
+)
+def test_supported_rights_intents_with_required_declarations_can_start(context, reference):
+    from engine.briefs.validation import validate_draft
+
+    assert validate_draft(replace(context, references=(reference,))) == []
+
+
+def test_incomplete_or_unknown_rights_declarations_block_start(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            references=(
+                {"source_kind": "url", "intended_use": "licensed", "rights_status": "licensed"},
+                {"source_kind": "description", "source_value": "source", "intended_use": "unknown"},
+                {
+                    "source_kind": "description",
+                    "source_value": "source",
+                    "intended_use": "public_domain",
+                    "rights_status": "public_domain",
+                    "attribution_required": True,
+                },
+                {
+                    "source_kind": "unknown",
+                    "source_value": "source",
+                    "intended_use": "creator_owned",
+                    "rights_status": "licensed",
+                },
+                {
+                    "source_kind": "description",
+                    "source_value": "pacing only",
+                    "intended_use": "inspiration_only",
+                    "rights_status": "creator_declared",
+                    "may_publish": True,
+                },
+            ),
+        )
+    )
+
+    assert {problem.code for problem in problems} == {
+        "references.provenance_required",
+        "references.intent_unsupported",
+        "references.attribution_required",
+        "references.declaration_invalid",
+        "references.rights_status_invalid",
+        "references.publish_not_allowed",
+    }
+
+
+def test_non_boolean_attribution_requirement_is_not_accepted(context):
+    from engine.briefs.validation import validate_draft
+
+    problems = validate_draft(
+        replace(
+            context,
+            references=(
+                {
+                    "source_kind": "description",
+                    "source_value": "owned material",
+                    "intended_use": "creator_owned",
+                    "rights_status": "creator_declared",
+                    "attribution_required": 1,
+                },
+            ),
+        )
+    )
+
+    assert [(problem.code, problem.field) for problem in problems] == [
+        ("references.declaration_invalid", "references")
     ]
 
 
@@ -149,6 +426,68 @@ def test_unsupported_voice_returns_safe_language_problem(context, effective_conf
         ("voice.language_unsupported", "language_pack", "Choose a compatible narrator")
     ]
     assert "unknown-model" not in problems[0].message
+
+
+def test_inherits_supported_production_defaults_but_explicit_none_is_not_filled(context):
+    from engine.briefs.validation import validate_draft
+
+    inherited = replace(context, brief={"core_idea": "नमक का इतिहास"})
+
+    assert validate_draft(inherited) == []
+    assert [
+        (problem.code, problem.field) for problem in validate_draft(inherited.with_language(None))
+    ] == [("brief.language_required", "language_pack")]
+
+
+def test_profile_override_wins_over_production_defaults_and_validates_every_field(context):
+    from engine.briefs.validation import validate_draft
+
+    inherited = replace(context, brief={"core_idea": "नमक का इतिहास"})
+    override = replace(
+        inherited,
+        profile_override={
+            "production": {
+                "language_pack": "hinglish",
+                "register": "friendly",
+                "script_presentation": "roman",
+                "recipe_key": "illustrated_documentary",
+                "target_duration_s": 30,
+                "hook_enabled": False,
+            }
+        },
+    )
+    invalid = replace(
+        inherited,
+        profile_override={
+            "production": {
+                "register": "",
+                "script_presentation": "roman",
+                "target_duration_s": 0,
+                "hook_enabled": 1,
+            }
+        },
+    )
+
+    assert validate_draft(override) == []
+    assert {problem.code for problem in validate_draft(invalid)} == {
+        "production.register_required",
+        "captions.script_presentation_unsupported",
+        "production.duration_invalid",
+        "production.hook_invalid",
+    }
+
+
+def test_invalid_effective_captions_and_music_block_start(context, effective_config):
+    from engine.briefs.validation import validate_draft
+
+    raw = copy.deepcopy(effective_config.raw)
+    raw["render"]["captions"]["size_px"] = 0
+    raw["render"]["music"]["enabled"] = "yes"
+    invalid_media = replace(effective_config, raw=raw)
+
+    assert {
+        problem.code for problem in validate_draft(replace(context, effective_config=invalid_media))
+    } == {"captions.configuration_invalid", "music.configuration_invalid"}
 
 
 def test_projection_allows_only_supported_production_overrides():

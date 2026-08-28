@@ -30,6 +30,12 @@ REQUIRED_KEYS = {
 MIN_ENABLED_FORMS = 3
 
 REQUIRED_PROMPTS = ("topic", "script", "factcheck")
+_PRODUCTION_LANGUAGES = frozenset({"hindi", "hinglish"})
+_PRODUCTION_PRESENTATIONS = {
+    "hindi": frozenset({"devanagari", "mixed"}),
+    "hinglish": frozenset({"roman", "mixed"}),
+}
+_PRODUCTION_RECIPES = frozenset({"illustrated_documentary"})
 
 
 def validate_effective(cfg: dict[str, Any]) -> None:
@@ -45,6 +51,8 @@ def validate_effective(cfg: dict[str, Any]) -> None:
 
     _validate_factcheck_tools(cfg.get("factcheck_tools"))
     _validate_voice(cfg.get("voice", {}))
+    if "production" in cfg:
+        _validate_production(cfg["production"])
 
 
 def _validate_forms(forms: Any) -> None:
@@ -93,3 +101,33 @@ def _validate_voice(voice: dict[str, Any]) -> None:
             raise ProfileError(
                 f"voice.{field} is still the placeholder {value!r} -- set a real value"
             )
+
+
+def _validate_production(production: Any) -> None:
+    """Validate the six creator-editable production defaults as one recipe."""
+    if not isinstance(production, dict):
+        raise ProfileError("production settings must be an object")
+    required = {
+        "language_pack",
+        "register",
+        "script_presentation",
+        "recipe_key",
+        "target_duration_s",
+        "hook_enabled",
+    }
+    if required - set(production):
+        raise ProfileError("production settings must define the complete recipe")
+    language = production["language_pack"]
+    if language not in _PRODUCTION_LANGUAGES:
+        raise ProfileError("production language must be Hindi or Hinglish")
+    if not isinstance(production["register"], str) or not production["register"].strip():
+        raise ProfileError("production register is required")
+    if production["script_presentation"] not in _PRODUCTION_PRESENTATIONS[language]:
+        raise ProfileError("production script presentation is incompatible with language")
+    if production["recipe_key"] not in _PRODUCTION_RECIPES:
+        raise ProfileError("production recipe is not available")
+    duration = production["target_duration_s"]
+    if not isinstance(duration, int) or isinstance(duration, bool) or duration <= 0:
+        raise ProfileError("production target duration must be a positive whole number")
+    if not isinstance(production["hook_enabled"], bool):
+        raise ProfileError("production hook setting must be true or false")

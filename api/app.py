@@ -26,6 +26,7 @@ from api.routes import (
     metrics,
     ops,
     pipeline,
+    profiles,
     projects,
     publication_ops,
     system_health,
@@ -53,6 +54,7 @@ app.add_middleware(
 
 app.include_router(auth.router, prefix="/api/auth")
 app.include_router(projects.router, prefix="/api")
+app.include_router(profiles.router, prefix="/api")
 app.include_router(board.router, prefix="/api")
 app.include_router(pipeline.router, prefix="/api")
 app.include_router(costs.router, prefix="/api")

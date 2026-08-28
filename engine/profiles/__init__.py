@@ -26,6 +26,7 @@ from engine.profiles.validate import validate_effective
 
 __all__ = [
     "EffectiveConfig",
+    "apply_override",
     "ProfileError",
     "canonical_hash",
     "list_versions",
@@ -209,6 +210,34 @@ def resolve(video_id: str) -> EffectiveConfig:
         if row.effective_config_id is not None:
             return _pinned(conn, project_id=project_id, config_id=int(row.effective_config_id))
         return _resolve(conn, project_id=project_id, override=row.profile_override)
+
+
+def apply_override(
+    conn, video_id: str, override: dict[str, Any] | None
+) -> EffectiveConfig:
+    """Set (or clear) an item override, then re-resolve and re-pin.
+
+    The pin is what workers read. Writing the override without re-pinning would
+    leave the item running the configuration it had before the creator changed
+    it, which is the failure this subsystem exists to prevent.
+    """
+    row = conn.execute(
+        select(schema.videos.c.id, schema.videos.c.channel_id).where(
+            schema.videos.c.id == video_id
+        )
+    ).first()
+    if not row:
+        raise ProfileError(f"unknown video {video_id!r}")
+
+    project_id = _project_of(conn, row.channel_id)
+    cfg = _resolve(conn, project_id=project_id, override=override)
+    config_id = intern_effective(conn, cfg.raw)
+    conn.execute(
+        schema.videos.update()
+        .where(schema.videos.c.id == video_id)
+        .values(profile_override=override, effective_config_id=config_id)
+    )
+    return cfg
 
 
 def pin(conn, channel_id: str) -> int:

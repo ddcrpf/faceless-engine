@@ -1,127 +1,164 @@
-# faceless-engine
+# Faceless Engine
 
-Semi-automated short-form video production with four human review gates.
-Read `DESIGN.md` first — it argues with the brief this was built from, and the
-arguments determine what's here.
+Faceless Engine is an end-to-end AI video director, editor, quality harness, and
+publisher being built first for Hindi and Hinglish creators on YouTube and
+Instagram.
 
-## What's implemented
+The product direction is broader than the current production baseline. Read
+`DESIGN.md` for the intended product and `UI_DESIGN.md` for the target
+experience.
 
-| | |
+## Current repository
+
+The repository currently provides:
+
+- invitation-only Google authentication;
+- projects, memberships, social-account connections, and enabled streams;
+- encrypted channel-scoped YouTube and Instagram credentials;
+- verified account identity in project APIs;
+- a database-backed production state machine with guarded worker leases;
+- topic, script, independent fact-check, narration, visual, rendering, review,
+  scheduling, and publishing stages;
+- append-only script and creative-profile versions;
+- layered creative configuration with item-level effective-config pinning;
+- cost controls, Instagram analytics snapshots, and safe system health;
+- durable YouTube and Instagram publication operations and reconciliation;
+- a FastAPI backend and React frontend.
+
+The current media path still relies mainly on generated stills and deterministic
+Ken Burns rendering. The existing frontend is transitional. Neither represents
+the final AI-video director/editor experience described in the product docs.
+
+A comments backend exists from an earlier implementation phase. It is not part
+of the visible product direction and should not be added to navigation or normal
+creator workflows.
+
+## Documentation
+
+| Document | Purpose |
 |---|---|
-| ✅ | Schema + state machine, gates as states, takedown path |
-| ✅ | Niche config in YAML, hash-snapshotted to DB, validated |
-| ✅ | Form rotation (anti-template), topic dedupe, Gate 1 batches |
-| ✅ | Script drafting + revision, append-only versions, prompt attribution |
-| ✅ | Fact-check pass with per-claim rows |
-| ✅ | Gate 2 UI with the variety check and the fact-check checklist |
-| ✅ | Example-pool promotion (the half of the feedback loop that works) |
-| ✅ | Retries, backoff, ops view |
-| ✅ | Durable worker leases, stale-worker protection, partitioned tickers |
-| ✅ | Encrypted per-channel YouTube credentials and identity-bound publishing |
-| ✅ | Crash-safe YouTube publication operations, resumable sessions, and reconciliation queue |
-| ✅ | Draft/ready/paused/archived lifecycle with guided channel onboarding |
-| ✅ | `--dry-run` / `make demo` — full flow with zero API spend |
-| ✅ | Docker compose deploy, Streamlit UI tests that click real buttons |
-| ✅ | Voice, visual generation, rendering, and YouTube publishing workers |
-| 🔲 | Instagram publishing — disabled until channel-scoped credentials and safe reconciliation exist |
-| 🔲 | Metrics poller — build last, it's the least urgent thing in the brief |
+| `DESIGN.md` | Durable product intent |
+| `UI_DESIGN.md` | Experience and visual direction |
+| `AGENTS.md` | Engineering-agent guidance and production invariants |
+| `ALIGNMENT.md` | Current branch status and next work |
+| `MEMORY.md` | Small set of stable repository facts |
+| `deploy/README.md` | Deployment and release guidance |
+| `docs/runbooks/` | Operator procedures for live account and publication work |
 
-Worker states are partitioned into `fast`, `media`, and `publish` classes. Every claim persists a
-token and expiry in PostgreSQL; completion is accepted only from the owner of that token.
-Only `ready` channels are claimable. Credential failures hold that channel without spending a
-video retry, and verified activation clears only credential-related holds.
+The only retained dated specification is for the active creative-profiles
+branch. Completed implementation plans remain available in Git history.
 
-## Quick start — no API key, no spend
+## Local setup
+
+Requirements:
+
+- Python 3.11 or newer
+- Node.js 20 or newer
+- FFmpeg
+
+Install Python dependencies:
 
 ```bash
 make setup
-make demo      # canned responses; seeds Gate 1 (4 topics) and Gate 2 (2 scripts)
-make ui        # http://localhost:8501
 ```
 
-`make demo` runs the real pipeline against `engine/fixtures.py` instead of a
-live model — same code path, same DB writes, zero cost. Click through both
-gates and decide whether the review surface is right before you spend anything.
-
-## For real
+Run the API with local development authentication:
 
 ```bash
-export DATABASE_URL=sqlite:///local.db          # postgresql+psycopg://... in prod
-export ANTHROPIC_API_KEY=sk-ant-...
-
-python -m engine.cli validate history-animation
-python -m engine.cli init --channel hist-en --niche history-animation
-python -m engine.cli propose --channel hist-en -n 10     # costs a few cents
-streamlit run ui/app.py
-python -m engine.cli tick                                 # process-scoped lease owner
+AUTH_MODE=dev make ui
 ```
 
-Every command takes `--dry-run` where it makes sense. Other useful ones:
+In another terminal, run the frontend:
 
 ```bash
-python -m engine.cli board                  # kanban counts, gates flagged
-python -m engine.cli show <video_id>        # state + every script version
-python -m engine.cli gate <id> approve --note "tightened the hook"
-python -m engine.cli advance <id> voicing   # manual/operator transition
-python -m engine.cli retry <id>             # push a failed video back
-make test                                   # offline; paid providers are mocked
-TEST_POSTGRES_URL=postgresql+psycopg://... make test  # includes concurrency proofs
+cd frontend
+npm install
+npm run dev
 ```
 
-Deployment (Postgres + API/UI + three class-specific tickers) is in [`deploy/`](deploy/).
-`CLAUDE.md` carries the context Claude Code needs to work in here.
-Publication incidents and guarded operator actions are documented in
-[`docs/runbooks/publication-reconciliation.md`](docs/runbooks/publication-reconciliation.md).
+Vite serves the frontend on its local development port and proxies `/api` to
+`http://localhost:8000`.
 
-## Cron
+The zero-cost demo exercises the current legacy production path with canned
+provider responses:
 
-```cron
-* * * * *  cd /srv/engine && TICK_WORK_CLASS=fast .venv/bin/python -m engine.cli tick --limit 5
-0 9 * * 1  cd /srv/engine && .venv/bin/python -m engine.cli propose --channel hist-en -n 10
+```bash
+make demo
 ```
 
-One minute is generous for ~2 transitions/hour. There is no queue, no broker,
-and no workflow engine, on purpose — see DESIGN.md Part 2.
+It is useful for pipeline verification, not as a demonstration of the target
+video quality.
 
-## Layout
+## Verification
 
+```bash
+make test
+make lint
+cd frontend
+npm test
+npm run build
 ```
+
+Backend tests are offline by default. To include PostgreSQL locking and
+concurrency tests, provide a disposable database:
+
+```bash
+TEST_POSTGRES_URL=postgresql+psycopg://... make test
+```
+
+Never point concurrency tests at production.
+
+## Architecture map
+
+```text
+api/
+  app.py                 FastAPI application and React SPA hosting
+  auth.py                Google sign-in and session handling
+  project_access.py      Membership isolation
+  routes/                Product and operations APIs
+
 engine/
-  states.py      state machine — the gates are states; the board is a GROUP BY
-  schema.py      SQLAlchemy Core; runs on SQLite (dev) and Postgres (prod)
-  pipeline.py    lease-bearing claims, guarded transitions, retries, tick().
-  niche.py       config load/validate/hash/snapshot + form rotation + few-shot sampling
-  prompts.py     prompt versioning, so feedback is attributable
-  llm.py         provider shim + FakeLLM for tests
-  workers/       all generation/distribution workers (niche-agnostic by channel_id)
-  renderers/     Renderer ABC — the seam that lets niche #2 be infographics
-  fixtures.py    canned responses behind --dry-run / make demo
-  ticker.py      strict fast/media/publish foreground loop for containers
-niches/
-  history-animation/niche.yaml    prompts, forms, voice, visual, render, review
-ui/app.py        Streamlit: board, three gates, metrics, ops
-deploy/          Dockerfile, docker-compose, deployment notes
-CLAUDE.md        context for Claude Code — read before changing architecture
+  pipeline.py            Claims, leases, transitions, retries, and tick
+  states.py              Current explicit production states
+  profiles/              Versioned creative configuration and resolution
+  workers/               Production-stage workers
+  platforms/             YouTube and Instagram adapters
+  renderers/             Current deterministic render boundary
+  publications.py        Durable publication lifecycle
+  reconciliation.py      Ambiguous-outcome recovery
+  schema.py              SQLAlchemy Core schema
+
+frontend/src/
+  pages/                 Current React product surfaces
+  components/            Shell and UI components
+  lib/api.ts             Typed backend client
+  theme.ts               Current application theme
+
+alembic/                 Database migrations
+deploy/                  Container and local Compose definitions
+docs/runbooks/           Live operator procedures
+tests/                   Offline and optional PostgreSQL evidence
 ```
 
-## Adding a niche
+## Creative configuration
 
-1. `niches/<key>/niche.yaml` — must define ≥3 structural forms (validated).
-2. If it needs a different look, subclass `Renderer` and set `render.renderer`.
-3. Create the channel in the Channels onboarding flow, connect its platform identity, pass
-   preflight, and activate it.
+Creative profiles in `engine/profiles/` are the source of truth. Profiles are
+versioned and layered across workspace, project, stream, and item scopes. A
+video pins the resolved configuration it uses so later profile edits cannot
+change work already in progress.
 
-No worker changes. If you find yourself editing a worker to add a niche, the
-seam has leaked — fix the seam.
+`engine profiles-import-yaml` is a one-time migration bridge for legacy
+channels. Do not use YAML to configure or seed a new project.
 
-## Before writing more code
+## Production safety
 
-**Hand-make five videos.** No system. Time each step. The `forms` list in the
-niche config can't be written honestly until you have.
+- Paid provider calls require an explicit live-spend configuration.
+- Credentials are encrypted and scoped to one channel and platform.
+- API responses expose safe status and identity projections, never secrets.
+- Worker completion is fenced by a lease token.
+- Ambiguous publishing outcomes reconcile before another upload is attempted.
+- Production migrations run before the API starts.
+- Deployment and live provider operations require explicit authorization.
 
-Instagram publishing does **not** need Meta App Review for an account you own —
-run the Meta app in Development Mode with your IG account as an Instagram
-Tester. Costs: long-lived tokens expire at 60 days (refresh on cron, and alert
-on refresh failure), Business account type, and Meta controls the setting. See
-DESIGN.md §10 for the fallbacks and for why hand-posting may be correct in v1
-anyway.
+See `docs/runbooks/publication-reconciliation.md` for publication incidents and
+`deploy/README.md` for release checks.

@@ -180,8 +180,12 @@ def test_videos_projection_reports_a_blocked_video_without_an_eta(seeded_channel
     assert video["blocked_reason"] == (
         "This video stopped after 3 attempts and needs attention."
     )
-    assert "Replicate" not in json.dumps(video)
-    assert "402" not in json.dumps(video)
+    # Distinctive substrings only. A bare "402" matches roughly 1% of uuid4 ids
+    # and the occasional microsecond timestamp, which would fail this test at
+    # random rather than when something regressed.
+    body = json.dumps(video)
+    assert "Replicate" not in body
+    assert "Payment Required" not in body
 
 
 def test_videos_projection_never_serializes_a_worker_lease(seeded_channel):

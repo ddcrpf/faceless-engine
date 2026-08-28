@@ -136,8 +136,11 @@ def test_an_edit_that_breaks_the_form_floor_is_refused_in_creator_language(clien
     )
     assert r.status_code == 422
     detail = r.json()["detail"]
-    assert "3" in detail and "form" in detail.lower()
-    assert "ProfileError" not in detail and "Traceback" not in detail
+    assert detail == "Keep at least three story structures enabled."
+    # The engine's own text names an internal rule and a schema key:
+    # "resolved config must define >= 3 forms (anti-template requirement)".
+    for internal in ("resolved config", "anti-template", "ProfileError", "Traceback"):
+        assert internal not in detail
 
 
 # ---------------------------------------------------------------- isolation
@@ -277,7 +280,7 @@ def test_an_override_that_breaks_a_floor_is_refused(client, video):
     disabled = [{"key": f["key"], "enabled": False} for f in base[2:]]
     r = client.put(f"/api/videos/{video}/override", json={"groups": {"forms": disabled}})
     assert r.status_code == 422
-    assert "3" in r.json()["detail"]
+    assert r.json()["detail"] == "Keep at least three story structures enabled."
 
 
 def test_a_non_member_cannot_read_or_override_another_projects_video(isolated_video):
@@ -308,3 +311,177 @@ def isolated_video(isolated):
             form_key="object_as_lens",
         ))
     return outsider, "v-a"
+
+
+# ------------------------------------------------- creator-facing projection
+
+
+def _all_profile_reads(client, project, video):
+    """Every endpoint that returns a configuration."""
+    return [
+        client.get(f"/api/projects/{project}/profile").text,
+        client.post(
+            f"/api/projects/{project}/profile/preview",
+            json={"groups": {"prompts": {"target_words": 95}}},
+        ).text,
+        client.get(f"/api/videos/{video}/profile").text,
+        client.put(
+            f"/api/videos/{video}/override",
+            json={"groups": {"prompts": {"target_words": 95}}},
+        ).text,
+        client.delete(f"/api/videos/{video}/override").text,
+    ]
+
+
+def test_no_profile_response_carries_prompts_or_provider_internals(
+    client, project, video
+):
+    """The resolved config is the workers' input, not a product contract.
+
+    It holds prompt bodies, provider model ids, and fact-check tool definitions.
+    Hiding them in the frontend would leave them one curl away.
+    """
+    for body in _all_profile_reads(client, project, video):
+        for internal in (
+            "You are a researcher",   # prompts.topic
+            "shot_plan",
+            "temperature",
+            "example_pool_cap",
+            "elevenlabs",             # voice.provider
+            "voice_id",
+            "model_id",
+            "stability",
+            "flux-1.1-pro",           # visual.model
+            "style_suffix",
+            "seed_strategy",
+            "factcheck_tools",
+            "ken_burns",              # render.renderer
+            "niche_key",
+            "form_cooldown",
+            "topic_batch_size",
+        ):
+            assert internal not in body, internal
+
+
+def test_unwired_caption_fields_are_not_offered_as_controls(client, project):
+    """Only what the renderer reads may appear as a caption setting.
+
+    ken_burns.py consumes size_px and safe_area_bottom_pct and hard-codes the
+    rest, so `style`, `font`, and `max_words_visible` would be dead controls.
+    """
+    settings = client.get(f"/api/projects/{project}/profile").json()["settings"]
+    captions = settings["render"]["captions"]
+
+    assert set(captions) == {"size_px", "safe_area_bottom_pct"}
+
+
+def test_sources_describe_exactly_the_settings_that_are_returned(client, project):
+    body = client.get(f"/api/projects/{project}/profile").json()
+
+    def leaves(value, prefix=""):
+        if isinstance(value, dict):
+            out = set()
+            for key, inner in value.items():
+                out |= leaves(inner, f"{prefix}.{key}" if prefix else key)
+            return out
+        return {prefix}
+
+    settings_paths = {
+        path for path in leaves(body["settings"]) if not path.startswith("forms")
+    }
+    source_paths = {
+        path for path in body["sources"] if not path.startswith("forms")
+    }
+    # Attribution a creator cannot see a value for is noise; a value with no
+    # attribution makes a four-layer hierarchy unreadable.
+    assert settings_paths == source_paths
+
+
+@pytest.mark.parametrize(
+    ("groups", "expected"),
+    [
+        ({"prompts": {"script": "Write it differently."}}, "script and prompt"),
+        ({"voice": {"model_id": "eleven_v3"}}, "narrator and voice"),
+        ({"visual": {"model": "some-other-model"}}, "visual provider"),
+        ({"factcheck_tools": [{"type": "web", "name": "x"}]}, "fact-checking tools"),
+        ({"publish": {"platforms": ["tiktok"]}}, "publishing settings"),
+        ({"render": {"width": 720}}, "rendering and output"),
+        ({"review": {"topic_batch_size": 50}}, "review and approval"),
+    ],
+)
+def test_writing_an_internal_setting_is_refused_in_product_language(
+    client, project, groups, expected
+):
+    """The boundary holds on write too.
+
+    A read-only projection would still let a client store a prompt body it
+    refuses to echo back.
+    """
+    r = client.put(
+        f"/api/projects/{project}/profile", json={"groups": groups}
+    )
+
+    assert r.status_code == 422
+    assert expected in r.json()["detail"].lower()
+
+
+def test_a_creator_setting_still_round_trips(client, project):
+    r = client.put(
+        f"/api/projects/{project}/profile",
+        json={"groups": {"prompts": {"target_words": 95}, "review": {"gate3_required": False}}},
+    )
+
+    assert r.status_code == 200
+    settings = r.json()["settings"]
+    assert settings["prompts"]["target_words"] == 95
+    assert settings["review"]["gate3_required"] is False
+
+
+def test_a_stored_version_with_internal_paths_can_still_be_restored(client, project):
+    """The YAML importer writes internal paths. Replaying one is not a write.
+
+    Filtering restore through the request-body guard would make a legitimate
+    historical version unrestorable.
+    """
+    from engine.db import tx
+    from engine.profiles import store
+
+    with tx() as conn:
+        store.create_version(
+            conn, scope="project", scope_ref=project,
+            groups={"prompts": {"temperature": 0.5, "target_words": 88}},
+            note="written by the importer", created_by="dev-user",
+        )
+    versions = client.get(f"/api/projects/{project}/profile/versions").json()["versions"]
+    latest = max(v["version"] for v in versions)
+
+    r = client.post(f"/api/projects/{project}/profile/versions/{latest}/activate")
+
+    assert r.status_code == 200
+    assert r.json()["settings"]["prompts"]["target_words"] == 88
+    assert "temperature" not in r.text
+
+
+def test_compare_does_not_name_internal_fields(client, project):
+    """A diff over stored versions would otherwise leak the field names."""
+    from engine.db import tx
+    from engine.profiles import store
+
+    with tx() as conn:
+        for temperature, words in ((0.5, 88), (0.9, 92)):
+            store.create_version(
+                conn, scope="project", scope_ref=project,
+                groups={"prompts": {"temperature": temperature, "target_words": words}},
+                note="importer", created_by="dev-user",
+            )
+    versions = client.get(f"/api/projects/{project}/profile/versions").json()["versions"]
+    numbers = sorted(v["version"] for v in versions)[-2:]
+
+    r = client.get(
+        f"/api/projects/{project}/profile/compare",
+        params={"a": numbers[0], "b": numbers[1]},
+    )
+
+    assert r.status_code == 200
+    assert [c["field"] for c in r.json()["changed"]] == ["prompts.target_words"]
+    assert "temperature" not in r.text

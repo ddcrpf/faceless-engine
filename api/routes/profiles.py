@@ -24,7 +24,7 @@ from api.project_access import project_or_404
 from engine import profiles as profiles_service
 from engine import schema
 from engine.db import tx
-from engine.profiles import store
+from engine.profiles import projection, store
 from engine.profiles.config import ProfileError
 
 router = APIRouter(dependencies=[require_current_user])
@@ -62,21 +62,64 @@ def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def _overridden(groups: dict[str, Any]) -> dict[str, bool]:
-    return {path: True for path in _flatten(groups)}
+    """Which creator-visible fields this layer sets.
+
+    Filtered through the same projection as `settings`: a stored version may
+    contain internal paths -- the YAML importer writes them -- and listing them
+    here would leak the field names the projection exists to hide.
+    """
+    return {
+        path: True
+        for path in _flatten(groups)
+        if projection.is_creator_visible(path)
+    }
 
 
 def _config_response(cfg, *, scope: str, groups: dict[str, Any]) -> dict:
     return {
         "scope": scope,
-        "settings": cfg.raw,
-        "sources": cfg.sources,
+        "settings": projection.project_settings(cfg.raw),
+        "sources": projection.project_sources(cfg.sources),
         "overridden": _overridden(groups),
     }
 
 
+#: `engine.profiles.validate` is written for whoever maintains a profile, not
+#: for a creator: "resolved config must define >= 3 forms (anti-template
+#: requirement)" names an internal rule and a schema key. Map what we know and
+#: fall back to a generic sentence rather than forwarding the text.
+_VALIDATION_MESSAGES = (
+    ("must define >= 3 forms", "Keep at least three story structures enabled."),
+    ("duplicate form keys", "Two story structures share the same name."),
+    ("missing prompt", "This configuration is incomplete and cannot be used."),
+    ("missing keys", "This configuration is incomplete and cannot be used."),
+    ("factcheck_tools", "Fact-checking is not configured for this project."),
+    ("missing voice", "Choose a narrator before saving."),
+    ("placeholder", "Choose a narrator before saving."),
+    ("at least one form", "Keep at least one story structure."),
+    ("cannot be changed here", None),  # already product language
+)
+
+
 def _creator_message(exc: ProfileError) -> str:
-    """Validation text is written for a creator, so it is safe to surface."""
-    return str(exc)
+    text = str(exc)
+    for marker, sentence in _VALIDATION_MESSAGES:
+        if marker in text:
+            return sentence or text
+    return "This change cannot be saved. Review the settings and try again."
+
+
+def _reject_or_422(groups: dict[str, Any]) -> None:
+    """Refuse a request that writes outside the creator contract.
+
+    Request bodies only. `activate` and `duplicate` replay stored versions that
+    legitimately contain internal paths -- the YAML importer writes them -- so
+    they must not pass through here.
+    """
+    try:
+        projection.reject_internal_paths(groups)
+    except ProfileError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 def _resolved_or_422(fn, *args, **kwargs):
@@ -127,6 +170,7 @@ def update_profile(
     with tx() as conn:
         project_or_404(conn, user_id=user.id, project_id=project_id)
         scope, scope_ref = _scope_ref(project_id, stream)
+        _reject_or_422(request.groups)
         # Validate the resulting configuration before persisting anything.
         _resolved_or_422(
             profiles_service.preview, conn, project_id,
@@ -150,6 +194,7 @@ def preview_profile(
     with tx() as conn:
         project_or_404(conn, user_id=user.id, project_id=project_id)
         scope, _ = _scope_ref(project_id, stream)
+        _reject_or_422(request.groups)
         cfg = _resolved_or_422(
             profiles_service.preview, conn, project_id,
             groups=request.groups, stream_key=stream,
@@ -221,10 +266,13 @@ def compare_profile_versions(
         right = _version_row_or_404(conn, scope=scope, scope_ref=scope_ref, version=b)
 
     before, after = _flatten(dict(left.groups)), _flatten(dict(right.groups))
+    # Stored versions may hold internal paths the importer wrote. A diff that
+    # listed them would name the fields the projection exists to hide, and
+    # report changes to settings a creator cannot see or act on.
     changed = [
         {"field": field, "from": before.get(field), "to": after.get(field)}
         for field in sorted(set(before) | set(after))
-        if before.get(field) != after.get(field)
+        if projection.is_creator_visible(field) and before.get(field) != after.get(field)
     ]
     return {"scope": scope, "a": a, "b": b, "changed": changed}
 
@@ -242,8 +290,8 @@ def _video_config(conn, video_row) -> dict:
     cfg = _resolved_or_422(profiles_service.resolve, video_row.id)
     return {
         "scope": "video",
-        "settings": cfg.raw,
-        "sources": cfg.sources,
+        "settings": projection.project_settings(cfg.raw),
+        "sources": projection.project_sources(cfg.sources),
         "overridden": _overridden(dict(video_row.profile_override or {})),
     }
 
@@ -254,8 +302,8 @@ def _repin(conn, video_row, override: dict[str, Any] | None) -> dict:
     )
     return {
         "scope": "video",
-        "settings": cfg.raw,
-        "sources": cfg.sources,
+        "settings": projection.project_settings(cfg.raw),
+        "sources": projection.project_sources(cfg.sources),
         "overridden": _overridden(override or {}),
     }
 
@@ -275,6 +323,7 @@ def apply_video_override(user: CurrentUserDep, video_id: str, request: ProfileUp
 
     with tx() as conn:
         row = video_project_or_404(conn, user_id=user.id, video_id=video_id)
+        _reject_or_422(request.groups)
         return _repin(conn, row, request.groups)
 
 

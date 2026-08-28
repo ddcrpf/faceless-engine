@@ -16,6 +16,12 @@ from engine.credential_crypto import load_cipher
 from engine.credentials import CredentialUnavailable
 from engine.db import tx
 from engine.operator_reconciliation import run_operator_reconciliation
+from engine.platforms.instagram import (
+    InstagramClient,
+    InstagramCredentialError,
+    InstagramIdentityMismatch,
+)
+from engine.platforms.instagram_transport import InstagramAuthorizationFailed
 from engine.platforms.youtube import (
     YouTubeClient,
     YouTubeCredentialError,
@@ -24,7 +30,12 @@ from engine.platforms.youtube import (
 from engine.platforms.youtube_resumable import UploadOutcomeUnknown
 from engine.publication_resolutions import abandon, resolve_remote, retry_with_risk
 from engine.publications import OperationConflict
-from engine.reconciliation import Found, Resumable, Unresolved
+from engine.reconciliation import (
+    DefinitelyAbsent,
+    Found,
+    Resumable,
+    Unresolved,
+)
 
 router = APIRouter(dependencies=[require_current_user])
 
@@ -58,6 +69,10 @@ class AbandonRequest(BaseModel):
 class ResolveFoundRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     platform_video_id: str = Field(min_length=1, max_length=200)
+    # Required only where the platform cannot prove the post came from this
+    # operation. YouTube matches the operation marker; Instagram cannot, so the
+    # operator's reasoning is the record.
+    note: str = Field(default="", max_length=2000)
 
 
 def _iso(value: dt.datetime | None) -> str | None:
@@ -136,32 +151,47 @@ def _operation_context(user_id: str, publication_id: int):
     return row
 
 
-def _client(channel_id: str) -> YouTubeClient:
+def _client(operation):
+    """A verified client for the platform this operation actually targeted.
+
+    Selecting YouTube unconditionally made every Instagram resolution fail with
+    a message naming the wrong platform.
+    """
+    platform = operation.platform
+    factory = (
+        InstagramClient.for_channel
+        if platform == "instagram"
+        else YouTubeClient.for_channel
+    )
     try:
-        client = YouTubeClient.for_channel(channel_id)
+        client = factory(operation.channel_id)
         client.verify_identity()
         return client
     except (
         CredentialUnavailable,
         YouTubeCredentialError,
         YouTubeIdentityMismatch,
+        InstagramCredentialError,
+        InstagramIdentityMismatch,
+        InstagramAuthorizationFailed,
     ):
         raise HTTPException(
-            status_code=409, detail="verified YouTube account is unavailable"
+            status_code=409, detail=f"verified {platform} account is unavailable"
         ) from None
 
 
 @router.post("/ops/publications/{publication_id}/reconcile")
 def reconcile_publication(user: CurrentUserDep, publication_id: int):
     operation = _operation_context(user.id, publication_id)
-    client = _client(operation.channel_id)
+    client = _client(operation)
     try:
         result = run_operator_reconciliation(
             publication_id, client=client, cipher=load_cipher()
         )
     except UploadOutcomeUnknown:
         raise HTTPException(
-            status_code=409, detail="YouTube reconciliation is unresolved"
+            status_code=409,
+            detail=f"{operation.platform} reconciliation is unresolved",
         ) from None
     except OperationConflict as exc:
         _conflict(exc)
@@ -171,33 +201,80 @@ def reconcile_publication(user: CurrentUserDep, publication_id: int):
         return {"ok": True, "state": "uploading"}
     if isinstance(result, Found):
         return {"ok": True, "state": "live"}
-    raise HTTPException(status_code=409, detail="YouTube reconciliation is unresolved")
+    if isinstance(result, DefinitelyAbsent):
+        # Not an error: the check answered the question. No post exists, the
+        # hold is released, and the production retries on its own.
+        return {"ok": True, "state": "failed"}
+    raise HTTPException(
+        status_code=409,
+        detail=f"{operation.platform} reconciliation is unresolved",
+    )
 
 
-@router.post("/ops/publications/{publication_id}/resolve-found")
-def resolve_found(user: CurrentUserDep, publication_id: int, request: ResolveFoundRequest):
-    operation = _operation_context(user.id, publication_id)
-    client = _client(operation.channel_id)
+def _resolve_youtube_video(client, operation, request: ResolveFoundRequest):
+    """YouTube can prove the video carries this operation's marker."""
     try:
         remote = client.find_upload_by_id(
             request.platform_video_id, operation.operation_marker
         )
     except UploadOutcomeUnknown:
-        raise HTTPException(status_code=409, detail="YouTube verification is unresolved") from None
+        raise HTTPException(
+            status_code=409, detail="youtube verification is unresolved"
+        ) from None
     if remote is None:
         raise HTTPException(
             status_code=409,
             detail="video does not belong to the verified account and operation",
         )
+    return (
+        remote.platform_video_id,
+        remote.url,
+        "Operator supplied video verified against account and operation marker.",
+    )
+
+
+def _resolve_instagram_media(client, request: ResolveFoundRequest):
+    """Instagram can only prove the account owns the media.
+
+    There is no operation marker to match, so the operator's judgement is the
+    link between this operation and that Reel. Their note is the record of it,
+    and it is required rather than optional for exactly that reason.
+    """
+    if not request.note.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="a note is required: Instagram cannot prove this media came "
+            "from this operation",
+        )
+    media = {str(item.get("id")): item for item in client.find_recent_media()}
+    item = media.get(request.platform_video_id)
+    if item is None:
+        raise HTTPException(
+            status_code=409,
+            detail="media does not belong to the verified account",
+        )
+    media_id = str(item["id"])
+    url = str(item.get("permalink") or f"https://www.instagram.com/reel/{media_id}/")
+    return media_id, url, request.note.strip()
+
+
+@router.post("/ops/publications/{publication_id}/resolve-found")
+def resolve_found(user: CurrentUserDep, publication_id: int, request: ResolveFoundRequest):
+    operation = _operation_context(user.id, publication_id)
+    client = _client(operation)
+    if operation.platform == "instagram":
+        platform_video_id, url, note = _resolve_instagram_media(client, request)
+    else:
+        platform_video_id, url, note = _resolve_youtube_video(client, operation, request)
     try:
         with tx() as conn:
             resolve_remote(
                 conn,
                 publication_id,
-                platform_video_id=remote.platform_video_id,
-                url=remote.url,
+                platform_video_id=platform_video_id,
+                url=url,
                 action="resolve_found",
-                note="Operator supplied video verified against account and operation marker.",
+                note=note,
             )
     except OperationConflict as exc:
         _conflict(exc)
@@ -207,7 +284,7 @@ def resolve_found(user: CurrentUserDep, publication_id: int, request: ResolveFou
 @router.post("/ops/publications/{publication_id}/retry-with-risk")
 def authorize_retry(user: CurrentUserDep, publication_id: int, request: RiskRetryRequest):
     operation = _operation_context(user.id, publication_id)
-    identity = _client(operation.channel_id).verify_identity()
+    identity = _client(operation).verify_identity()
     if request.confirmed_account_id != identity.account_id:
         raise HTTPException(
             status_code=409,

@@ -183,7 +183,7 @@ def reconcile_publication(
 
 
 def _mark_instagram_absent(
-    publication_id: int, claim: WorkClaim, code: str
+    publication_id: int, claim: WorkClaim, code: str, attempt_kind: str
 ) -> DefinitelyAbsent:
     """Record that no public post exists, so the bounded retry path can resume.
 
@@ -192,28 +192,39 @@ def _mark_instagram_absent(
     why this is a definite failure and not an operator escalation.
     """
     with tx() as conn:
-        attempt = begin_attempt(conn, claim, publication_id, "automatic_reconcile")
+        attempt = begin_attempt(conn, claim, publication_id, attempt_kind)
         mark_definite_failure(conn, claim, publication_id, attempt.id, code)
     return DefinitelyAbsent(code)
 
 
 def _mark_instagram_unresolved(
-    publication_id: int, claim: WorkClaim, code: str
+    publication_id: int, claim: WorkClaim, code: str, attempt_kind: str
 ) -> Unresolved:
     """Record a genuinely ambiguous outcome for an operator to resolve."""
     with tx() as conn:
-        attempt = begin_attempt(conn, claim, publication_id, "automatic_reconcile")
+        attempt = begin_attempt(conn, claim, publication_id, attempt_kind)
         require_reconciliation(conn, claim, publication_id, attempt.id, code)
     return Unresolved(code)
 
 
-def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, client):
+def reconcile_instagram_publication(
+    publication_id: int,
+    *,
+    claim: WorkClaim,
+    client,
+    attempt_kind: str = "automatic_reconcile",
+):
     with tx() as conn:
         row = conn.execute(
             select(schema.publications).where(schema.publications.c.id == publication_id)
         ).one()
         existing = _existing_result(row)
-        if existing is not None:
+        # An operator asking again is asking us to re-read the container, so an
+        # already-recorded ambiguity must not short-circuit the check. A
+        # resolved publication still short-circuits: it is settled.
+        if isinstance(existing, Found) or (
+            isinstance(existing, Unresolved) and attempt_kind != "operator_reconcile"
+        ):
             return existing
         container_id = load_container(conn, publication_id)
 
@@ -221,7 +232,7 @@ def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, cl
         # No container was ever recorded, so no Reel can exist for this
         # operation. Refusing to guess is the whole point.
         return _mark_instagram_absent(
-            publication_id, claim, "instagram.no_container"
+            publication_id, claim, "instagram.no_container", attempt_kind
         )
 
     status = client.container_status(container_id)
@@ -239,7 +250,7 @@ def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, cl
             if not media
             else "instagram.published_media_ambiguous"
         )
-        return _mark_instagram_unresolved(publication_id, claim, code)
+        return _mark_instagram_unresolved(publication_id, claim, code, attempt_kind)
 
     if status == ContainerStatus.FINISHED.value:
         # Processed but never published. Publishing it is safe: the container is
@@ -248,11 +259,11 @@ def reconcile_instagram_publication(publication_id: int, *, claim: WorkClaim, cl
 
     if status in (ContainerStatus.ERROR.value, ContainerStatus.EXPIRED.value):
         return _mark_instagram_absent(
-            publication_id, claim, f"instagram.container_{status.lower()}"
+            publication_id, claim, f"instagram.container_{status.lower()}", attempt_kind
         )
 
     # Still encoding after `await_container` already polled to its documented
     # limit. Whether a Reel appears is genuinely unknown from here.
     return _mark_instagram_unresolved(
-        publication_id, claim, "instagram.container_in_progress"
+        publication_id, claim, "instagram.container_in_progress", attempt_kind
     )

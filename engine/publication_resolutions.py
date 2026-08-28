@@ -28,26 +28,32 @@ def _unresolved(conn, publication_id: int):
     return row
 
 
-def _account(conn, channel_id: str) -> tuple[str, str]:
+def _account(conn, channel_id: str, platform: str) -> tuple[str, str]:
+    """Identity of the account this operation targeted.
+
+    The platform comes from the publication row, never from a constant. A
+    hardcoded platform here made every Instagram resolution either fail or
+    attribute the decision to the wrong account.
+    """
     row = conn.execute(
         select(schema.channel_credentials.c.metadata).where(
             schema.channel_credentials.c.channel_id == channel_id,
-            schema.channel_credentials.c.platform == "youtube",
+            schema.channel_credentials.c.platform == platform,
             schema.channel_credentials.c.status == "connected",
         )
     ).first()
     metadata = (row.metadata if row else None) or {}
     account_id = str(metadata.get("account_id", ""))
     if not account_id:
-        raise OperationConflict("verified YouTube account is unavailable")
+        raise OperationConflict(f"verified {platform} account is unavailable")
     return account_id, str(metadata.get("account_handle", ""))
 
 
-def _recorded_account_id(conn, channel_id: str) -> str:
+def _recorded_account_id(conn, channel_id: str, platform: str) -> str:
     row = conn.execute(
         select(schema.channel_credentials.c.metadata).where(
             schema.channel_credentials.c.channel_id == channel_id,
-            schema.channel_credentials.c.platform == "youtube",
+            schema.channel_credentials.c.platform == platform,
         )
     ).first()
     metadata = (row.metadata if row else None) or {}
@@ -83,7 +89,7 @@ def retry_with_risk(
     note: str,
 ) -> None:
     row = _unresolved(conn, publication_id)
-    account_id, _ = _account(conn, row.channel_id)
+    account_id, _ = _account(conn, row.channel_id, row.platform)
     if confirmed_account_id != account_id:
         raise OperationConflict("confirmed account does not match the verified account")
     replacement_id = str(uuid.uuid4())
@@ -143,7 +149,7 @@ def resolve_remote(
     note: str,
 ) -> None:
     row = _unresolved(conn, publication_id)
-    account_id, _ = _account(conn, row.channel_id)
+    account_id, _ = _account(conn, row.channel_id, row.platform)
     now = _now()
     result = conn.execute(
         schema.publications.update()
@@ -192,19 +198,27 @@ def record_reconciliation_found(
     ).first()
     if row is None:
         raise OperationConflict("publication resolution conflicted")
-    account_id, _ = _account(conn, row.channel_id)
+    account_id, _ = _account(conn, row.channel_id, row.platform)
+    # The evidence differs by platform, and the audit record must say which was
+    # used: YouTube matches the operation marker, Instagram can only confirm
+    # that the operation's own container reported the post.
+    note = (
+        "Provider reconciliation found the exact operation marker."
+        if row.platform == "youtube"
+        else "Provider reconciliation confirmed this operation's container."
+    )
     _event(
         conn,
         row,
         action="reconcile_found",
-        note="Provider reconciliation found the exact operation marker.",
+        note=note,
         account_id=account_id,
     )
 
 
 def abandon(conn, publication_id: int, *, note: str) -> None:
     row = _unresolved(conn, publication_id)
-    account_id = _recorded_account_id(conn, row.channel_id)
+    account_id = _recorded_account_id(conn, row.channel_id, row.platform)
     result = conn.execute(
         schema.publications.update()
         .where(

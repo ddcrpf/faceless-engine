@@ -15,7 +15,13 @@ from engine.db import tx
 from engine.pipeline import WorkClaim
 from engine.publication_resolutions import record_reconciliation_found
 from engine.publications import OperationConflict
-from engine.reconciliation import Found, Resumable, reconcile_publication
+from engine.reconciliation import (
+    DefinitelyAbsent,
+    Found,
+    Resumable,
+    reconcile_instagram_publication,
+    reconcile_publication,
+)
 from engine.states import State
 
 
@@ -23,7 +29,7 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-def _claim(publication_id: int) -> tuple[WorkClaim, str]:
+def _claim(publication_id: int) -> tuple[WorkClaim, str, str]:
     now = _now()
     token = uuid.uuid4().hex
     with tx() as conn:
@@ -32,6 +38,7 @@ def _claim(publication_id: int) -> tuple[WorkClaim, str]:
                 schema.publications.c.video_id,
                 schema.publications.c.channel_id,
                 schema.publications.c.operation_id,
+                schema.publications.c.platform,
                 schema.publications.c.state,
                 schema.videos.c.state.label("video_state"),
             )
@@ -68,7 +75,7 @@ def _claim(publication_id: int) -> tuple[WorkClaim, str]:
         if result.rowcount != 1:
             raise OperationConflict("publication is currently owned by another worker")
     claim = WorkClaim(row.video_id, State.PUBLISHING, token, "operator-reconciliation")
-    return claim, row.operation_id
+    return claim, row.operation_id, row.platform
 
 
 def _release(claim: WorkClaim, *, clear_hold: bool) -> None:
@@ -92,37 +99,55 @@ def _release(claim: WorkClaim, *, clear_hold: bool) -> None:
         )
 
 
+def _reconcile_youtube(publication_id: int, claim: WorkClaim, client, cipher):
+    """YouTube probes the resumable session, which needs the render's length."""
+    with tx() as conn:
+        render_uri = conn.execute(
+            select(schema.assets.c.uri)
+            .where(
+                schema.assets.c.video_id == claim.video_id,
+                schema.assets.c.kind == "render",
+            )
+            .order_by(desc(schema.assets.c.created_at))
+            .limit(1)
+        ).scalar_one()
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        render_path = Path(tmp_dir) / "render.mp4"
+        storage.download(render_uri, render_path)
+        return reconcile_publication(
+            publication_id,
+            claim=claim,
+            client=client,
+            cipher=cipher,
+            content_length=render_path.stat().st_size,
+            attempt_kind="operator_reconcile",
+        )
+
+
 def run_operator_reconciliation(
     publication_id: int,
     *,
     client,
     cipher: CredentialCipher,
 ):
-    claim, operation_id = _claim(publication_id)
+    claim, operation_id, platform = _claim(publication_id)
     clear_hold = False
     try:
-        with tx() as conn:
-            render_uri = conn.execute(
-                select(schema.assets.c.uri)
-                .where(
-                    schema.assets.c.video_id == claim.video_id,
-                    schema.assets.c.kind == "render",
-                )
-                .order_by(desc(schema.assets.c.created_at))
-                .limit(1)
-            ).scalar_one()
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            render_path = Path(tmp_dir) / "render.mp4"
-            storage.download(render_uri, render_path)
-            result = reconcile_publication(
+        if platform == "instagram":
+            # The container answers the question by itself: no encrypted session
+            # to resume and no byte range to probe, so the render is not needed.
+            result = reconcile_instagram_publication(
                 publication_id,
                 claim=claim,
                 client=client,
-                cipher=cipher,
-                content_length=render_path.stat().st_size,
                 attempt_kind="operator_reconcile",
             )
-        clear_hold = isinstance(result, (Found, Resumable))
+        else:
+            result = _reconcile_youtube(publication_id, claim, client, cipher)
+        # DefinitelyAbsent releases the hold too: the operator asked, and the
+        # answer was that no post exists. Leaving the hold on would strand a
+        # production that the bounded retry path can now finish by itself.
+        clear_hold = isinstance(result, (Found, Resumable, DefinitelyAbsent))
         if isinstance(result, Found):
             with tx() as conn:
                 record_reconciliation_found(

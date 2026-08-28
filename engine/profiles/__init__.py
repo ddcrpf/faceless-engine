@@ -28,10 +28,14 @@ __all__ = [
     "EffectiveConfig",
     "ProfileError",
     "canonical_hash",
+    "list_versions",
     "pick_form",
     "pin",
+    "preview",
     "resolve",
     "resolve_for_channel",
+    "resolve_for_project",
+    "stream_scope_ref",
 ]
 
 
@@ -44,17 +48,39 @@ def _project_of(conn, channel_id: str) -> str:
     return str(row[0])
 
 
-def _resolve(conn, *, project_id: str, override: dict[str, Any] | None) -> EffectiveConfig:
+def stream_scope_ref(project_id: str, stream_key: str) -> str:
+    """A stream profile is scoped to one stream of one project."""
+    return f"{project_id}:{stream_key}"
+
+
+def _resolve(
+    conn,
+    *,
+    project_id: str,
+    override: dict[str, Any] | None,
+    stream_key: str | None = None,
+    project_groups: dict[str, Any] | None = None,
+) -> EffectiveConfig:
+    """Flatten the layer stack.
+
+    `project_groups` substitutes a proposed project layer for the stored one so a
+    change can be previewed without being saved.
+    """
     from engine.profiles import store
+
+    if project_groups is None:
+        project_groups = store.active_groups(conn, scope="project", scope_ref=project_id)
+    stream_groups: dict[str, Any] = {}
+    if stream_key:
+        stream_groups = store.active_groups(
+            conn, scope="stream", scope_ref=stream_scope_ref(project_id, stream_key)
+        )
 
     layers: list[tuple[str, dict[str, Any]]] = [
         ("workspace", store.active_groups(
             conn, scope="workspace", scope_ref=schema.WORKSPACE_SCOPE_REF)),
-        ("project", store.active_groups(conn, scope="project", scope_ref=project_id)),
-        # The stream layer resolves empty until channels are bound to
-        # project_streams rows in stage 3. It is present in the order so that
-        # binding is a one-line change rather than a resolver rewrite.
-        ("stream", {}),
+        ("project", project_groups),
+        ("stream", stream_groups),
         ("item", override or {}),
     ]
     merged, sources = merge_layers(layers)
@@ -65,6 +91,71 @@ def _resolve(conn, *, project_id: str, override: dict[str, Any] | None) -> Effec
         content_hash=canonical_hash(merged),
         sources=sources,
     )
+
+
+def resolve_for_project(
+    conn, project_id: str, *, stream_key: str | None = None
+) -> EffectiveConfig:
+    """Effective configuration at project or stream scope.
+
+    The settings surfaces need this: they describe what future items will use,
+    which is not the same as what any existing item was pinned to.
+    """
+    return _resolve(conn, project_id=project_id, override=None, stream_key=stream_key)
+
+
+def preview(
+    conn,
+    project_id: str,
+    *,
+    groups: dict[str, Any],
+    stream_key: str | None = None,
+) -> EffectiveConfig:
+    """Resolve a proposed project layer without persisting it.
+
+    Validation runs, so an edit that breaks a floor is refused before the user
+    saves rather than after.
+    """
+    return _resolve(
+        conn,
+        project_id=project_id,
+        override=None,
+        stream_key=stream_key,
+        project_groups=groups,
+    )
+
+
+def list_versions(conn, *, scope: str, scope_ref: str) -> list[dict[str, Any]]:
+    """Version history for one scope, newest first.
+
+    Deliberately projects a product shape: a creator-facing version number, the
+    note, the author and the active flag. Internal row identifiers stay out of
+    the contract -- callers address a version by its number.
+    """
+    p = schema.creative_profiles
+    v = schema.creative_profile_versions
+    profile = conn.execute(
+        select(p.c.id, p.c.active_version_id).where(
+            p.c.scope == scope, p.c.scope_ref == scope_ref
+        )
+    ).first()
+    if not profile:
+        return []
+    rows = conn.execute(
+        select(v.c.id, v.c.version_no, v.c.note, v.c.created_by, v.c.created_at)
+        .where(v.c.profile_id == profile.id)
+        .order_by(v.c.version_no.desc())
+    ).all()
+    return [
+        {
+            "version": int(r.version_no),
+            "note": r.note,
+            "created_by": r.created_by,
+            "created_at": r.created_at,
+            "active": r.id == profile.active_version_id,
+        }
+        for r in rows
+    ]
 
 
 def resolve_for_channel(channel_id: str) -> EffectiveConfig:

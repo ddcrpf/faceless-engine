@@ -87,7 +87,9 @@ def execute_operation(
         body=body,
     )
     try:
-        existing = _find_operation(conn, operation_key=operation_key)
+        existing = _find_operation(
+            conn, actor_id=actor_id, operation_key=operation_key
+        )
         if existing is not None:
             return _replay(
                 existing,
@@ -116,7 +118,9 @@ def execute_operation(
                 )
             return result
         except IntegrityError:
-            existing = _find_operation(conn, operation_key=operation_key)
+            existing = _find_operation(
+                conn, actor_id=actor_id, operation_key=operation_key
+            )
             if existing is not None:
                 return _replay(
                     existing,
@@ -127,15 +131,30 @@ def execute_operation(
                     request_hash=request_hash,
                 )
             raise OperationConflict("draft operation could not be committed") from None
+        except (RevisionConflict, DraftImmutable):
+            existing = _find_operation(
+                conn, actor_id=actor_id, operation_key=operation_key
+            )
+            if existing is not None:
+                return _replay(
+                    existing,
+                    actor_id=actor_id,
+                    project_id=project_id,
+                    kind=kind,
+                    draft_id=draft_id,
+                    request_hash=request_hash,
+                )
+            raise
     except (OperationConflict, RevisionConflict, DraftImmutable, DraftNotFound):
         raise
     except SQLAlchemyError:
         raise OperationConflict("draft operation could not be completed safely") from None
 
 
-def _find_operation(conn, *, operation_key: str):
+def _find_operation(conn, *, actor_id: str, operation_key: str):
     return conn.execute(
         select(schema.draft_operations).where(
+            schema.draft_operations.c.actor_user_id == actor_id,
             schema.draft_operations.c.operation_key == operation_key,
         )
     ).first()

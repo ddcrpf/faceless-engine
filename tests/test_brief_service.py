@@ -268,9 +268,8 @@ def test_duplicate_copies_creator_inputs_and_references_without_authorization(tm
     assert duplicate_creator == "user-1"
 
 
-def test_operation_key_cannot_be_rebound_to_another_actor(tmp_db):
+def test_operation_key_is_scoped_to_actor_and_replays_only_that_actors_result(tmp_db):
     from engine import schema
-    from engine.briefs.operations import OperationConflict
     from engine.briefs.service import create_draft
 
     with tmp_db.tx() as conn:
@@ -287,26 +286,46 @@ def test_operation_key_cannot_be_rebound_to_another_actor(tmp_db):
                 user_id="user-2",
             )
         )
-        create_draft(
+        first_actor = create_draft(
             conn,
             actor_id="user-1",
             project_id="project-1",
             operation_key="shared-key",
-            request={"brief": {"core_idea": "Original"}},
+            request={"brief": {"core_idea": "First actor"}},
         )
-        with pytest.raises(OperationConflict):
-            create_draft(
-                conn,
-                actor_id="user-2",
-                project_id="project-1",
-                operation_key="shared-key",
-                request={"brief": {"core_idea": "Original"}},
-            )
+        second_actor = create_draft(
+            conn,
+            actor_id="user-2",
+            project_id="project-1",
+            operation_key="shared-key",
+            request={"brief": {"core_idea": "Second actor"}},
+        )
+        first_replay = create_draft(
+            conn,
+            actor_id="user-1",
+            project_id="project-1",
+            operation_key="shared-key",
+            request={"brief": {"core_idea": "First actor"}},
+        )
+        second_replay = create_draft(
+            conn,
+            actor_id="user-2",
+            project_id="project-1",
+            operation_key="shared-key",
+            request={"brief": {"core_idea": "Second actor"}},
+        )
         draft_count = conn.execute(
             select(func.count()).select_from(schema.production_drafts)
         ).scalar_one()
+        operation_count = conn.execute(
+            select(func.count()).select_from(schema.draft_operations)
+        ).scalar_one()
 
-    assert draft_count == 1
+    assert first_actor["id"] != second_actor["id"]
+    assert first_replay == first_actor
+    assert second_replay == second_actor
+    assert draft_count == 2
+    assert operation_count == 2
 
 
 def test_operation_key_replay_requires_the_same_canonical_request_identity(tmp_db):
@@ -609,6 +628,166 @@ def test_database_revision_predicate_rejects_a_stale_second_connection(tmp_db):
     assert first["revision"] == 2
     assert exc.value.latest["revision"] == 2
     assert exc.value.latest["working_title"] == "First writer"
+
+
+def test_identical_update_replays_when_operation_appears_after_initial_lookup(
+    tmp_db, monkeypatch
+):
+    from engine import schema
+    from engine.briefs import operations
+    from engine.briefs.service import create_draft, update_draft
+
+    with tmp_db.tx() as conn:
+        _seed_project(conn)
+        draft = create_draft(
+            conn,
+            actor_id="user-1",
+            project_id="project-1",
+            operation_key="create-1",
+            request={"brief": {"core_idea": "Concurrent retry"}},
+        )
+        first = update_draft(
+            conn,
+            actor_id="user-1",
+            draft_id=draft["id"],
+            expected_revision=1,
+            operation_key="edit-concurrent",
+            patch={"working_title": "Committed"},
+        )
+        original_find = operations._find_operation
+        lookups = 0
+
+        def miss_once(conn, *, actor_id, operation_key):
+            nonlocal lookups
+            lookups += 1
+            if lookups == 1:
+                return None
+            return original_find(
+                conn, actor_id=actor_id, operation_key=operation_key
+            )
+
+        monkeypatch.setattr(operations, "_find_operation", miss_once)
+        replay = update_draft(
+            conn,
+            actor_id="user-1",
+            draft_id=draft["id"],
+            expected_revision=1,
+            operation_key="edit-concurrent",
+            patch={"working_title": "Committed"},
+        )
+        operation_count = conn.execute(
+            select(func.count())
+            .select_from(schema.draft_operations)
+            .where(schema.draft_operations.c.operation_key == "edit-concurrent")
+        ).scalar_one()
+
+    assert lookups == 2
+    assert replay == first
+    assert replay["revision"] == 2
+    assert operation_count == 1
+
+
+def test_identical_archive_replays_when_operation_appears_after_initial_lookup(
+    tmp_db, monkeypatch
+):
+    from engine import schema
+    from engine.briefs import operations
+    from engine.briefs.service import archive_draft, create_draft
+
+    with tmp_db.tx() as conn:
+        _seed_project(conn)
+        draft = create_draft(
+            conn,
+            actor_id="user-1",
+            project_id="project-1",
+            operation_key="create-1",
+            request={"brief": {"core_idea": "Concurrent archive"}},
+        )
+        first = archive_draft(
+            conn,
+            actor_id="user-1",
+            draft_id=draft["id"],
+            expected_revision=1,
+            operation_key="archive-concurrent",
+        )
+        original_find = operations._find_operation
+        lookups = 0
+
+        def miss_once(conn, *, actor_id, operation_key):
+            nonlocal lookups
+            lookups += 1
+            if lookups == 1:
+                return None
+            return original_find(
+                conn, actor_id=actor_id, operation_key=operation_key
+            )
+
+        monkeypatch.setattr(operations, "_find_operation", miss_once)
+        replay = archive_draft(
+            conn,
+            actor_id="user-1",
+            draft_id=draft["id"],
+            expected_revision=1,
+            operation_key="archive-concurrent",
+        )
+        operation_count = conn.execute(
+            select(func.count())
+            .select_from(schema.draft_operations)
+            .where(schema.draft_operations.c.operation_key == "archive-concurrent")
+        ).scalar_one()
+
+    assert lookups == 2
+    assert replay == first
+    assert replay["status"] == "archived"
+    assert operation_count == 1
+
+
+def test_concurrent_same_key_with_different_update_body_conflicts(tmp_db, monkeypatch):
+    from engine.briefs import operations
+    from engine.briefs.operations import OperationConflict
+    from engine.briefs.service import create_draft, update_draft
+
+    with tmp_db.tx() as conn:
+        _seed_project(conn)
+        draft = create_draft(
+            conn,
+            actor_id="user-1",
+            project_id="project-1",
+            operation_key="create-1",
+            request={"brief": {"core_idea": "Concurrent conflict"}},
+        )
+        update_draft(
+            conn,
+            actor_id="user-1",
+            draft_id=draft["id"],
+            expected_revision=1,
+            operation_key="edit-concurrent",
+            patch={"working_title": "Winner"},
+        )
+        original_find = operations._find_operation
+        lookups = 0
+
+        def miss_once(conn, *, actor_id, operation_key):
+            nonlocal lookups
+            lookups += 1
+            if lookups == 1:
+                return None
+            return original_find(
+                conn, actor_id=actor_id, operation_key=operation_key
+            )
+
+        monkeypatch.setattr(operations, "_find_operation", miss_once)
+        with pytest.raises(OperationConflict):
+            update_draft(
+                conn,
+                actor_id="user-1",
+                draft_id=draft["id"],
+                expected_revision=1,
+                operation_key="edit-concurrent",
+                patch={"working_title": "Loser"},
+            )
+
+    assert lookups == 2
 
 
 def test_canonical_identity_rejects_non_json_sequences_that_would_alias(tmp_db):

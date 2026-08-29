@@ -105,6 +105,25 @@ def resolve_for_project(
     return _resolve(conn, project_id=project_id, override=None, stream_key=stream_key)
 
 
+def resolve_for_draft(
+    conn,
+    project_id: str,
+    *,
+    stream_key: str | None = None,
+    override: dict[str, Any] | None = None,
+) -> EffectiveConfig:
+    """Effective configuration for a draft, item override included.
+
+    The same layer stack a production start will pin: workspace, project,
+    stream, then the draft's own override. Estimating from project and stream
+    scope alone silently drops the creator's per-video choices, which are
+    exactly the ones that move the cost.
+    """
+    return _resolve(
+        conn, project_id=project_id, override=override, stream_key=stream_key
+    )
+
+
 def preview(
     conn,
     project_id: str,

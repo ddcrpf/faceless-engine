@@ -5,8 +5,9 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -35,6 +36,12 @@ class ReferenceNotFound(RuntimeError):
 
 class ReferenceStorageError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class UploadOperationOutcome:
+    state: Literal["absent", "committed", "uncertain"]
+    result: dict[str, Any] | None = None
 
 
 def add_reference(
@@ -97,6 +104,7 @@ def store_upload(
     uploader: Callable[[Path, str], str] | None = None,
     deleter: Callable[[str], None] | None = None,
     key_deleter: Callable[[str], None] | None = None,
+    operation_hash_observer: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     from engine.briefs.reference_uploads import store_upload as _store_upload
 
@@ -115,6 +123,7 @@ def store_upload(
         key_deleter=key_deleter,
         maximum_bytes=MAX_UPLOAD_BYTES,
         chunk_bytes=UPLOAD_CHUNK_BYTES,
+        operation_hash_observer=operation_hash_observer,
     )
 
 
@@ -160,27 +169,29 @@ def remove_reference(
 
 
 def reconcile_upload_operation(
-    conn, *, actor_id: str, draft_id: str, operation_key: str
-) -> dict[str, Any] | None:
+    conn,
+    *,
+    actor_id: str,
+    draft_id: str,
+    operation_key: str,
+    expected_request_hash: str,
+) -> UploadOperationOutcome:
     operation = conn.execute(
-        select(schema.draft_operations)
-        .join(
-            schema.project_members,
-            schema.project_members.c.project_id == schema.draft_operations.c.project_id,
-        )
-        .where(
+        select(schema.draft_operations).where(
             schema.draft_operations.c.actor_user_id == actor_id,
             schema.draft_operations.c.operation_key == operation_key,
-            schema.draft_operations.c.draft_id == draft_id,
-            schema.draft_operations.c.kind == "upload_reference",
-            schema.draft_operations.c.state == "committed",
-            schema.project_members.c.user_id == actor_id,
         )
     ).first()
     if operation is None:
-        return None
-    if not isinstance(operation.result, Mapping):
-        raise OperationConflict("upload outcome is unavailable")
+        return UploadOperationOutcome("absent")
+    if (
+        operation.draft_id != draft_id
+        or operation.kind != "upload_reference"
+        or operation.request_hash != expected_request_hash
+        or operation.state != "committed"
+        or not isinstance(operation.result, Mapping)
+    ):
+        return UploadOperationOutcome("uncertain")
     result = dict(operation.result)
     projected_reference = result.get("reference")
     reference_id = _upload_reference_id(actor_id, draft_id, operation_key)
@@ -188,7 +199,7 @@ def reconcile_upload_operation(
         not isinstance(projected_reference, Mapping)
         or projected_reference.get("id") != reference_id
     ):
-        raise OperationConflict("upload outcome is unavailable")
+        return UploadOperationOutcome("uncertain")
     reference = conn.execute(
         select(schema.production_draft_references.c.id).where(
             schema.production_draft_references.c.id == reference_id,
@@ -197,8 +208,16 @@ def reconcile_upload_operation(
         )
     ).first()
     if reference is None:
-        raise OperationConflict("upload outcome is unavailable")
-    return result
+        return UploadOperationOutcome("uncertain")
+    membership = conn.execute(
+        select(schema.project_members.c.id).where(
+            schema.project_members.c.project_id == operation.project_id,
+            schema.project_members.c.user_id == actor_id,
+        )
+    ).first()
+    if membership is None:
+        return UploadOperationOutcome("committed")
+    return UploadOperationOutcome("committed", result)
 
 
 def _execute_reference_operation(conn, **kwargs) -> dict[str, Any]:
@@ -283,6 +302,7 @@ __all__ = [
     "ReferenceNotFound",
     "ReferenceStorageError",
     "ReferenceValidationError",
+    "UploadOperationOutcome",
     "add_reference",
     "reconcile_upload_operation",
     "remove_reference",

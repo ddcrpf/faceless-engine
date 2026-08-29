@@ -3,6 +3,7 @@ from __future__ import annotations
 import struct
 import zlib
 
+from engine import schema
 from tests.reference_fixtures import mp4_bytes, pdf_bytes
 
 
@@ -82,4 +83,33 @@ def upload(
             "rights_status": "creator_declared",
         },
         files={"file": (filename, content, mime)},
+    )
+
+
+def seed_member_draft(conn) -> None:
+    conn.execute(
+        schema.users.insert().values(id="user-1", email="user-1@example.com", display_name="User")
+    )
+    conn.execute(
+        schema.projects.insert().values(
+            id="project-1",
+            display_name="Project",
+            platform="youtube",
+            timezone="UTC",
+            status="active",
+        )
+    )
+    conn.execute(
+        schema.project_members.insert().values(
+            id="member-1", project_id="project-1", user_id="user-1"
+        )
+    )
+    conn.execute(
+        schema.production_drafts.insert().values(
+            id="draft-1",
+            project_id="project-1",
+            created_by_user_id="user-1",
+            revision=1,
+            status="editable",
+        )
     )

@@ -10,6 +10,7 @@ from typing import Any, BinaryIO
 
 from engine import schema, storage
 from engine.briefs import references as service
+from engine.briefs.operations import canonical_operation_hash
 from engine.briefs.reference_contracts import validated_upload
 from engine.briefs.reference_media import (
     UnsupportedReferenceMedia,
@@ -34,6 +35,7 @@ def store_upload(
     key_deleter: Callable[[str], None] | None,
     maximum_bytes: int,
     chunk_bytes: int,
+    operation_hash_observer: Callable[[str], None] | None,
 ) -> dict[str, Any]:
     uploader = uploader or storage.upload
     deleter = deleter or storage.delete
@@ -71,6 +73,16 @@ def store_upload(
             "content_sha256": digest.hexdigest(),
             "media_type": media_type,
         }
+        operation_request_hash = canonical_operation_hash(
+            actor_id=actor_id,
+            project_id=current.project_id,
+            kind="upload_reference",
+            draft_id=draft_id,
+            expected_revision=expected_revision,
+            body=operation_body,
+        )
+        if operation_hash_observer is not None:
+            operation_hash_observer(operation_request_hash)
         reference_id = service._upload_reference_id(actor_id, draft_id, operation_key)
         storage_key = f"drafts/{draft_id}/references/{reference_id}"
 

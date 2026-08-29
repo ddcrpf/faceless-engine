@@ -46,6 +46,7 @@ _origins = [
     if origin.strip()
 ]
 
+app.add_middleware(ReferenceUploadBoundaryMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
@@ -53,7 +54,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(ReferenceUploadBoundaryMiddleware)
 
 app.include_router(auth.router, prefix="/api/auth")
 app.include_router(projects.router, prefix="/api")

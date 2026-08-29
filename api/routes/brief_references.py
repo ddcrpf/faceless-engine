@@ -110,12 +110,17 @@ def upload_reference(
     if file.filename is not None and len(file.filename) > 255:
         raise HTTPException(422, "The upload filename is too long.")
     uploaded_key = None
+    operation_request_hash = None
 
     def upload(path, key):
         nonlocal uploaded_key
         uri = storage.upload(path, key)
         uploaded_key = key
         return uri
+
+    def observe_operation_hash(request_hash):
+        nonlocal operation_request_hash
+        operation_request_hash = request_hash
 
     try:
         with tx() as conn:
@@ -129,6 +134,7 @@ def upload_reference(
                 filename=file.filename,
                 claimed_media_type=file.content_type,
                 uploader=upload,
+                operation_hash_observer=observe_operation_hash,
                 request={
                     "display_name": display_name,
                     "intended_use": intended_use,
@@ -141,21 +147,25 @@ def upload_reference(
         return result
     except Exception as exc:
         if uploaded_key is not None:
+            if operation_request_hash is None:
+                raise _upload_outcome_uncertain() from None
             try:
                 with tx() as conn:
-                    recovered = references.reconcile_upload_operation(
+                    outcome = references.reconcile_upload_operation(
                         conn,
                         actor_id=user.id,
                         draft_id=draft_id,
                         operation_key=operation_key,
+                        expected_request_hash=operation_request_hash,
                     )
             except Exception:
-                raise HTTPException(
-                    409,
-                    "Upload outcome is being reconciled. Retry with the same operation key.",
-                ) from None
-            if recovered is not None:
-                return recovered
+                raise _upload_outcome_uncertain() from None
+            if outcome.state == "committed":
+                if outcome.result is None:
+                    raise _upload_outcome_uncertain() from None
+                return outcome.result
+            if outcome.state == "uncertain":
+                raise _upload_outcome_uncertain() from None
             try:
                 storage.delete_key(uploaded_key)
             except Exception:
@@ -163,6 +173,13 @@ def upload_reference(
         _raise_http(exc)
     finally:
         file.file.close()
+
+
+def _upload_outcome_uncertain() -> HTTPException:
+    return HTTPException(
+        409,
+        "Upload outcome is being reconciled. Retry with the same operation key.",
+    )
 
 
 @router.delete("/drafts/{draft_id}/references/{reference_id}")

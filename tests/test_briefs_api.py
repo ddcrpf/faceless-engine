@@ -328,6 +328,41 @@ def test_update_replay_returns_the_original_result_after_a_later_edit(api, draft
     assert replay.json()["working_title"] == "First edit"
 
 
+def test_archive_replay_returns_the_recorded_result_not_a_reread(api, draft):
+    """Archive must answer with what its operation recorded, like every other
+    mutation.
+
+    An archived draft is terminal today -- update, archive, and reference
+    changes all require `status == "editable"` -- so no product path can make a
+    re-read diverge from the recorded result. The divergence is therefore
+    written directly to the row: without it this route's behaviour is
+    indistinguishable from the correct one, and the inconsistency would only
+    surface the day something makes an archived draft mutable again.
+    """
+    from engine import db, schema
+
+    headers = {"Idempotency-Key": "archive-snapshot"}
+    first = api.post(
+        f"/api/drafts/{draft}/archive", headers=headers, json={"expected_revision": 1}
+    )
+    assert first.status_code == 200
+    assert first.json()["working_title"] is None
+
+    with db.tx() as conn:
+        conn.execute(
+            schema.production_drafts.update()
+            .where(schema.production_drafts.c.id == draft)
+            .values(working_title="Renamed after archiving")
+        )
+
+    replay = api.post(
+        f"/api/drafts/{draft}/archive", headers=headers, json={"expected_revision": 1}
+    )
+
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+
+
 def test_update_against_a_stale_revision_reports_the_current_one(api, draft):
     api.patch(
         f"/api/drafts/{draft}",

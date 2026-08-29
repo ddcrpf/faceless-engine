@@ -316,7 +316,7 @@ def archive_draft(
     with tx() as conn:
         _draft_row_or_404(conn, actor_id=user.id, draft_id=draft_id)
         try:
-            service.archive_draft(
+            result = service.archive_draft(
                 conn,
                 actor_id=user.id,
                 draft_id=draft_id,
@@ -325,7 +325,7 @@ def archive_draft(
             )
         except Exception as exc:  # noqa: BLE001 - mapped to a creator category
             _raise_http(exc)
-        return _service_result_or_404(conn, actor_id=user.id, draft_id=draft_id)
+        return _operation_result_payload(conn, result)
 
 
 @router.post("/drafts/{draft_id}/duplicate", status_code=201)

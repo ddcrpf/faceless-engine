@@ -18,6 +18,7 @@ from api.routes import (
     assets,
     board,
     brief_references,
+    brief_starts,
     calendar,
     channel_credentials,
     channels,
@@ -58,6 +59,7 @@ app.add_middleware(
 app.include_router(auth.router, prefix="/api/auth")
 app.include_router(projects.router, prefix="/api")
 app.include_router(brief_references.router, prefix="/api")
+app.include_router(brief_starts.router, prefix="/api")
 app.include_router(profiles.router, prefix="/api")
 app.include_router(board.router, prefix="/api")
 app.include_router(pipeline.router, prefix="/api")

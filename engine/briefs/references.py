@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
-import tempfile
 import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -13,7 +11,7 @@ from typing import Any, BinaryIO
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from engine import schema, storage
+from engine import schema
 from engine.briefs.operations import (
     DraftImmutable,
     DraftNotFound,
@@ -25,16 +23,11 @@ from engine.briefs.reference_contracts import (
     ReferenceValidationError,
     project_reference,
     validated_reference,
-    validated_upload,
-)
-from engine.briefs.reference_media import (
-    UnsupportedReferenceMedia,
-    detect_reference_media,
-    validate_claimed_media_type,
 )
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 
 class ReferenceNotFound(RuntimeError):
     pass
@@ -105,106 +98,24 @@ def store_upload(
     deleter: Callable[[str], None] | None = None,
     key_deleter: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    uploader = uploader or storage.upload
-    deleter = deleter or storage.delete
-    key_deleter = key_deleter or storage.delete_key
-    current = _get_draft(conn, actor_id=actor_id, draft_id=draft_id)
-    metadata, rights = validated_upload(
-        request, filename=filename, claimed_media_type=claimed_media_type
+    from engine.briefs.reference_uploads import store_upload as _store_upload
+
+    return _store_upload(
+        conn,
+        actor_id=actor_id,
+        draft_id=draft_id,
+        expected_revision=expected_revision,
+        operation_key=operation_key,
+        stream=stream,
+        filename=filename,
+        claimed_media_type=claimed_media_type,
+        request=request,
+        uploader=uploader,
+        deleter=deleter,
+        key_deleter=key_deleter,
+        maximum_bytes=MAX_UPLOAD_BYTES,
+        chunk_bytes=UPLOAD_CHUNK_BYTES,
     )
-    uploaded_uri: str | None = None
-
-    with tempfile.NamedTemporaryFile(prefix="draft-reference-", suffix=".upload") as temp:
-        digest = hashlib.sha256()
-        total = 0
-        while chunk := stream.read(UPLOAD_CHUNK_BYTES):
-            if not isinstance(chunk, bytes):
-                raise ReferenceValidationError("The uploaded file could not be read.")
-            total += len(chunk)
-            if total > MAX_UPLOAD_BYTES:
-                raise ReferenceValidationError("The uploaded file is too large.")
-            digest.update(chunk)
-            temp.write(chunk)
-        if total == 0:
-            raise ReferenceValidationError("The uploaded file is empty.")
-        temp.flush()
-        path = Path(temp.name)
-        try:
-            media_type = detect_reference_media(path.read_bytes())
-            validate_claimed_media_type(claimed_media_type, media_type)
-        except UnsupportedReferenceMedia:
-            raise ReferenceValidationError("The uploaded file type is not allowed.") from None
-        operation_body = {
-            **dict(request),
-            "content_sha256": digest.hexdigest(),
-            "media_type": media_type,
-        }
-        reference_id = _upload_reference_id(actor_id, draft_id, operation_key)
-        storage_key = f"drafts/{draft_id}/references/{reference_id}"
-
-        def mutate() -> tuple[str, dict[str, Any]]:
-            nonlocal uploaded_uri
-            revision = _advance_revision(
-                conn,
-                actor_id=actor_id,
-                draft=current,
-                expected_revision=expected_revision,
-            )
-            try:
-                try:
-                    uploaded_uri = uploader(path, storage_key)
-                except Exception:
-                    _compensate_upload(key_deleter, storage_key)
-                    raise ReferenceStorageError(
-                        "Upload could not be completed safely."
-                    ) from None
-                if not isinstance(uploaded_uri, str) or not uploaded_uri:
-                    raise ReferenceStorageError("Upload could not be completed safely.")
-                now = _now()
-                conn.execute(
-                    schema.production_draft_references.insert().values(
-                        id=reference_id,
-                        draft_id=draft_id,
-                        source_kind="upload",
-                        source_value=None,
-                        storage_uri=uploaded_uri,
-                        media_type=media_type,
-                        created_at=now,
-                        updated_at=now,
-                        **metadata,
-                        **rights,
-                    )
-                )
-                row = _reference_row(
-                    conn, draft_id=draft_id, reference_id=reference_id
-                )
-                result = {
-                    "reference": project_reference(row),
-                    "draft_revision": revision,
-                }
-                return draft_id, result
-            except Exception:
-                if uploaded_uri is not None:
-                    _compensate_upload(deleter, uploaded_uri)
-                    uploaded_uri = None
-                raise
-
-        try:
-            return _execute_reference_operation(
-                conn,
-                actor_id=actor_id,
-                project_id=current.project_id,
-                operation_key=operation_key,
-                kind="upload_reference",
-                draft_id=draft_id,
-                expected_revision=expected_revision,
-                body=operation_body,
-                mutate=mutate,
-            )
-        except Exception:
-            if uploaded_uri is not None:
-                _compensate_upload(deleter, uploaded_uri)
-            raise
 
 
 def remove_reference(
@@ -246,6 +157,48 @@ def remove_reference(
         body={"reference_id": reference_id},
         mutate=mutate,
     )
+
+
+def reconcile_upload_operation(
+    conn, *, actor_id: str, draft_id: str, operation_key: str
+) -> dict[str, Any] | None:
+    operation = conn.execute(
+        select(schema.draft_operations)
+        .join(
+            schema.project_members,
+            schema.project_members.c.project_id == schema.draft_operations.c.project_id,
+        )
+        .where(
+            schema.draft_operations.c.actor_user_id == actor_id,
+            schema.draft_operations.c.operation_key == operation_key,
+            schema.draft_operations.c.draft_id == draft_id,
+            schema.draft_operations.c.kind == "upload_reference",
+            schema.draft_operations.c.state == "committed",
+            schema.project_members.c.user_id == actor_id,
+        )
+    ).first()
+    if operation is None:
+        return None
+    if not isinstance(operation.result, Mapping):
+        raise OperationConflict("upload outcome is unavailable")
+    result = dict(operation.result)
+    projected_reference = result.get("reference")
+    reference_id = _upload_reference_id(actor_id, draft_id, operation_key)
+    if (
+        not isinstance(projected_reference, Mapping)
+        or projected_reference.get("id") != reference_id
+    ):
+        raise OperationConflict("upload outcome is unavailable")
+    reference = conn.execute(
+        select(schema.production_draft_references.c.id).where(
+            schema.production_draft_references.c.id == reference_id,
+            schema.production_draft_references.c.draft_id == draft_id,
+            schema.production_draft_references.c.source_kind == "upload",
+        )
+    ).first()
+    if reference is None:
+        raise OperationConflict("upload outcome is unavailable")
+    return result
 
 
 def _execute_reference_operation(conn, **kwargs) -> dict[str, Any]:
@@ -321,13 +274,6 @@ def _upload_reference_id(actor_id: str, draft_id: str, operation_key: str) -> st
     return str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
 
 
-def _compensate_upload(deleter: Callable[[str], None], uri: str) -> None:
-    try:
-        deleter(uri)
-    except Exception as exc:
-        raise ReferenceStorageError("Upload cleanup requires operator attention.") from exc
-
-
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
@@ -338,6 +284,7 @@ __all__ = [
     "ReferenceStorageError",
     "ReferenceValidationError",
     "add_reference",
+    "reconcile_upload_operation",
     "remove_reference",
     "store_upload",
 ]

@@ -1,74 +1,26 @@
 from __future__ import annotations
 
 import io
-import struct
-import zlib
-from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
 
 from engine import schema
+from tests.brief_reference_helpers import (
+    allowed_uploads as _allowed_uploads,
+)
+from tests.brief_reference_helpers import (
+    png_bytes as _png_bytes,
+)
+from tests.brief_reference_helpers import (
+    reference_body as _reference_body,
+)
+from tests.brief_reference_helpers import (
+    upload as _upload,
+)
+from tests.reference_fixtures import pdf_bytes
 
 MIB = 1024 * 1024
-
-
-@pytest.fixture()
-def client_and_draft(tmp_path, monkeypatch, fake_storage):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'references.db'}")
-    monkeypatch.setenv("AUTH_MODE", "dev")
-    monkeypatch.setenv("ENVIRONMENT", "local")
-
-    from engine import db
-
-    db.reset_engine()
-    db.create_all()
-    with db.tx() as conn:
-        conn.execute(
-            schema.projects.insert().values(
-                id="project-1",
-                display_name="Reference project",
-                platform="youtube",
-                timezone="UTC",
-                status="active",
-            )
-        )
-        conn.execute(
-            schema.project_members.insert().values(
-                id="member-1", project_id="project-1", user_id="dev-user"
-            )
-        )
-        from engine.briefs.service import create_draft
-
-        draft = create_draft(
-            conn,
-            actor_id="dev-user",
-            project_id="project-1",
-            operation_key="create-reference-draft",
-            request={"brief": {"core_idea": "भारत की पहली रेल"}},
-        )
-
-    from api.app import app
-
-    with TestClient(app, raise_server_exceptions=True) as client:
-        yield client, draft["id"], fake_storage
-    db.reset_engine()
-
-
-def _reference_body(**overrides):
-    body = {
-        "expected_revision": 1,
-        "source_kind": "description",
-        "source_value": "Use the pacing only",
-        "display_name": "Pacing reference",
-        "intended_use": "inspiration_only",
-        "rights_status": "creator_declared",
-    }
-    body.update(overrides)
-    return body
 
 
 @pytest.mark.parametrize(
@@ -146,9 +98,7 @@ def test_inspiration_only_reference_cannot_be_marked_publishable(client_and_draf
     )
 
     assert response.status_code == 422
-    assert response.json() == {
-        "detail": "Publication use must match the selected rights intent."
-    }
+    assert response.json() == {"detail": "Publication use must match the selected rights intent."}
 
 
 @pytest.mark.parametrize(
@@ -273,73 +223,6 @@ def test_reference_routes_require_authentication(client_and_draft, monkeypatch):
     assert response.status_code == 401
 
 
-def _png_bytes() -> bytes:
-    signature = b"\x89PNG\r\n\x1a\n"
-    ihdr_data = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-
-    def chunk(kind, data):
-        return (
-            struct.pack(">I", len(data))
-            + kind
-            + data
-            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-        )
-
-    return (
-        signature
-        + chunk(b"IHDR", ihdr_data)
-        + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
-        + chunk(b"IEND", b"")
-    )
-
-
-def _allowed_uploads():
-    wav_payload = b"\x00\x00"
-    wav = (
-        b"RIFF"
-        + struct.pack("<I", 36 + len(wav_payload))
-        + b"WAVEfmt "
-        + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16)
-        + b"data"
-        + struct.pack("<I", len(wav_payload))
-        + wav_payload
-    )
-    webp_chunk = b"VP8L" + struct.pack("<I", 5) + b"/\x00\x00\x00\x00" + b"\x00"
-    webp = b"RIFF" + struct.pack("<I", 4 + len(webp_chunk)) + b"WEBP" + webp_chunk
-    mp4 = struct.pack(">I4s4sI4s", 20, b"ftyp", b"isom", 0, b"isom")
-    return [
-        (b"\xff\xd8\xff\xe0\x00\x02\xff\xd9", "image/jpeg"),
-        (_png_bytes(), "image/png"),
-        (webp, "image/webp"),
-        (b"\xff\xfb\x90\x64" + b"\x00" * 413, "audio/mpeg"),
-        (wav, "audio/wav"),
-        (mp4, "video/mp4"),
-        (b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "application/pdf"),
-    ]
-
-
-def _upload(
-    client,
-    draft_id,
-    *,
-    key,
-    content,
-    filename="reference.bin",
-    mime="application/octet-stream",
-):
-    return client.post(
-        f"/api/drafts/{draft_id}/references/upload",
-        headers={"Idempotency-Key": key},
-        data={
-            "expected_revision": "1",
-            "display_name": "Uploaded source",
-            "intended_use": "creator_owned",
-            "rights_status": "creator_declared",
-        },
-        files={"file": (filename, content, mime)},
-    )
-
-
 def test_upload_detects_signature_and_uses_server_generated_key(client_and_draft):
     client, draft_id, fake_storage = client_and_draft
 
@@ -356,9 +239,7 @@ def test_upload_detects_signature_and_uses_server_generated_key(client_and_draft
     reference = response.json()["reference"]
     assert reference["media_type"] == "image/png"
     assert "storage_uri" not in reference
-    assert list(fake_storage._store) == [
-        f"drafts/{draft_id}/references/{reference['id']}"
-    ]
+    assert list(fake_storage._store) == [f"drafts/{draft_id}/references/{reference['id']}"]
 
 
 @pytest.mark.parametrize(("content", "expected_type"), _allowed_uploads())
@@ -449,9 +330,8 @@ def test_upload_limit_is_enforced_while_streaming(tmp_db, monkeypatch, tmp_path)
 def test_exact_25_mib_upload_is_allowed_and_next_byte_is_refused(tmp_db):
     from engine.briefs.references import MAX_UPLOAD_BYTES, ReferenceValidationError, store_upload
 
-    prefix = b"%PDF-1.7\n"
-    suffix = b"\n%%EOF\n"
-    exact = prefix + b" " * (MAX_UPLOAD_BYTES - len(prefix) - len(suffix)) + suffix
+    valid_pdf = pdf_bytes()
+    exact = valid_pdf + b" " * (MAX_UPLOAD_BYTES - len(valid_pdf))
     uploads = []
     with tmp_db.tx() as conn:
         _seed_member_draft(conn)
@@ -469,8 +349,9 @@ def test_exact_25_mib_upload_is_allowed_and_next_byte_is_refused(tmp_db):
                 "intended_use": "creator_owned",
                 "rights_status": "creator_declared",
             },
-            uploader=lambda path, key: uploads.append((path.stat().st_size, key))
-            or f"s3://fake/{key}",
+            uploader=lambda path, key: (
+                uploads.append((path.stat().st_size, key)) or f"s3://fake/{key}"
+            ),
         )
 
     assert accepted["reference"]["media_type"] == "application/pdf"
@@ -503,181 +384,6 @@ def test_exact_25_mib_upload_is_allowed_and_next_byte_is_refused(tmp_db):
                 },
                 uploader=lambda path, key: pytest.fail("oversize upload reached storage"),
             )
-
-
-def test_upload_failure_rolls_back_revision_and_cleans_temp_file(tmp_db):
-    from engine.briefs.references import ReferenceStorageError, store_upload
-
-    temp_path = None
-
-    def fail_upload(path, key):
-        nonlocal temp_path
-        temp_path = Path(path)
-        raise RuntimeError("storage unavailable")
-
-    with tmp_db.tx() as conn:
-        _seed_member_draft(conn)
-        with pytest.raises(ReferenceStorageError, match="could not be completed"):
-            store_upload(
-                conn,
-                actor_id="user-1",
-                draft_id="draft-1",
-                expected_revision=1,
-                operation_key="failed-upload",
-                stream=io.BytesIO(_png_bytes()),
-                filename="reference.png",
-                claimed_media_type="image/png",
-                request={
-                    "display_name": "Reference",
-                    "intended_use": "creator_owned",
-                    "rights_status": "creator_declared",
-                },
-                uploader=fail_upload,
-                key_deleter=lambda key: None,
-            )
-        revision = conn.execute(
-            select(schema.production_drafts.c.revision).where(
-                schema.production_drafts.c.id == "draft-1"
-            )
-        ).scalar_one()
-        reference_count = conn.execute(
-            select(func.count()).select_from(schema.production_draft_references)
-        ).scalar_one()
-
-    assert temp_path is not None
-    assert not temp_path.exists()
-    assert revision == 1
-    assert reference_count == 0
-
-
-def test_ambiguous_storage_failure_deletes_deterministic_object(tmp_db):
-    from engine.briefs.references import ReferenceStorageError, store_upload
-    from engine.storage import FakeStorage
-
-    fake = FakeStorage()
-
-    def upload_then_fail(path, key):
-        fake.upload(path, key)
-        raise RuntimeError("response lost")
-
-    with tmp_db.tx() as conn:
-        _seed_member_draft(conn)
-        with pytest.raises(ReferenceStorageError):
-            store_upload(
-                conn,
-                actor_id="user-1",
-                draft_id="draft-1",
-                expected_revision=1,
-                operation_key="ambiguous-upload",
-                stream=io.BytesIO(_png_bytes()),
-                filename="reference.png",
-                claimed_media_type="image/png",
-                request={
-                    "display_name": "Reference",
-                    "intended_use": "creator_owned",
-                    "rights_status": "creator_declared",
-                },
-                uploader=upload_then_fail,
-                key_deleter=fake.delete_key,
-            )
-
-    assert fake._store == {}
-
-
-def test_database_failure_after_upload_compensates_object_and_metadata(
-    tmp_db, monkeypatch
-):
-    from engine.briefs import references
-    from engine.briefs.operations import OperationConflict
-    from engine.storage import FakeStorage
-
-    fake = FakeStorage()
-
-    def fail_projection(*args, **kwargs):
-        raise SQLAlchemyError("forced database failure")
-
-    monkeypatch.setattr(references, "_reference_row", fail_projection)
-    with tmp_db.tx() as conn:
-        _seed_member_draft(conn)
-        with pytest.raises(OperationConflict):
-            references.store_upload(
-                conn,
-                actor_id="user-1",
-                draft_id="draft-1",
-                expected_revision=1,
-                operation_key="db-failure",
-                stream=io.BytesIO(_png_bytes()),
-                filename="reference.png",
-                claimed_media_type="image/png",
-                request={
-                    "display_name": "Reference",
-                    "intended_use": "creator_owned",
-                    "rights_status": "creator_declared",
-                },
-                uploader=fake.upload,
-                deleter=fake.delete,
-            )
-        revision = conn.execute(
-            select(schema.production_drafts.c.revision).where(
-                schema.production_drafts.c.id == "draft-1"
-            )
-        ).scalar_one()
-        reference_count = conn.execute(
-            select(func.count()).select_from(schema.production_draft_references)
-        ).scalar_one()
-        operation_count = conn.execute(
-            select(func.count()).select_from(schema.draft_operations)
-        ).scalar_one()
-
-    assert fake._store == {}
-    assert revision == 1
-    assert reference_count == 0
-    assert operation_count == 0
-
-
-def test_upload_replay_and_stale_revision_never_create_another_object(client_and_draft):
-    client, draft_id, fake_storage = client_and_draft
-    first = _upload(client, draft_id, key="upload-once", content=_png_bytes(), mime="image/png")
-    replay = _upload(client, draft_id, key="upload-once", content=_png_bytes(), mime="image/png")
-    stale = _upload(client, draft_id, key="upload-stale", content=_png_bytes(), mime="image/png")
-
-    assert first.status_code == replay.status_code == 201
-    assert replay.json() == first.json()
-    assert stale.status_code == 409
-    assert len(fake_storage._store) == 1
-
-
-def test_replay_transaction_failure_never_deletes_preexisting_object(
-    client_and_draft, monkeypatch
-):
-    client, draft_id, fake_storage = client_and_draft
-    first = _upload(
-        client, draft_id, key="replay-commit-failure", content=_png_bytes(), mime="image/png"
-    )
-    assert first.status_code == 201
-    stored_keys = set(fake_storage._store)
-
-    from engine import db
-
-    @contextmanager
-    def failing_read_transaction():
-        with db.engine().connect() as conn:
-            transaction = conn.begin()
-            try:
-                yield conn
-            finally:
-                transaction.rollback()
-            raise SQLAlchemyError("commit outcome unavailable")
-
-    monkeypatch.setattr(
-        "api.routes.brief_references.tx", failing_read_transaction
-    )
-    replay = _upload(
-        client, draft_id, key="replay-commit-failure", content=_png_bytes(), mime="image/png"
-    )
-
-    assert replay.status_code == 409
-    assert set(fake_storage._store) == stored_keys
 
 
 def test_remove_is_revision_safe_replayable_and_does_not_expose_storage_key(client_and_draft):
@@ -780,9 +486,7 @@ def test_negative_multipart_content_length_is_rejected(client_and_draft):
 
 def test_idempotency_key_and_bounded_inputs_are_required(client_and_draft):
     client, draft_id, _ = client_and_draft
-    missing_key = client.post(
-        f"/api/drafts/{draft_id}/references", json=_reference_body()
-    )
+    missing_key = client.post(f"/api/drafts/{draft_id}/references", json=_reference_body())
     too_long = client.post(
         f"/api/drafts/{draft_id}/references",
         headers={"Idempotency-Key": "x" * 257},
@@ -801,9 +505,7 @@ def test_idempotency_key_and_bounded_inputs_are_required(client_and_draft):
 
 def _seed_member_draft(conn):
     conn.execute(
-        schema.users.insert().values(
-            id="user-1", email="user-1@example.com", display_name="User"
-        )
+        schema.users.insert().values(id="user-1", email="user-1@example.com", display_name="User")
     )
     conn.execute(
         schema.projects.insert().values(

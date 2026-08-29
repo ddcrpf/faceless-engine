@@ -142,11 +142,24 @@ def upload_reference(
     except Exception as exc:
         if uploaded_key is not None:
             try:
-                storage.delete_key(uploaded_key)
+                with tx() as conn:
+                    recovered = references.reconcile_upload_operation(
+                        conn,
+                        actor_id=user.id,
+                        draft_id=draft_id,
+                        operation_key=operation_key,
+                    )
             except Exception:
                 raise HTTPException(
-                    409, "Upload cleanup requires operator attention."
+                    409,
+                    "Upload outcome is being reconciled. Retry with the same operation key.",
                 ) from None
+            if recovered is not None:
+                return recovered
+            try:
+                storage.delete_key(uploaded_key)
+            except Exception:
+                raise HTTPException(409, "Upload cleanup requires operator attention.") from None
         _raise_http(exc)
     finally:
         file.file.close()

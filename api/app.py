@@ -32,6 +32,7 @@ from api.routes import (
     publication_ops,
     system_health,
 )
+from api.upload_boundary import ReferenceUploadBoundaryMiddleware
 
 app = FastAPI(title="Faceless Engine API")
 auth.validate_auth_configuration()
@@ -52,6 +53,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(ReferenceUploadBoundaryMiddleware)
 
 app.include_router(auth.router, prefix="/api/auth")
 app.include_router(projects.router, prefix="/api")

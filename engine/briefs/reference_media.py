@@ -5,6 +5,9 @@ from __future__ import annotations
 import struct
 import zlib
 
+from engine.briefs.reference_mp4 import valid_mp4
+from engine.briefs.reference_pdf import valid_pdf
+
 
 class UnsupportedReferenceMedia(ValueError):
     pass
@@ -29,8 +32,8 @@ def detect_reference_media(data: bytes) -> str:
         ("image/webp", _valid_webp),
         ("audio/mpeg", _valid_mp3),
         ("audio/wav", _valid_wav),
-        ("video/mp4", _valid_mp4),
-        ("application/pdf", _valid_pdf),
+        ("video/mp4", valid_mp4),
+        ("application/pdf", valid_pdf),
     )
     for media_type, validator in validators:
         if validator(data):
@@ -152,10 +155,7 @@ def _valid_mp3(data: bytes) -> bool:
         if len(data) < 10 or any(byte & 0x80 for byte in data[6:10]):
             return False
         shifts = (21, 14, 7, 0)
-        tag_size = sum(
-            byte << shift
-            for byte, shift in zip(data[6:10], shifts, strict=True)
-        )
+        tag_size = sum(byte << shift for byte, shift in zip(data[6:10], shifts, strict=True))
         offset = 10 + tag_size
     saw_frame = False
     while offset < len(data):
@@ -217,31 +217,6 @@ def _valid_wav(data: bytes) -> bool:
         saw_data |= kind == b"data"
         offset = end + (length % 2)
     return offset == len(data) and saw_fmt and saw_data
-
-
-def _valid_mp4(data: bytes) -> bool:
-    offset = 0
-    saw_ftyp = False
-    while offset + 8 <= len(data):
-        size = struct.unpack(">I", data[offset : offset + 4])[0]
-        kind = data[offset + 4 : offset + 8]
-        if size == 1:
-            if offset + 16 > len(data):
-                return False
-            size = struct.unpack(">Q", data[offset + 8 : offset + 16])[0]
-        if size < 8 or offset + size > len(data):
-            return False
-        if kind == b"ftyp":
-            saw_ftyp = size >= 16
-        offset += size
-    return offset == len(data) and saw_ftyp
-
-
-def _valid_pdf(data: bytes) -> bool:
-    if not data.startswith(b"%PDF-"):
-        return False
-    marker = data.rfind(b"%%EOF")
-    return marker >= 8 and not data[marker + 5 :].strip(b"\x00\t\r\n\x0c ")
 
 
 __all__ = [

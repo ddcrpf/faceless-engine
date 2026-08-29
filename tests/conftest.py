@@ -180,6 +180,50 @@ def fake_storage(monkeypatch):
 
 
 @pytest.fixture()
+def client_and_draft(tmp_path, monkeypatch, fake_storage):
+    """An authenticated project member with one editable production draft."""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'references.db'}")
+    monkeypatch.setenv("AUTH_MODE", "dev")
+    monkeypatch.setenv("ENVIRONMENT", "local")
+
+    from fastapi.testclient import TestClient
+
+    from engine import db, schema
+    from engine.briefs.service import create_draft
+
+    db.reset_engine()
+    db.create_all()
+    with db.tx() as conn:
+        conn.execute(
+            schema.projects.insert().values(
+                id="project-1",
+                display_name="Reference project",
+                platform="youtube",
+                timezone="UTC",
+                status="active",
+            )
+        )
+        conn.execute(
+            schema.project_members.insert().values(
+                id="member-1", project_id="project-1", user_id="dev-user"
+            )
+        )
+        draft = create_draft(
+            conn,
+            actor_id="dev-user",
+            project_id="project-1",
+            operation_key="create-reference-draft",
+            request={"brief": {"core_idea": "भारत की पहली रेल"}},
+        )
+
+    from api.app import app
+
+    with TestClient(app, raise_server_exceptions=True) as client:
+        yield client, draft["id"], fake_storage
+    db.reset_engine()
+
+
+@pytest.fixture()
 def video_at_voicing(tmp_db, channel, fake_llm):
     """Insert a video that has completed Gate 2 and is ready to voice."""
     from engine import pipeline, schema

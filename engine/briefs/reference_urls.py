@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
 
@@ -12,6 +13,7 @@ class UnsafeReferenceURL(ValueError):
 
 
 _HOST_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_LEGACY_IPV4 = re.compile(r"^(?:0[xX][0-9A-Fa-f]+|[0-9]+)(?:\.(?:0[xX][0-9A-Fa-f]+|[0-9]+)){0,3}$")
 
 
 def validate_reference_url(value: str) -> None:
@@ -26,29 +28,21 @@ def validate_reference_url(value: str) -> None:
         or not hostname
         or parsed.username is not None
         or parsed.password is not None
-        or any(ord(character) < 32 for character in value)
+        or any(unicodedata.category(character) in {"Cc", "Cf"} for character in value)
     ):
         raise UnsafeReferenceURL
-    host = hostname.rstrip(".")
-    lowered = host.lower()
-    if (
-        not host
-        or len(host) > 253
-        or lowered == "localhost"
-        or lowered.endswith(".localhost")
-    ):
+    try:
+        host = hostname.rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise UnsafeReferenceURL from None
+    if not host or len(host) > 253 or host == "localhost" or host.endswith(".localhost"):
         raise UnsafeReferenceURL
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        try:
-            ascii_host = host.encode("idna").decode("ascii")
-        except UnicodeError:
-            raise UnsafeReferenceURL from None
-        labels = ascii_host.split(".")
-        if (
-            all(label.isdecimal() for label in labels)
-            or any(not _HOST_LABEL.fullmatch(label) for label in labels)
+        labels = host.split(".")
+        if _LEGACY_IPV4.fullmatch(host) or any(
+            not _HOST_LABEL.fullmatch(label) for label in labels
         ):
             raise UnsafeReferenceURL from None
     else:

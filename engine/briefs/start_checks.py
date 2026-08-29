@@ -12,6 +12,11 @@ from engine import budget, profiles, schema
 from engine.briefs.validation import BriefProblem
 from engine.profiles.config import EffectiveConfig, ProfileError
 
+_PUBLISH_CAPABILITY = {
+    "youtube": "https://www.googleapis.com/auth/youtube.upload",
+    "instagram": "instagram_business_content_publish",
+}
+
 
 def resolve_config(conn, draft) -> EffectiveConfig | None:
     try:
@@ -52,25 +57,40 @@ def connection(conn, *, project_id: str, channel_id: str | None, stream_key: str
         return {"project_id": project_id, "platform": platform, "status": "missing"}, False
     metadata = dict(credential.metadata or {})
     projection_metadata = dict(projection.metadata or {}) if projection else {}
-    projected_expiry = projection_metadata.get("expires_at")
-    credential_expiry = aware(credential.expires_at)
+    projected_expiry_value = projection_metadata.get("expires_at")
+    projected_expiry = utc_datetime(projected_expiry_value)
+    projected_expiry_valid = (
+        projected_expiry_value is None or projected_expiry is not None
+    )
+    credential_expiry = utc_datetime(credential.expires_at)
+    credential_identity = meaningful(metadata.get("account_id"))
+    projected_identity = meaningful(projection.external_account_id) if projection else None
+    credential_capabilities = capability_set(credential.scopes)
+    projected_capabilities = capability_set(projection.capabilities if projection else None)
+    required_capability = _PUBLISH_CAPABILITY.get(platform)
     exact = bool(
         projection
         and projection.status == credential.status == "connected"
+        and credential.revoked_at is None
         and projection.verified_at is not None
         and credential.verified_at is not None
-        and projection.external_account_id == metadata.get("account_id")
+        and utc_datetime(projection.verified_at) == utc_datetime(credential.verified_at)
+        and projected_identity is not None
+        and projected_identity == credential_identity
         and (projection.handle or "") == (metadata.get("account_handle") or "")
-        and projected_expiry == (credential_expiry.isoformat() if credential_expiry else None)
+        and projected_expiry_valid
+        and projected_expiry == credential_expiry
+        and projected_capabilities == credential_capabilities
+        and required_capability in credential_capabilities
     )
     return (
         {
             "project_id": project_id,
             "platform": credential.platform,
             "status": credential.status if credential.revoked_at is None else "revoked",
-            "verified_at": aware(credential.verified_at),
+            "verified_at": utc_datetime(credential.verified_at),
             "expires_at": credential_expiry,
-            "account_id": metadata.get("account_id"),
+            "account_id": credential_identity,
             "account_handle": metadata.get("account_handle"),
         },
         exact,
@@ -140,7 +160,37 @@ def support_problem() -> BriefProblem:
     )
 
 
-def aware(value: Any) -> Any:
-    if isinstance(value, dt.datetime) and value.tzinfo is None:
-        return value.replace(tzinfo=dt.timezone.utc)
-    return value
+def preview_problem() -> BriefProblem:
+    return BriefProblem(
+        code="preview.invalid",
+        field="preview",
+        message="Refresh the cost preview before starting.",
+        recovery="Refresh preview",
+    )
+
+
+def meaningful(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
+
+
+def capability_set(value: Any) -> frozenset[str]:
+    if not isinstance(value, list | tuple):
+        return frozenset()
+    return frozenset(item.strip() for item in value if isinstance(item, str) and item.strip())
+
+
+def utc_datetime(value: Any) -> dt.datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, dt.datetime):
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.timezone.utc)
+    return value.astimezone(dt.timezone.utc)

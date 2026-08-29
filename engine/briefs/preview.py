@@ -53,6 +53,7 @@ __all__ = [
     "compute_fingerprint",
     "fingerprint_inputs",
     "is_fresh",
+    "persisted_preview",
     "preview_draft",
 ]
 
@@ -667,6 +668,21 @@ def _from_stored(row) -> DraftPreview:
         budget=_safe_budget(row.budget_snapshot or {}),
         problems=[_unpriced_problem()] if row.unpriced_stages else [],
     )
+
+
+def persisted_preview(
+    conn, *, draft_id: str, fingerprint: str
+) -> tuple[str, DraftPreview]:
+    """Load the immutable preview row that authorization will cite."""
+    row = conn.execute(
+        select(schema.draft_cost_previews).where(
+            schema.draft_cost_previews.c.draft_id == draft_id,
+            schema.draft_cost_previews.c.fingerprint == fingerprint,
+        )
+    ).first()
+    if row is None:
+        raise PreviewConflict("the stored cost preview is unavailable")
+    return row.id, _from_stored(row)
 
 
 def preview_draft(

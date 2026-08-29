@@ -17,37 +17,20 @@ from engine.briefs.start_context import (
     member_draft,
 )
 from engine.briefs.start_operations import (
-    operation_result,
-    reconcile_uncertain,
-    record_followup_operation,
+    mark_operation_committed,
     request_hash,
-    require_operation_key,
     result_for_start,
     start_for_draft,
-    uncertain_for_draft,
 )
 from engine.briefs.start_types import StartConflict, StartResult
 from engine.profiles.store import intern_effective
 from engine.states import State
 
 
-def materialize_authorized_start(conn, authorization: StartFacts) -> StartResult:
+def materialize_authorized_start(
+    conn, authorization: StartFacts, *, operation_id: str
+) -> StartResult:
     """Consume verified facts and create topic, video, provenance, and approvals."""
-    require_operation_key(authorization.operation_key)
-    replay = operation_result(
-        conn,
-        actor_id=authorization.actor_id,
-        project_id=authorization.project_id,
-        draft_id=authorization.draft_id,
-        operation_key=authorization.operation_key,
-        request_hash=authorization.request_hash,
-    )
-    if replay is not None:
-        return replay
-    uncertain = uncertain_for_draft(conn, authorization.draft_id)
-    if uncertain is not None:
-        return reconcile_uncertain(conn, uncertain)
-
     draft = member_draft(
         conn,
         actor_id=authorization.actor_id,
@@ -57,54 +40,27 @@ def materialize_authorized_start(conn, authorization: StartFacts) -> StartResult
     existing = start_for_draft(conn, authorization.draft_id)
     if existing is not None:
         result = result_for_start(existing)
-        _record_followup(conn, authorization, result)
+        mark_operation_committed(conn, operation_id, result)
         return result
     _require_current_evidence(conn, draft, authorization)
 
     try:
         with conn.begin_nested():
-            return _insert_start(conn, draft, authorization)
+            return _insert_start(conn, draft, authorization, operation_id)
     except IntegrityError:
         existing = start_for_draft(conn, authorization.draft_id)
         if existing is None:
             raise StartConflict("production start could not be committed safely") from None
         result = result_for_start(existing)
-        _record_followup(conn, authorization, result)
+        mark_operation_committed(conn, operation_id, result)
         return result
 
 
-def _record_followup(conn, authorization: StartFacts, result: StartResult) -> None:
-    record_followup_operation(
-        conn,
-        actor_id=authorization.actor_id,
-        project_id=authorization.project_id,
-        draft_id=authorization.draft_id,
-        operation_key=authorization.operation_key,
-        request_hash=authorization.request_hash,
-        result=result,
-    )
-
-
-def _insert_start(conn, draft, authorization: StartFacts) -> StartResult:
+def _insert_start(conn, draft, authorization: StartFacts, operation_id: str) -> StartResult:
     now = _now()
-    operation_id = str(uuid.uuid4())
     topic_id = str(uuid.uuid4())
     video_id = str(uuid.uuid4())
     result = StartResult("started", video_id, "queued_for_writing")
-    conn.execute(
-        schema.draft_operations.insert().values(
-            id=operation_id,
-            actor_user_id=authorization.actor_id,
-            project_id=authorization.project_id,
-            operation_key=authorization.operation_key,
-            kind="start",
-            request_hash=authorization.request_hash,
-            state="committed",
-            draft_id=authorization.draft_id,
-            result=result.as_payload(),
-            created_at=now,
-        )
-    )
     config_id = intern_effective(conn, authorization.config.raw)
     conn.execute(
         schema.topics.insert().values(
@@ -151,6 +107,7 @@ def _insert_start(conn, draft, authorization: StartFacts) -> StartResult:
     if changed.rowcount != 1:
         raise IntegrityError("draft start compare-and-set lost", {}, None)
     _audit_start(conn, authorization, video_id)
+    mark_operation_committed(conn, operation_id, result)
     return result
 
 

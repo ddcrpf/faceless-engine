@@ -9,9 +9,10 @@ from typing import Any
 from sqlalchemy import select
 
 from engine import schema
-from engine.briefs.preview import DraftPreview, is_fresh
+from engine.briefs.preview import DraftPreview, is_fresh, persisted_preview
 from engine.briefs.reference_contracts import project_reference
 from engine.briefs.service import DraftNotFound
+from engine.briefs.start_approval import resolve_approval_policy
 from engine.briefs.start_checks import (
     budget_limits,
     cents,
@@ -92,11 +93,9 @@ def verify_start_authorization(
 ) -> StartFacts:
     """Return materialization facts only after every current check passes.
 
-    `preview` is explicit so the zero-spend estimator stays outside the
-    materializer. The public service always supplies a freshly computed real
-    preview. Tests may supply synthetic priced evidence to exercise the
-    otherwise unreachable post-authorization mechanics while Task 5 remains
-    intentionally fail-closed.
+    `preview` identifies the immutable row written by the zero-spend preview
+    service. Authorization reloads that row and never trusts caller-mutated
+    totals, stage pricing, or unpriced-stage verdicts.
     """
     from engine.briefs.operations import canonical_operation_hash
 
@@ -144,29 +143,28 @@ def verify_start_authorization(
 
     unavailable_channel = channel_problem(channel)
     limits = budget_limits(conn, channel.id if channel else None)
-    preview_row = conn.execute(
-        select(schema.draft_cost_previews).where(
-            schema.draft_cost_previews.c.draft_id == draft_id,
-            schema.draft_cost_previews.c.fingerprint == preview.fingerprint,
-        )
-    ).first()
+    cost_preview_id, durable_preview = persisted_preview(
+        conn,
+        draft_id=draft_id,
+        fingerprint=preview.fingerprint,
+    )
     preview_fresh = bool(
-        preview_row
-        and is_fresh(
+        is_fresh(
             conn,
             actor_id=actor_id,
             draft_id=draft_id,
-            fingerprint=preview.fingerprint,
+            fingerprint=durable_preview.fingerprint,
         )
     )
     existing = conn.execute(
         select(schema.production_starts.c.id).where(schema.production_starts.c.draft_id == draft_id)
     ).first()
-    approval = (
-        dict(draft.approval_override or {})
+    approval_override = (
+        dict(draft.approval_override)
         if isinstance(draft.approval_override, Mapping)
         else draft.approval_override
     )
+    approval, approval_problem = resolve_approval_policy(approval_override)
     context = DraftValidationContext(
         member=True,
         project_active=bool(project and project.status == "active"),
@@ -181,7 +179,7 @@ def verify_start_authorization(
         references=validation_references,
         approval_policy=approval,
         approval_safeguards_preserved=True,
-        preview=preview.as_validation_payload(fresh=preview_fresh),
+        preview=durable_preview.as_validation_payload(fresh=preview_fresh),
         max_authorized_cost_cents=maximum_cost_cents,
         item_cost_limit_cents=limits["item_limit_cents"],
         budget_remaining_cents=limits["remaining_cents"],
@@ -189,6 +187,8 @@ def verify_start_authorization(
         already_started=existing is not None,
     )
     problems = validate_draft(context)
+    if approval_problem is not None:
+        problems.append(approval_problem)
     if unavailable_channel is not None:
         problems.append(unavailable_channel)
     if project is not None and project.platform != stream_platform(draft.stream_key):
@@ -214,7 +214,7 @@ def verify_start_authorization(
         )
     if problems:
         raise StartValidationError(problems)
-    if channel is None or config is None or preview_row is None:
+    if channel is None or config is None:
         raise StartValidationError([support_problem()])
 
     body = {"maximum_cost_cents": maximum_cost_cents}
@@ -256,7 +256,7 @@ def verify_start_authorization(
         stream_key=draft.stream_key,
         form_key=selected_form,
         config=config,
-        cost_preview_id=preview_row.id,
+        cost_preview_id=cost_preview_id,
         brief_snapshot={
             "working_title": draft.working_title,
             "stream_key": draft.stream_key,

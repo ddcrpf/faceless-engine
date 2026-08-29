@@ -18,7 +18,7 @@ from engine.briefs.start import (
     production_detail,
     start_production,
 )
-from engine.db import tx
+from engine.db import engine, tx
 
 router = APIRouter(dependencies=[require_current_user])
 
@@ -58,6 +58,21 @@ def _problems(exc: StartValidationError) -> list[dict[str, str]]:
     ]
 
 
+def _category(exc: StartValidationError) -> str:
+    codes = {problem.code for problem in exc.problems}
+    categories = (
+        ("reconnect_account", ("destination.account_", "production.channel_")),
+        ("review_source_rights", ("references.",)),
+        ("refresh_preview", ("preview.",)),
+        ("adjust_cost", ("cost.", "budget.")),
+        ("selection_unavailable", ("destination.stream_", "profile.", "media.")),
+    )
+    for category, prefixes in categories:
+        if any(code.startswith(prefixes) for code in codes):
+            return category
+    return "support_required" if not codes else "fix_the_brief"
+
+
 @router.post("/drafts/{draft_id}/start")
 def start_draft(
     user: CurrentUserDep,
@@ -66,7 +81,7 @@ def start_draft(
     operation_key: Annotated[str, Header(alias="Idempotency-Key")],
 ):
     try:
-        with tx() as conn:
+        with engine().connect() as conn:
             result = start_production(
                 conn,
                 actor_id=user.id,
@@ -90,7 +105,7 @@ def start_draft(
     except StartValidationError as exc:
         raise HTTPException(
             422,
-            {"category": "fix_the_brief", "problems": _problems(exc)},
+            {"category": _category(exc), "problems": _problems(exc)},
         ) from exc
     status = 202 if result.outcome == "checking_outcome" else 201
     return JSONResponse(status_code=status, content=result.as_payload())

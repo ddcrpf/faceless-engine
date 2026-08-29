@@ -116,6 +116,65 @@ def record_followup_operation(
             raise StartConflict("start operation could not be reconciled") from None
 
 
+def reserve_operation(
+    conn,
+    *,
+    actor_id: str,
+    project_id: str,
+    draft_id: str,
+    operation_key: str,
+    request_hash: str,
+) -> str:
+    """Durably bind one start identity before its commit outcome can be uncertain."""
+    operation_id = str(uuid.uuid4())
+    conn.execute(
+        schema.draft_operations.insert().values(
+            id=operation_id,
+            actor_user_id=actor_id,
+            project_id=project_id,
+            operation_key=operation_key,
+            kind="start",
+            request_hash=request_hash,
+            state="uncertain",
+            draft_id=draft_id,
+            result=None,
+            created_at=_now(),
+        )
+    )
+    return operation_id
+
+
+def mark_operation_committed(conn, operation_id: str, result: StartResult) -> None:
+    changed = conn.execute(
+        schema.draft_operations.update()
+        .where(
+            schema.draft_operations.c.id == operation_id,
+            schema.draft_operations.c.kind == "start",
+            schema.draft_operations.c.state == "uncertain",
+        )
+        .values(state="committed", result=result.as_payload())
+    )
+    if changed.rowcount != 1:
+        raise StartConflict("start operation could not be committed safely")
+
+
+def discard_unresolved_operation(conn, operation_id: str) -> None:
+    """Remove a binding only after a determinate pre-commit failure."""
+    has_start = conn.execute(
+        select(schema.production_starts.c.id).where(
+            schema.production_starts.c.operation_id == operation_id
+        )
+    ).first()
+    if has_start is not None:
+        return
+    conn.execute(
+        schema.draft_operations.delete().where(
+            schema.draft_operations.c.id == operation_id,
+            schema.draft_operations.c.state == "uncertain",
+        )
+    )
+
+
 def start_for_draft(conn, draft_id: str):
     return conn.execute(
         select(schema.production_starts).where(schema.production_starts.c.draft_id == draft_id)

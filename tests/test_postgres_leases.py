@@ -4,7 +4,6 @@ import datetime as dt
 import json
 import os
 import threading
-from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -209,7 +208,7 @@ def _seed_start_draft(engine) -> str:
                 key_version="v1",
                 metadata={"account_id": "UC-pg", "account_handle": "@pg"},
                 status="connected",
-                scopes=["upload"],
+                scopes=["https://www.googleapis.com/auth/youtube.upload"],
                 verified_at=now,
             )
         )
@@ -221,7 +220,7 @@ def _seed_start_draft(engine) -> str:
                 external_account_id="UC-pg",
                 handle="@pg",
                 status="connected",
-                capabilities=["upload"],
+                capabilities=["https://www.googleapis.com/auth/youtube.upload"],
                 metadata={},
                 verified_at=now,
             )
@@ -274,42 +273,68 @@ def _seed_start_draft(engine) -> str:
     return "pg-draft"
 
 
-def test_two_postgres_transactions_start_one_draft_once(postgres_engine):
-    from engine.briefs.preview import preview_draft
-    from engine.briefs.start_context import verify_start_authorization
-    from engine.briefs.start_materialize import materialize_authorized_start
+def test_two_postgres_transactions_start_one_draft_once(postgres_engine, monkeypatch):
+    from engine.briefs import preview as preview_module
+    from engine.briefs.estimate import StageEstimate
+    from engine.briefs.start import start_production
 
     draft_id = _seed_start_draft(postgres_engine)
-    authorizations = []
-    for key in ("pg-start-a", "pg-start-b"):
-        with postgres_engine.begin() as conn:
-            preview = preview_draft(conn, actor_id="pg-user", draft_id=draft_id)
-            authorizations.append(
-                verify_start_authorization(
-                    conn,
-                    actor_id="pg-user",
-                    draft_id=draft_id,
-                    expected_revision=2,
-                    operation_key=key,
-                    maximum_cost_cents=2_000,
-                    preview=replace(preview, unpriced_stages=[], problems=[]),
-                )
+
+    def priced_stages(config, brief=None, *, pricing=None):
+        return [
+            StageEstimate(
+                key=key,
+                label=label,
+                low_cents=5,
+                likely_cents=7,
+                high_cents=10,
+                units=1,
+                unit="bounded_units",
+                priced=True,
+                limits={"enforced": True},
             )
+            for key, label in {
+                "script": "Writing the script",
+                "factcheck": "Checking the facts",
+                "voice": "Recording the narration",
+                "shot_plan": "Planning the shots",
+                "image": "Creating the images",
+                "render": "Assembling the video",
+            }.items()
+        ]
+
+    monkeypatch.setattr(preview_module, "estimate_stage_bounds", priced_stages)
+    with postgres_engine.begin() as conn:
+        conn.execute(
+            schema.draft_cost_previews.delete().where(
+                schema.draft_cost_previews.c.draft_id == draft_id
+            )
+        )
+        preview_module.preview_draft(conn, actor_id="pg-user", draft_id=draft_id)
 
     barrier = threading.Barrier(2)
     results = []
     errors = []
 
-    def run(authorization) -> None:
+    def run(key) -> None:
         try:
-            with postgres_engine.begin() as conn:
+            with postgres_engine.connect() as conn:
                 barrier.wait(timeout=5)
-                results.append(materialize_authorized_start(conn, authorization))
+                results.append(
+                    start_production(
+                        conn,
+                        actor_id="pg-user",
+                        draft_id=draft_id,
+                        expected_revision=2,
+                        operation_key=key,
+                        maximum_cost_cents=2_000,
+                    )
+                )
         except Exception as exc:  # captured so the main test can report it
             errors.append(exc)
 
     threads = [
-        threading.Thread(target=run, args=(authorization,)) for authorization in authorizations
+        threading.Thread(target=run, args=(key,)) for key in ("pg-start-a", "pg-start-b")
     ]
     for thread in threads:
         thread.start()
@@ -319,7 +344,21 @@ def test_two_postgres_transactions_start_one_draft_once(postgres_engine):
 
     assert errors == []
     assert len(results) == 2
-    assert len({result.video_id for result in results}) == 1
+    assert sum(result.video_id is not None for result in results) >= 1
+    reconciled = []
+    for key in ("pg-start-a", "pg-start-b"):
+        with postgres_engine.connect() as conn:
+            reconciled.append(
+                start_production(
+                    conn,
+                    actor_id="pg-user",
+                    draft_id=draft_id,
+                    expected_revision=2,
+                    operation_key=key,
+                    maximum_cost_cents=2_000,
+                )
+            )
+    assert len({result.video_id for result in reconciled}) == 1
     with postgres_engine.begin() as conn:
         starts = conn.execute(
             select(schema.production_starts.c.id).where(

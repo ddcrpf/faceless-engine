@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from sqlalchemy.exc import SQLAlchemyError
+from dataclasses import dataclass
+
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from engine.briefs.preview import PreviewConflict, preview_draft
 from engine.briefs.service import DraftNotFound
+from engine.briefs.start_checks import preview_problem, support_problem
 from engine.briefs.start_context import (
     StartFacts,
     StartRevisionConflict,
@@ -15,12 +18,14 @@ from engine.briefs.start_context import (
 )
 from engine.briefs.start_materialize import materialize_authorized_start
 from engine.briefs.start_operations import (
+    discard_unresolved_operation,
     get_start_outcome,
     operation_result,
     reconcile_uncertain,
     record_followup_operation,
     request_hash,
     require_operation_key,
+    reserve_operation,
     result_for_start,
     start_for_draft,
     uncertain_for_draft,
@@ -40,6 +45,12 @@ __all__ = [
 ]
 
 
+@dataclass(frozen=True)
+class _Binding:
+    operation_id: str
+    request_hash: str
+
+
 def start_production(
     conn,
     *,
@@ -49,30 +60,34 @@ def start_production(
     operation_key: str,
     maximum_cost_cents: int,
 ) -> StartResult:
-    """Validate and materialize one production in the caller's transaction."""
-    try:
-        return _start_production(
-            conn,
-            actor_id=actor_id,
-            draft_id=draft_id,
-            expected_revision=expected_revision,
-            operation_key=operation_key,
-            maximum_cost_cents=maximum_cost_cents,
-        )
-    except (
-        DraftNotFound,
-        StartConflict,
-        StartRevisionConflict,
-        StartValidationError,
-    ):
-        raise
-    except (PreviewConflict, ProfileError):
-        raise StartValidationError([]) from None
-    except SQLAlchemyError:
-        raise StartConflict("production start could not be completed safely") from None
+    """Own binding and materialization commits for one start attempt."""
+    if conn.in_transaction():
+        raise StartConflict("production start requires an idle database connection")
+    require_operation_key(operation_key)
+    binding, existing = _bind_start(
+        conn,
+        actor_id=actor_id,
+        draft_id=draft_id,
+        expected_revision=expected_revision,
+        operation_key=operation_key,
+        maximum_cost_cents=maximum_cost_cents,
+    )
+    if existing is not None:
+        return existing
+    if binding is None:
+        return _checking()
+    return _materialize_start(
+        conn,
+        binding=binding,
+        actor_id=actor_id,
+        draft_id=draft_id,
+        expected_revision=expected_revision,
+        operation_key=operation_key,
+        maximum_cost_cents=maximum_cost_cents,
+    )
 
 
-def _start_production(
+def _bind_start(
     conn,
     *,
     actor_id: str,
@@ -80,8 +95,40 @@ def _start_production(
     expected_revision: int,
     operation_key: str,
     maximum_cost_cents: int,
-) -> StartResult:
-    require_operation_key(operation_key)
+) -> tuple[_Binding | None, StartResult | None]:
+    transaction = conn.begin()
+    try:
+        binding, result = _bind_in_transaction(
+            conn,
+            actor_id=actor_id,
+            draft_id=draft_id,
+            expected_revision=expected_revision,
+            operation_key=operation_key,
+            maximum_cost_cents=maximum_cost_cents,
+        )
+    except (DraftNotFound, StartConflict, StartRevisionConflict):
+        transaction.rollback()
+        raise
+    except SQLAlchemyError:
+        transaction.rollback()
+        raise StartConflict("production start could not be bound safely") from None
+    try:
+        _commit_binding(transaction)
+    except SQLAlchemyError:
+        _rollback_if_active(transaction)
+        return None, _checking()
+    return binding, result
+
+
+def _bind_in_transaction(
+    conn,
+    *,
+    actor_id: str,
+    draft_id: str,
+    expected_revision: int,
+    operation_key: str,
+    maximum_cost_cents: int,
+) -> tuple[_Binding | None, StartResult | None]:
     draft = member_draft(conn, actor_id=actor_id, draft_id=draft_id, lock=True)
     digest = request_hash(
         actor_id=actor_id,
@@ -99,11 +146,10 @@ def _start_production(
         request_hash=digest,
     )
     if replay is not None:
-        return replay
+        return None, replay
     uncertain = uncertain_for_draft(conn, draft_id)
     if uncertain is not None:
-        return reconcile_uncertain(conn, uncertain)
-
+        return None, reconcile_uncertain(conn, uncertain)
     existing = start_for_draft(conn, draft_id)
     if existing is not None:
         result = result_for_start(existing)
@@ -116,19 +162,108 @@ def _start_production(
             request_hash=digest,
             result=result,
         )
-        return result
+        return None, result
     if draft.revision != expected_revision:
         raise StartRevisionConflict(int(draft.revision))
+    try:
+        with conn.begin_nested():
+            operation_id = reserve_operation(
+                conn,
+                actor_id=actor_id,
+                project_id=draft.project_id,
+                draft_id=draft_id,
+                operation_key=operation_key,
+                request_hash=digest,
+            )
+    except IntegrityError:
+        replay = operation_result(
+            conn,
+            actor_id=actor_id,
+            project_id=draft.project_id,
+            draft_id=draft_id,
+            operation_key=operation_key,
+            request_hash=digest,
+        )
+        if replay is None:
+            raise StartConflict("production start could not be bound safely") from None
+        return None, replay
+    return _Binding(operation_id, digest), None
 
-    preview = preview_draft(conn, actor_id=actor_id, draft_id=draft_id)
-    authorization: StartFacts = verify_start_authorization(
-        conn,
-        actor_id=actor_id,
-        draft_id=draft_id,
-        expected_revision=expected_revision,
-        operation_key=operation_key,
-        maximum_cost_cents=maximum_cost_cents,
-        preview=preview,
-        request_hash=digest,
-    )
-    return materialize_authorized_start(conn, authorization)
+
+def _materialize_start(
+    conn,
+    *,
+    binding: _Binding,
+    actor_id: str,
+    draft_id: str,
+    expected_revision: int,
+    operation_key: str,
+    maximum_cost_cents: int,
+) -> StartResult:
+    transaction = conn.begin()
+    try:
+        preview = preview_draft(conn, actor_id=actor_id, draft_id=draft_id)
+        authorization: StartFacts = verify_start_authorization(
+            conn,
+            actor_id=actor_id,
+            draft_id=draft_id,
+            expected_revision=expected_revision,
+            operation_key=operation_key,
+            maximum_cost_cents=maximum_cost_cents,
+            preview=preview,
+            request_hash=binding.request_hash,
+        )
+        result = materialize_authorized_start(
+            conn,
+            authorization,
+            operation_id=binding.operation_id,
+        )
+    except (DraftNotFound, StartConflict, StartRevisionConflict, StartValidationError):
+        transaction.rollback()
+        _discard_binding(conn, binding.operation_id)
+        raise
+    except PreviewConflict:
+        transaction.rollback()
+        _discard_binding(conn, binding.operation_id)
+        raise StartValidationError([preview_problem()]) from None
+    except ProfileError:
+        transaction.rollback()
+        _discard_binding(conn, binding.operation_id)
+        raise StartValidationError([support_problem()]) from None
+    except SQLAlchemyError:
+        transaction.rollback()
+        _discard_binding(conn, binding.operation_id)
+        raise StartConflict("production start could not be completed safely") from None
+    try:
+        _commit_materialization(transaction)
+    except SQLAlchemyError:
+        _rollback_if_active(transaction)
+        return _checking()
+    return result
+
+
+def _discard_binding(conn, operation_id: str) -> None:
+    if conn.in_transaction():
+        conn.rollback()
+    with conn.begin():
+        discard_unresolved_operation(conn, operation_id)
+
+
+def _commit_binding(transaction) -> None:
+    transaction.commit()
+
+
+def _commit_materialization(transaction) -> None:
+    transaction.commit()
+
+
+def _rollback_if_active(transaction) -> None:
+    try:
+        if transaction.is_active:
+            transaction.rollback()
+    except SQLAlchemyError:
+        pass
+
+
+def _checking() -> StartResult:
+    return StartResult("checking_outcome", None, "checking_outcome")

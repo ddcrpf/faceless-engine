@@ -6,15 +6,17 @@ estimate that disagrees with the charge is worse than no estimate: a creator
 authorizes a maximum against these numbers.
 
 A stage is priced only when something actually enforces a ceiling on what it
-can spend. Nothing in this module estimates a provider bill in order to bound
-one: an approximation of a bill is not a limit, and an authorization built on
-one is not an authorization.
+can spend. Those ceilings live in `engine/production_units.py` and are applied
+by the workers before the provider is called, so every `high_cents` below is
+the arithmetic consequence of a limit that real code refuses to cross -- not an
+approximation of a provider's bill.
 
-Today that leaves every paid stage unpriced. The language stages have no
-enforced retry, revision, or server-tool iteration count; the narration has no
-enforced script length; the image count follows that same unbounded narration.
-Until those units are enforced, the stages report that they cannot be priced,
-which blocks a start rather than inviting a creator to approve an unknown.
+What the high bound does *not* carry is a retry tree. `engine.production_
+authorization` is asked again immediately before every paid call, including
+every retry, revision, revoice, and revisualization, and refuses the call that
+would cross the captured maximum. Total spend is therefore bounded by the
+authorization rather than by multiplying this estimate by an attempt count, and
+this estimate describes what one clean production costs.
 
 An unpriced stage is not a free stage. It contributes nothing to the totals and
 is reported by name and reason.
@@ -29,12 +31,41 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from engine.llm import MODEL_PRICES, WEB_SEARCH_CENTS
+from engine.llm import (
+    MODEL_PRICES,
+    WEB_SEARCH_CENTS,
+    call_ceiling_cents,
+    token_cents,
+)
 from engine.pipeline import MAX_ATTEMPTS
+from engine.production_units import (
+    CHARS_PER_WORD,
+    ENFORCED_UNITS,
+    FACT_CHECK_PASSES,
+    FACTCHECK_MAX_OUTPUT_TOKENS,
+    FACTCHECK_MAX_PASS_CENTS,
+    FACTCHECK_MAX_PROMPT_BYTES,
+    REVISION_PASSES,
+    SCRIPT_MAX_OUTPUT_TOKENS,
+    SCRIPT_MAX_PROMPT_BYTES,
+    SCRIPT_PASSES,
+    SHOT_PLAN_MAX_OUTPUT_TOKENS,
+    SHOT_PLAN_MAX_PROMPT_BYTES,
+    ConfigOutOfRange,
+    enforced_image_count,
+    enforced_script_characters,
+    expected_narration_seconds,
+    expected_shot_count,
+    search_ceiling,
+    target_words,
+    voice_speed,
+)
+from engine.production_units import limits_digest as unit_limits_digest
 from engine.profiles.config import EffectiveConfig
 
 __all__ = [
     "DEFAULT_PRICING",
+    "ESTIMATOR_VERSION",
     "IMAGE_CENTS_PER_IMAGE",
     "MODEL_PRICES",
     "PRICING_VERSION",
@@ -43,16 +74,20 @@ __all__ = [
     "StageEstimate",
     "VOICE_CENTS_PER_CHAR",
     "WEB_SEARCH_CENTS",
-    "ESTIMATOR_VERSION",
     "estimate_stage_bounds",
+    "factcheck_pass_cents",
+    "image_cents",
     "limits_digest",
+    "script_call_cents",
+    "shot_plan_call_cents",
     "summarise_assumptions",
+    "voice_cents",
 ]
 
 #: Bumped whenever the shape of the estimate changes, independently of the
 #: rates. A different formula over identical prices is a different estimate, so
 #: it has to be able to stale a stored preview.
-ESTIMATOR_VERSION = "2026-08-29.3"
+ESTIMATOR_VERSION = "2026-08-29.4"
 
 # --------------------------------------------------------------------------
 # Prices, shared with the workers that charge them
@@ -76,78 +111,18 @@ ESTIMATE_MODEL = "claude-sonnet-4-6"
 
 #: Bumped whenever any rate above changes. The whole pricing content is
 #: fingerprinted, so this is a label rather than the identity.
-PRICING_VERSION = "2026-08-29.3"
-
-
-# --------------------------------------------------------------------------
-# Worker limits the high bound is derived from
-# --------------------------------------------------------------------------
-#
-# These mirror real code. If one of them moves, the authorization bound must
-# move with it, so they are read from their source rather than copied.
-
-#: `pipeline.fail` resets `attempts` on every transition, so each state carries
-#: its own retry budget and every paid call in it can run this many times.
-MAX_STAGE_ATTEMPTS = MAX_ATTEMPTS
-
-#: SCRIPT_REVIEW -> SCRIPT_REVISING -> FACT_CHECKING: a revision pays for the
-#: writing pass again and for a second complete fact-check.
-#:
-#: The state machine does not bound how many times a person may request
-#: changes. This covers one, which is the automatic path through first review;
-#: further revisions are separate creator decisions that re-check budget before
-#: any new paid work, so folding an unbounded loop in here would make every
-#: preview unauthorizable rather than safe.
-REVISION_PASSES = 1
-FACT_CHECK_PASSES = 1 + REVISION_PASSES
-
-
-# --------------------------------------------------------------------------
-# Estimation assumptions
-# --------------------------------------------------------------------------
-
-#: Words to characters for a Hindi or Hinglish narration script. Voice is
-#: billed per character, and Devanagari runs longer per word than Latin. Used
-#: to describe a likely size, never to bound one.
-CHARS_PER_WORD = 6
-
-#: Accepted ranges for the numbers a configuration may supply. A value outside
-#: its range is reported, not clamped silently and not used: it usually means a
-#: mistake, and a preview built on it would describe a production nobody
-#: intended. Sizes are never turned into strings, so an absurd number costs
-#: arithmetic rather than memory.
-NUMERIC_RANGES: dict[str, tuple[float, float]] = {
-    "target_words": (1, 20_000),
-    "shots_per_minute": (0.1, 600.0),
-    "voice_speed": (0.05, 10.0),
-    "search_max_uses": (0, 1_000),
-}
-
-#: How far a written script may land either side of its target word count.
-WORD_TOLERANCE = 0.2
-
-#: Narration speed band, in words per minute, before the configured voice speed
-#: multiplier. The low end drives the high shot count: slower narration is a
-#: longer video and a longer video buys more images.
-WORDS_PER_MINUTE_SLOW = 90
-WORDS_PER_MINUTE_TYPICAL = 130
-
-#: Prompt sizes assumed when the configuration supplies no prompt body.
-_FALLBACK_PROMPT_CHARS = 2000
-
-#: Output characters assumed per planned shot.
-_CHARS_PER_PLANNED_SHOT = 200
+PRICING_VERSION = "2026-08-29.4"
 
 #: Characters per token for the scripts this product writes. Devanagari
 #: tokenizes far denser than Latin -- often one or two characters per token
-#: against roughly four for English -- so the Latin default would understate
-#: every Hindi and Hinglish estimate several times over. Used for the likely
-#: case only; the high bound prices input at the context window instead.
+#: against roughly four for English. Used for the likely case only; the high
+#: bound prices input by bytes, which no tokenizer can exceed.
 SCRIPT_CHARS_PER_TOKEN = 2
 
-
-class UnboundedStage(Exception):
-    """No safe ceiling exists for this stage, so it cannot be priced."""
+#: A fact-check answers with one entry per claim, each carrying evidence and
+#: sources, so its output runs several times the length of the script it read.
+#: Likely-case only.
+FACTCHECK_OUTPUT_MULTIPLE = 4
 
 
 @dataclass(frozen=True)
@@ -209,12 +184,7 @@ class Pricing:
         return self.llm_priced
 
     def snapshot(self) -> dict[str, Any]:
-        """Canonical pricing content, for the fingerprint and the audit record.
-
-        Every rate, not just the version label: a priced and an unpriced
-        preview of the same draft are different estimates and must not share a
-        fingerprint.
-        """
+        """Canonical pricing content, for the fingerprint and the audit record."""
         return {
             "version": self.version,
             "model": self.model,
@@ -261,134 +231,112 @@ class StageEstimate:
     limits: dict[str, Any] = field(default_factory=dict)
 
 
-class ConfigOutOfRange(Exception):
-    """A configured number is missing, malformed, or outside its accepted range."""
-
-
-def limits_digest() -> dict[str, Any]:
-    """Every limit and catalog input the estimate depends on.
-
-    Fingerprinted, so changing one stales a stored preview rather than
-    silently changing what a start may spend.
-    """
-    return {
-        "max_stage_attempts": MAX_STAGE_ATTEMPTS,
-        "max_continuations": _max_continuations(),
-        "fact_check_passes": FACT_CHECK_PASSES,
-        "revision_passes": REVISION_PASSES,
-        "chars_per_word": CHARS_PER_WORD,
-        "word_tolerance": WORD_TOLERANCE,
-        "words_per_minute_slow": WORDS_PER_MINUTE_SLOW,
-        "words_per_minute_typical": WORDS_PER_MINUTE_TYPICAL,
-        "numeric_ranges": {
-            name: list(bounds) for name, bounds in sorted(NUMERIC_RANGES.items())
-        },
-        "enforced_units": ENFORCED_UNITS,
-    }
-
-
 def _max_continuations() -> int:
     from engine.llm import AnthropicLLM
 
     return AnthropicLLM.MAX_CONTINUATIONS
 
 
-#: Units a bound could legitimately be built on today. Empty on purpose: no
-#: retry, revision, server-tool iteration, script length, or image count is
-#: enforced anywhere yet. Fingerprinted, so the day one becomes enforced every
-#: stored preview goes stale.
-ENFORCED_UNITS: tuple[str, ...] = ()
+def limits_digest() -> dict[str, Any]:
+    """Every limit and catalog input the estimate depends on."""
+    return {
+        **unit_limits_digest(),
+        "max_stage_attempts": MAX_ATTEMPTS,
+        "max_continuations": _max_continuations(),
+        "retry_bounded_by_authorization": True,
+    }
 
 
 # --------------------------------------------------------------------------
-# Reading the configuration
+# The enforced ceiling of one paid call, shared with the workers
 # --------------------------------------------------------------------------
 
 
-def _raw(config: EffectiveConfig | Mapping[str, Any]) -> Mapping[str, Any]:
-    return config.raw if isinstance(config, EffectiveConfig) else config
+def _pricing(pricing: Pricing | None) -> Pricing:
+    return pricing if pricing is not None else DEFAULT_PRICING
 
 
-def _in_range(value: Any, name: str, default: float | None = None) -> float:
-    """A configured number, or `ConfigOutOfRange` if it cannot be trusted.
+def _language_priced(rates: Pricing, stage: str) -> bool:
+    """A model with no price entry cannot bound anything, priced rate or not."""
+    return rates.prices(stage) and rates.model in MODEL_PRICES
 
-    Absent falls back to the default. Present-but-wrong does not: a malformed
-    or out-of-range value is a mistake to report, and substituting a plausible
-    number for it would hide the mistake behind a confident estimate.
+
+def script_call_cents(pricing: Pricing | None = None) -> float | None:
+    """The most one writing call may bill, from the limits the worker enforces."""
+    rates = _pricing(pricing)
+    if not _language_priced(rates, "script"):
+        return None
+    return call_ceiling_cents(
+        rates.model,
+        input_bytes=SCRIPT_MAX_PROMPT_BYTES,
+        max_tokens=SCRIPT_MAX_OUTPUT_TOKENS,
+    )
+
+
+def shot_plan_call_cents(pricing: Pricing | None = None) -> float | None:
+    rates = _pricing(pricing)
+    if not _language_priced(rates, "shot_plan"):
+        return None
+    return call_ceiling_cents(
+        rates.model,
+        input_bytes=SHOT_PLAN_MAX_PROMPT_BYTES,
+        max_tokens=SHOT_PLAN_MAX_OUTPUT_TOKENS,
+    )
+
+
+def factcheck_pass_cents(
+    config: EffectiveConfig | Mapping[str, Any], pricing: Pricing | None = None
+) -> float | None:
+    """One whole fact-check pass, continuations and searches included.
+
+    Retrieval decides its own iteration count, so the enforced unit is the
+    spend of the pass rather than a token count. The transport stops before the
+    request that would cross it -- but it can only do that when it knows what a
+    request may bill, and a search tool with no documented `max_uses` makes
+    that unknowable. Such a configuration leaves the stage unpriced rather than
+    pretending the ceiling still holds.
     """
-    low, high = NUMERIC_RANGES[name]
-    if value is None:
-        if default is None:
-            raise ConfigOutOfRange(name)
-        return default
+    rates = _pricing(pricing)
+    if not _language_priced(rates, "factcheck"):
+        return None
     try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ConfigOutOfRange(name) from None
-    if not math.isfinite(number) or number < low or number > high:
-        raise ConfigOutOfRange(name)
-    return number
+        search_ceiling(_raw(config))
+    except ConfigOutOfRange:
+        return None
+    return FACTCHECK_MAX_PASS_CENTS
 
 
-def _target_words(raw: Mapping[str, Any]) -> int:
-    prompts = raw.get("prompts") or {}
-    return int(_in_range(prompts.get("target_words"), "target_words", default=130))
+def voice_cents(characters: int, pricing: Pricing | None = None) -> float | None:
+    rates = _pricing(pricing)
+    if rates.voice_cents_per_char is None:
+        return None
+    return characters * rates.voice_cents_per_char
 
 
-def _voice_speed(raw: Mapping[str, Any]) -> float:
-    settings = (raw.get("voice") or {}).get("settings") or {}
-    return _in_range(settings.get("speed"), "voice_speed", default=1.0)
-
-
-def _shots_per_minute(raw: Mapping[str, Any]) -> float:
-    visual = raw.get("visual") or {}
-    return _in_range(visual.get("shots_per_minute"), "shots_per_minute", default=11.0)
-
-
-def _shot_count(duration_s: float, shots_per_minute: float) -> int:
-    """Deliberately the same expression as `ken_burns.plan_shots`."""
-    return max(1, round(duration_s / 60.0 * shots_per_minute))
-
-
-def _narration_seconds(words: int, *, wpm: float, speed: float) -> float:
-    return words / wpm * 60.0 / speed
-
-
-def _search_ceiling(raw: Mapping[str, Any]) -> int:
-    """Total documented search budget across the fact-check tools."""
-    tools = raw.get("factcheck_tools") or []
-    total = 0
-    for tool in tools:
-        if not isinstance(tool, Mapping):
-            continue
-        max_uses = tool.get("max_uses")
-        if max_uses is None:
-            raise ConfigOutOfRange("search_max_uses")
-        total += int(_in_range(max_uses, "search_max_uses"))
-    return total
+def image_cents(count: int, pricing: Pricing | None = None) -> float | None:
+    rates = _pricing(pricing)
+    if rates.image_cents_per_image is None:
+        return None
+    return count * rates.image_cents_per_image
 
 
 # --------------------------------------------------------------------------
 # Why a stage cannot be priced, in creator language
 # --------------------------------------------------------------------------
 
-UNENFORCED_LIMIT_REASON = (
-    "How much work this step may repeat is not limited yet, so the most it "
+NO_RATE_REASON = "There is no current price for this step."
+UNBOUNDED_SEARCH_REASON = (
+    "How much research this step may do is not limited yet, so the most it "
     "could cost cannot be worked out in advance."
 )
-UNBOUNDED_SCRIPT_REASON = (
-    "The finished script has no length limit yet, so the most this could cost "
-    "cannot be worked out in advance."
-)
-UNBOUNDED_NARRATION_REASON = (
-    "The number of images depends on how long the narration runs, and that has "
-    "no length limit yet."
-)
-NO_RATE_REASON = "There is no current price for this step."
 INVALID_CONFIG_REASON = (
     "A production setting is outside the range this project accepts, so this "
     "step cannot be estimated."
 )
+
+
+def _raw(config: EffectiveConfig | Mapping[str, Any]) -> Mapping[str, Any]:
+    return config.raw if isinstance(config, EffectiveConfig) else config
 
 
 def _unpriced(
@@ -403,35 +351,64 @@ def _unpriced(
     )
 
 
-def _drivers(raw: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Creator-facing quantities, and whether the configuration was usable.
+def _priced(
+    key: str, *, low: float, likely: float, high: float, units: int, unit: str,
+    drivers: dict[str, Any], limits: dict[str, Any],
+) -> StageEstimate:
+    """Round to whole cents while keeping `low <= likely <= high`."""
+    high_c = math.ceil(high)
+    likely_c = min(high_c, math.ceil(likely))
+    low_c = min(likely_c, math.floor(low))
+    return StageEstimate(
+        key=key, label=_STAGES[key].label,
+        low_cents=max(0, low_c), likely_cents=max(0, likely_c),
+        high_cents=max(0, high_c), units=units, unit=unit, priced=True,
+        drivers=drivers, limits=limits,
+    )
 
-    Every quantity is arithmetic over validated numbers. Nothing here builds a
-    string from a configured size.
-    """
+
+def _drivers(raw: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Creator-facing quantities, and whether the configuration was usable."""
     try:
-        words = _target_words(raw)
-        speed = _voice_speed(raw)
-        density = _shots_per_minute(raw)
+        words = target_words(raw)
+        speed = voice_speed(raw)
+        narration_s = expected_narration_seconds(raw)
+        shots = expected_shot_count(raw)
+        enforced_chars = enforced_script_characters(raw)
+        enforced_images = enforced_image_count(raw)
     except ConfigOutOfRange:
         return {}, False
 
-    narration_s = _narration_seconds(words, wpm=WORDS_PER_MINUTE_TYPICAL, speed=speed)
     try:
-        research = _search_ceiling(raw)
+        research = search_ceiling(raw)
     except ConfigOutOfRange:
         research = None
     return (
         {
             "target_words": words,
             "script_characters": words * CHARS_PER_WORD,
+            "maximum_script_characters": enforced_chars,
             "estimated_narration_seconds": round(narration_s, 1),
-            "planned_shots": _shot_count(narration_s, density),
+            "planned_shots": shots,
+            "maximum_images": enforced_images,
             "narration_speed": speed,
             "research_allowance": research,
         },
         True,
     )
+
+
+def _prompt_tokens(raw: Mapping[str, Any], key: str) -> int:
+    body = ((raw.get("prompts") or {}).get(key)) or ""
+    if not isinstance(body, str):
+        return 0
+    return max(1, len(body) // SCRIPT_CHARS_PER_TOKEN)
+
+
+def _language_typical_cents(
+    rates: Pricing, *, input_tokens: int, output_tokens: int
+) -> float:
+    return token_cents(rates.model, input_tokens, output_tokens)
 
 
 def estimate_stage_bounds(
@@ -442,67 +419,145 @@ def estimate_stage_bounds(
 ) -> list[StageEstimate]:
     """Integer-cent low, likely, and high bounds for each paid stage.
 
-    Pure, and free of any string sized by configuration. Every paid stage is
-    currently unpriced: see the module docstring for which units are not
-    enforced. `low <= likely <= high` holds for every input, valid or not,
-    because an unpriced stage contributes zero to all three.
+    Pure, and free of any string sized by configuration. `low <= likely <=
+    high` holds for every input, valid or not, because an unpriced stage
+    contributes zero to all three.
     """
     raw = _raw(config)
     drivers, config_ok = _drivers(raw)
     invalid = None if config_ok else INVALID_CONFIG_REASON
+    shared = {"enforced_units": list(ENFORCED_UNITS), "config_valid": config_ok}
 
-    limits = {"enforced_units": ENFORCED_UNITS, "config_valid": config_ok}
-    estimates: list[StageEstimate] = []
+    if not config_ok:
+        return [
+            _unpriced(stage.key, reason=invalid, limits=shared)
+            for stage in PAID_STAGES
+        ]
 
-    for key in ("script", "factcheck", "shot_plan"):
-        # Nothing enforces how many times these run, how far a server-side tool
-        # may iterate, or what a cached prefix is billed at. Pricing them would
-        # mean modelling a provider's bill, which is an approximation, and an
-        # approximation cannot be an authorization ceiling.
-        reason = invalid or (
-            NO_RATE_REASON if not pricing.prices(key) else UNENFORCED_LIMIT_REASON
-        )
-        estimates.append(
-            _unpriced(key, reason=reason, unit="steps", drivers=drivers, limits=limits)
-        )
+    return [
+        _script_estimate(raw, pricing, drivers, shared),
+        _factcheck_estimate(raw, pricing, drivers, shared),
+        _voice_estimate(raw, pricing, drivers, shared),
+        _shot_plan_estimate(raw, pricing, drivers, shared),
+        _image_estimate(raw, pricing, drivers, shared),
+        _render_estimate(pricing, shared),
+    ]
 
-    estimates.append(
-        _unpriced(
-            "voice",
-            reason=invalid or (
-                NO_RATE_REASON if not pricing.prices("voice") else UNBOUNDED_SCRIPT_REASON
-            ),
-            units=drivers.get("script_characters", 0), unit="characters",
-            drivers=drivers, limits={**limits, "script_length_enforced": False},
-        )
+
+def _script_estimate(raw, pricing, drivers, shared) -> StageEstimate:
+    ceiling = script_call_cents(pricing)
+    if ceiling is None:
+        return _unpriced("script", reason=NO_RATE_REASON, drivers=drivers, limits=shared)
+    typical = _language_typical_cents(
+        pricing,
+        input_tokens=_prompt_tokens(raw, "script"),
+        output_tokens=max(1, drivers["script_characters"] // SCRIPT_CHARS_PER_TOKEN),
     )
-    estimates.append(
-        _unpriced(
-            "image",
-            reason=invalid or (
-                NO_RATE_REASON if not pricing.prices("image") else UNBOUNDED_NARRATION_REASON
-            ),
-            units=drivers.get("planned_shots", 0), unit="images",
-            drivers=drivers, limits={**limits, "narration_length_enforced": False},
-        )
+    return _priced(
+        "script",
+        low=typical, likely=SCRIPT_PASSES * typical, high=SCRIPT_PASSES * ceiling,
+        units=SCRIPT_PASSES, unit="writing passes", drivers=drivers,
+        limits={
+            **shared,
+            "prompt_bytes": SCRIPT_MAX_PROMPT_BYTES,
+            "output_tokens": SCRIPT_MAX_OUTPUT_TOKENS,
+            "characters": drivers["maximum_script_characters"],
+            "call_ceiling_cents": ceiling,
+        },
     )
 
-    # Assembly runs locally and calls no provider, so zero is a real price.
-    if pricing.prices("render"):
-        estimates.append(
-            StageEstimate(
-                key="render", label=_STAGES["render"].label,
-                low_cents=0, likely_cents=0, high_cents=0,
-                units=1, unit="renders", priced=True, drivers={},
-                limits={"max_stage_attempts": MAX_STAGE_ATTEMPTS},
-            )
-        )
-    else:
-        estimates.append(
-            _unpriced("render", reason=NO_RATE_REASON, units=1, unit="renders")
-        )
 
-    return estimates
+def _factcheck_estimate(raw, pricing, drivers, shared) -> StageEstimate:
+    ceiling = factcheck_pass_cents(raw, pricing)
+    if ceiling is None:
+        reason = (
+            NO_RATE_REASON
+            if not _language_priced(pricing, "factcheck")
+            else UNBOUNDED_SEARCH_REASON
+        )
+        return _unpriced("factcheck", reason=reason, drivers=drivers, limits=shared)
+    script_tokens = max(1, drivers["script_characters"] // SCRIPT_CHARS_PER_TOKEN)
+    typical = _language_typical_cents(
+        pricing,
+        input_tokens=_prompt_tokens(raw, "factcheck") + script_tokens,
+        output_tokens=script_tokens * FACTCHECK_OUTPUT_MULTIPLE,
+    ) + (drivers.get("research_allowance") or 0) * (pricing.web_search_cents or 0.0)
+    return _priced(
+        "factcheck",
+        low=typical, likely=FACT_CHECK_PASSES * typical,
+        high=FACT_CHECK_PASSES * ceiling,
+        units=FACT_CHECK_PASSES, unit="checking passes", drivers=drivers,
+        limits={
+            **shared,
+            "prompt_bytes": FACTCHECK_MAX_PROMPT_BYTES,
+            "output_tokens": FACTCHECK_MAX_OUTPUT_TOKENS,
+            "pass_ceiling_cents": ceiling,
+        },
+    )
+
+
+def _voice_estimate(raw, pricing, drivers, shared) -> StageEstimate:
+    high = voice_cents(drivers["maximum_script_characters"], pricing)
+    if high is None:
+        return _unpriced(
+            "voice", reason=NO_RATE_REASON, units=drivers["script_characters"],
+            unit="characters", drivers=drivers, limits=shared,
+        )
+    typical = voice_cents(drivers["script_characters"], pricing) or 0.0
+    return _priced(
+        "voice", low=typical, likely=typical, high=high,
+        units=drivers["maximum_script_characters"], unit="characters",
+        drivers=drivers,
+        limits={**shared, "characters": drivers["maximum_script_characters"]},
+    )
+
+
+def _shot_plan_estimate(raw, pricing, drivers, shared) -> StageEstimate:
+    ceiling = shot_plan_call_cents(pricing)
+    if ceiling is None:
+        return _unpriced("shot_plan", reason=NO_RATE_REASON, drivers=drivers, limits=shared)
+    typical = _language_typical_cents(
+        pricing,
+        input_tokens=_prompt_tokens(raw, "shot_plan")
+        + max(1, drivers["script_characters"] // SCRIPT_CHARS_PER_TOKEN),
+        output_tokens=max(1, drivers["planned_shots"] * 100 // SCRIPT_CHARS_PER_TOKEN),
+    )
+    return _priced(
+        "shot_plan", low=typical, likely=typical, high=ceiling,
+        units=1, unit="planning passes", drivers=drivers,
+        limits={
+            **shared,
+            "prompt_bytes": SHOT_PLAN_MAX_PROMPT_BYTES,
+            "output_tokens": SHOT_PLAN_MAX_OUTPUT_TOKENS,
+            "call_ceiling_cents": ceiling,
+        },
+    )
+
+
+def _image_estimate(raw, pricing, drivers, shared) -> StageEstimate:
+    high = image_cents(drivers["maximum_images"], pricing)
+    if high is None:
+        return _unpriced(
+            "image", reason=NO_RATE_REASON, units=drivers["planned_shots"],
+            unit="images", drivers=drivers, limits=shared,
+        )
+    typical = image_cents(drivers["planned_shots"], pricing) or 0.0
+    return _priced(
+        "image", low=typical, likely=typical, high=high,
+        units=drivers["maximum_images"], unit="images", drivers=drivers,
+        limits={**shared, "images": drivers["maximum_images"]},
+    )
+
+
+def _render_estimate(pricing, shared) -> StageEstimate:
+    if not pricing.prices("render"):
+        return _unpriced("render", reason=NO_RATE_REASON, units=1, unit="renders")
+    return StageEstimate(
+        key="render", label=_STAGES["render"].label,
+        low_cents=0, likely_cents=0, high_cents=0,
+        units=1, unit="renders", priced=True, drivers={},
+        limits={**shared, "max_stage_attempts": MAX_ATTEMPTS},
+    )
 
 
 def summarise_assumptions(

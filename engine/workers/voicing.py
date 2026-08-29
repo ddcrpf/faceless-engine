@@ -20,6 +20,9 @@ import requests
 from sqlalchemy import desc, select
 
 from engine import cost, profiles, schema, spend, storage
+from engine import production_authorization as authz
+from engine import production_units as units
+from engine.briefs import estimate
 from engine.briefs.estimate import VOICE_CENTS_PER_CHAR
 from engine.db import tx
 from engine.pipeline import WorkClaim, transition, worker
@@ -84,6 +87,19 @@ def voice(claim: WorkClaim) -> None:
     voice_id = voice_cfg["voice_id"]
     model_id = voice_cfg["model_id"]
     settings = voice_cfg.get("settings", {})
+
+    # Narration is billed per character, so the script's length is the whole of
+    # this stage's spend. Checked here rather than at the gate: a revoice
+    # re-enters this worker, and the script may have changed since.
+    with authz.enforcing(video_id, stage="voice"):
+        characters = units.enforce_script_length(
+            script_row.body, units.enforced_script_characters(cfg.raw)
+        )
+    authz.authorize(
+        video_id,
+        stage="voice",
+        high_incremental_cents=estimate.voice_cents(characters),
+    )
 
     resp = requests.post(
         f"{_EL_BASE}/text-to-speech/{voice_id}/with-timestamps",

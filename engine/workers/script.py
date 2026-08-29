@@ -12,6 +12,10 @@ from sqlalchemy import asc, desc, select
 
 from engine import cost, profiles, prompts, schema
 from engine import llm as llm_mod
+from engine import production_authorization as authz
+from engine import production_units as units
+from engine.briefs import estimate
+from engine.briefs.writer_context import writer_context
 from engine.db import tx
 from engine.pipeline import (
     WorkClaim,
@@ -29,9 +33,51 @@ def _video(conn, video_id: str):
     return conn.execute(
         select(
             v.c.id, v.c.channel_id, v.c.form_key, v.c.topic_id,
+            v.c.production_brief,
             t.c.title, t.c.angle, t.c.why_now,
         ).select_from(v.join(t, v.c.topic_id == t.c.id)).where(v.c.id == video_id)
     ).one()
+
+
+def _with_brief(prompt: str, production_brief) -> str:
+    """Append the creator's own brief as a clearly delimited block.
+
+    Appended rather than substituted into the template, because the template is
+    a project's own writing instruction and the brief is this video's. An
+    existing script inside the block is source material: this function does not
+    let it reach `script_versions` without the writer, the independent
+    fact-check, and review.
+    """
+    block = writer_context(production_brief)
+    return f"{prompt}\n\n{block}" if block else prompt
+
+
+def _write(video_id: str, channel_id: str, prompt: str, *, temperature: float,
+           detail: str | None, llm):
+    """Enforce the writing units, authorize the spend, then call the writer."""
+    with authz.enforcing(video_id, stage="script"):
+        units.enforce_prompt_bytes(
+            prompt, units.SCRIPT_MAX_PROMPT_BYTES, unit="script_prompt_bytes"
+        )
+    ceiling = estimate.script_call_cents()
+    authz.authorize(video_id, stage="script", high_incremental_cents=ceiling)
+    return _billed(
+        lambda: llm.complete(
+            prompt,
+            temperature=temperature,
+            max_tokens=units.SCRIPT_MAX_OUTPUT_TOKENS,
+            max_input_bytes=units.SCRIPT_MAX_PROMPT_BYTES,
+            max_spend_cents=ceiling,
+        ),
+        channel_id=channel_id, video_id=video_id, detail=detail,
+    )
+
+
+def _accept_script(video_id: str, body: str, cfg) -> str:
+    """Refuse a script longer than the narration ceiling it would be read at."""
+    with authz.enforcing(video_id, stage="script"):
+        units.enforce_script_length(body, units.enforced_script_characters(cfg.raw))
+    return body
 
 
 @worker(State.TOPIC_APPROVED)
@@ -80,26 +126,29 @@ def draft(claim: WorkClaim, *, llm=None) -> None:
     examples = selection.sample_examples(
         cfg.project_id, row.form_key, k=int(cfg["prompts"].get("example_k", 3))
     )
-    prompt = prompts.render(
-        body,
-        title=row.title, angle=row.angle, why_now=row.why_now or "",
-        form_key=row.form_key, form_description=form["description"],
-        form_constraints="\n".join(f"- {c}" for c in form.get("constraints", [])),
-        target_words=cfg["prompts"].get("target_words", 130),
-        examples="\n\n---\n\n".join(b for _, b in examples) or "(no examples yet)",
-    )
-    out = _billed(
-        lambda: llm.complete(
-            prompt, temperature=float(cfg["prompts"].get("temperature", 0.9))
+    prompt = _with_brief(
+        prompts.render(
+            body,
+            title=row.title, angle=row.angle, why_now=row.why_now or "",
+            form_key=row.form_key, form_description=form["description"],
+            form_constraints="\n".join(f"- {c}" for c in form.get("constraints", [])),
+            target_words=cfg["prompts"].get("target_words", 130),
+            examples="\n\n---\n\n".join(b for _, b in examples) or "(no examples yet)",
         ),
-        channel_id=row.channel_id, video_id=video_id, detail=None,
+        row.production_brief,
+    )
+    out = _write(
+        video_id, row.channel_id, prompt,
+        temperature=float(cfg["prompts"].get("temperature", 0.9)),
+        detail=None, llm=llm,
     )
     parsed = out.json()
+    script_body = _accept_script(video_id, parsed["script"], cfg)
 
     with tx() as conn:
         append_script_version(
             conn, video_id,
-            body=parsed["script"], source="ai_draft",
+            body=script_body, source="ai_draft",
             hook=parsed.get("hook"), beats=parsed.get("beats"),
             prompt_version_id=pv_id, example_ids=[i for i, _ in examples],
             cost_cents=out.cost_cents,
@@ -128,20 +177,25 @@ def revise(claim: WorkClaim, *, llm=None) -> None:
     cfg = profiles.resolve(video_id)
     body = cfg["prompts"].get("revise") or cfg["prompts"]["script"]
     pv_id = prompts.register(cfg.project_id, "script", body)
-    prompt = prompts.render(
-        body, title=row.title, angle=row.angle, why_now=row.why_now or "",
-        form_key=row.form_key, form_description=cfg.form(row.form_key)["description"],
-        form_constraints="", target_words=cfg["prompts"].get("target_words", 130),
-        examples="", current_script=latest.body, notes=notes,
+    prompt = _with_brief(
+        prompts.render(
+            body, title=row.title, angle=row.angle, why_now=row.why_now or "",
+            form_key=row.form_key,
+            form_description=cfg.form(row.form_key)["description"],
+            form_constraints="", target_words=cfg["prompts"].get("target_words", 130),
+            examples="", current_script=latest.body, notes=notes,
+        ),
+        row.production_brief,
     )
-    out = _billed(
-        lambda: llm.complete(prompt, temperature=0.7),
-        channel_id=row.channel_id, video_id=video_id, detail="revision",
+    out = _write(
+        video_id, row.channel_id, prompt,
+        temperature=0.7, detail="revision", llm=llm,
     )
     parsed = out.json()
+    script_body = _accept_script(video_id, parsed["script"], cfg)
     with tx() as conn:
         append_script_version(
-            conn, video_id, body=parsed["script"], source="ai_revision",
+            conn, video_id, body=script_body, source="ai_revision",
             hook=parsed.get("hook"), beats=parsed.get("beats"),
             prompt_version_id=pv_id, cost_cents=out.cost_cents,
         )

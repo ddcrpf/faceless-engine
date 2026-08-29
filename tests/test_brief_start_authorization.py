@@ -6,13 +6,25 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import select
 
-from tests.brief_start_helpers import post_start, start_priced
+from tests.brief_start_helpers import (
+    clear_previews,
+    post_start,
+    start_priced,
+    unpriced_stage_bounds,
+)
 
 pytest_plugins = ("tests.brief_start_fixtures",)
 
 
-def test_authorization_uses_the_durable_preview_not_a_mutated_caller_copy(start_client):
+def test_authorization_uses_the_durable_preview_not_a_mutated_caller_copy(
+    start_client, monkeypatch
+):
     _, db, draft_id = start_client
+
+    monkeypatch.setattr(
+        "engine.briefs.preview.estimate_stage_bounds", unpriced_stage_bounds
+    )
+    clear_previews(db)
 
     from engine.briefs.preview import preview_draft
     from engine.briefs.start import StartValidationError

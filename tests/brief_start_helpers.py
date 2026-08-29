@@ -66,6 +66,28 @@ def priced_stage_bounds(config, brief=None, *, pricing=None):
     ]
 
 
+def unpriced_stage_bounds(config, brief=None, *, pricing=None):
+    """The real estimator with one rate withdrawn, so a stage cannot be priced.
+
+    Every paid stage prices from an enforced unit now, so a test that needs the
+    unpriced path has to remove a price rather than rely on the estimator being
+    unable to bound anything.
+    """
+    from engine.briefs.estimate import DEFAULT_PRICING, estimate_stage_bounds
+
+    return estimate_stage_bounds(
+        config, brief, pricing=DEFAULT_PRICING.without("voice")
+    )
+
+
+def clear_previews(db) -> None:
+    """Drop the seeded preview so a differently-priced one can be stored."""
+    from engine import schema
+
+    with db.tx() as conn:
+        conn.execute(schema.draft_cost_previews.delete())
+
+
 def seed_startable_draft(conn, *, project_id: str = "project-1") -> str:
     from engine import profiles, schema
     from engine.briefs.preview import preview_draft

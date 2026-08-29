@@ -135,7 +135,16 @@ class KenBurnsRenderer(Renderer):
             narration=narration_sections,
             style_suffix=style_suffix,
         )
-        out = llm_mod.default().complete(prompt, temperature=0.7)
+        # The ceilings come from the caller because the caller is what
+        # authorized this call. A renderer must not decide for itself how much
+        # of a production's budget its planner may use.
+        out = llm_mod.default().complete(
+            prompt,
+            temperature=0.7,
+            max_tokens=int(style.get("shot_plan_max_tokens", 4000)),
+            max_input_bytes=style.get("shot_plan_max_input_bytes"),
+            max_spend_cents=style.get("shot_plan_max_spend_cents"),
+        )
         parsed = out.json()
         shot_descs = parsed.get("shots", [])
 

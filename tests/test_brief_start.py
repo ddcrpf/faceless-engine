@@ -8,8 +8,10 @@ from sqlalchemy import func, select
 
 from tests.brief_start_helpers import (
     activate_profile,
+    clear_previews,
     post_start,
     start_priced,
+    unpriced_stage_bounds,
 )
 
 pytest_plugins = ("tests.brief_start_fixtures",)
@@ -24,6 +26,10 @@ def test_public_start_refuses_current_unpriced_paid_stages_and_preserves_draft(
         raise AssertionError("start must not call a provider")
 
     monkeypatch.setattr("engine.llm.AnthropicLLM.complete", forbidden)
+    monkeypatch.setattr(
+        "engine.briefs.preview.estimate_stage_bounds", unpriced_stage_bounds
+    )
+    clear_previews(db)
     response = post_start(client, draft_id, key="start-public")
 
     assert response.status_code == 422
@@ -47,10 +53,17 @@ def test_public_start_refuses_current_unpriced_paid_stages_and_preserves_draft(
         assert conn.execute(select(func.count()).select_from(schema.cost_events)).scalar_one() == 0
 
 
-def test_public_start_revalidates_all_mutable_safeguards_in_its_transaction(start_client):
+def test_public_start_revalidates_all_mutable_safeguards_in_its_transaction(
+    start_client, monkeypatch
+):
     client, db, draft_id = start_client
 
     from engine import schema
+
+    monkeypatch.setattr(
+        "engine.briefs.preview.estimate_stage_bounds", unpriced_stage_bounds
+    )
+    clear_previews(db)
 
     with db.tx() as conn:
         conn.execute(schema.projects.update().values(status="paused"))

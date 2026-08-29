@@ -9,6 +9,10 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from engine.briefs.preview import PreviewConflict, preview_draft
 from engine.briefs.service import DraftNotFound
 from engine.briefs.start_checks import preview_problem, support_problem
+from engine.briefs.start_commit import binding_is_durable
+from engine.briefs.start_commit import commit_binding as _commit_binding
+from engine.briefs.start_commit import commit_materialization as _commit_materialization
+from engine.briefs.start_commit import rollback_if_active as _rollback_if_active
 from engine.briefs.start_context import (
     StartFacts,
     StartRevisionConflict,
@@ -20,6 +24,7 @@ from engine.briefs.start_materialize import materialize_authorized_start
 from engine.briefs.start_operations import (
     discard_unresolved_operation,
     get_start_outcome,
+    operation_for_key,
     operation_result,
     reconcile_uncertain,
     record_followup_operation,
@@ -28,16 +33,18 @@ from engine.briefs.start_operations import (
     reserve_operation,
     result_for_start,
     start_for_draft,
+    uncertain_expired,
     uncertain_for_draft,
 )
 from engine.briefs.start_projection import production_detail
-from engine.briefs.start_types import StartConflict, StartResult
+from engine.briefs.start_types import StartConflict, StartResult, StartRetryable
 from engine.profiles.config import ProfileError
 
 __all__ = [
     "StartConflict",
     "StartResult",
     "StartRevisionConflict",
+    "StartRetryable",
     "StartValidationError",
     "get_start_outcome",
     "production_detail",
@@ -115,7 +122,18 @@ def _bind_start(
     try:
         _commit_binding(transaction)
     except SQLAlchemyError:
-        _rollback_if_active(transaction)
+        if _rollback_if_active(transaction):
+            raise StartRetryable("production start can be retried safely") from None
+        if binding is not None:
+            durable = binding_is_durable(
+                conn.engine,
+                actor_id=actor_id,
+                draft_id=draft_id,
+                operation_key=operation_key,
+                request_hash=binding.request_hash,
+            )
+            if durable is False:
+                raise StartRetryable("production start can be retried safely") from None
         return None, _checking()
     return binding, result
 
@@ -137,6 +155,11 @@ def _bind_in_transaction(
         expected_revision=expected_revision,
         maximum_cost_cents=maximum_cost_cents,
     )
+    operation = operation_for_key(
+        conn,
+        actor_id=actor_id,
+        operation_key=operation_key,
+    )
     replay = operation_result(
         conn,
         actor_id=actor_id,
@@ -146,10 +169,21 @@ def _bind_in_transaction(
         request_hash=digest,
     )
     if replay is not None:
+        if (
+            replay.outcome == "checking_outcome"
+            and operation is not None
+            and uncertain_expired(operation)
+        ):
+            return _Binding(operation.id, digest), None
         return None, replay
     uncertain = uncertain_for_draft(conn, draft_id)
     if uncertain is not None:
-        return None, reconcile_uncertain(conn, uncertain)
+        reconciled = reconcile_uncertain(conn, uncertain)
+        if reconciled.outcome != "checking_outcome":
+            return None, reconciled
+        if not uncertain_expired(uncertain):
+            raise StartConflict("another start is still reconciling")
+        discard_unresolved_operation(conn, uncertain.id)
     existing = start_for_draft(conn, draft_id)
     if existing is not None:
         result = result_for_start(existing)
@@ -237,7 +271,9 @@ def _materialize_start(
     try:
         _commit_materialization(transaction)
     except SQLAlchemyError:
-        _rollback_if_active(transaction)
+        if _rollback_if_active(transaction):
+            _discard_binding(conn, binding.operation_id)
+            raise StartRetryable("production start can be retried safely") from None
         return _checking()
     return result
 
@@ -247,22 +283,6 @@ def _discard_binding(conn, operation_id: str) -> None:
         conn.rollback()
     with conn.begin():
         discard_unresolved_operation(conn, operation_id)
-
-
-def _commit_binding(transaction) -> None:
-    transaction.commit()
-
-
-def _commit_materialization(transaction) -> None:
-    transaction.commit()
-
-
-def _rollback_if_active(transaction) -> None:
-    try:
-        if transaction.is_active:
-            transaction.rollback()
-    except SQLAlchemyError:
-        pass
 
 
 def _checking() -> StartResult:

@@ -214,3 +214,31 @@ def test_start_error_categories_name_rights_cost_and_preview_recovery(
     preview = post_start(client, draft_id, key="preview-recovery")
     assert preview.status_code == 422
     assert preview.json()["detail"]["category"] == "refresh_preview"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "voice.language_unsupported",
+        "captions.configuration_invalid",
+        "music.configuration_invalid",
+        "production.recipe_unsupported",
+    ],
+)
+def test_actual_selection_failure_codes_use_selection_recovery(code):
+    from api.routes.brief_starts import _category
+    from engine.briefs.start import StartValidationError
+    from engine.briefs.validation import BriefProblem
+
+    error = StartValidationError(
+        [
+            BriefProblem(
+                code=code,
+                field="production",
+                message="Selection unavailable.",
+                recovery="Choose another selection",
+            )
+        ]
+    )
+
+    assert _category(error) == "selection_unavailable"

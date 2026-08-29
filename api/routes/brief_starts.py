@@ -12,6 +12,7 @@ from api.deps import CurrentUserDep, require_current_user
 from engine.briefs.service import DraftNotFound
 from engine.briefs.start import (
     StartConflict,
+    StartRetryable,
     StartRevisionConflict,
     StartValidationError,
     get_start_outcome,
@@ -65,7 +66,18 @@ def _category(exc: StartValidationError) -> str:
         ("review_source_rights", ("references.",)),
         ("refresh_preview", ("preview.",)),
         ("adjust_cost", ("cost.", "budget.")),
-        ("selection_unavailable", ("destination.stream_", "profile.", "media.")),
+        (
+            "selection_unavailable",
+            (
+                "destination.stream_",
+                "profile.",
+                "media.",
+                "voice.language_unsupported",
+                "captions.configuration_invalid",
+                "music.configuration_invalid",
+                "production.recipe_unsupported",
+            ),
+        ),
     )
     for category, prefixes in categories:
         if any(code.startswith(prefixes) for code in codes):
@@ -100,6 +112,8 @@ def start_draft(
                 "latest_revision": exc.latest_revision,
             },
         ) from exc
+    except StartRetryable as exc:
+        raise HTTPException(409, {"category": "try_again_safely"}) from exc
     except StartConflict as exc:
         raise HTTPException(409, {"category": "start_conflict"}) from exc
     except StartValidationError as exc:
@@ -120,6 +134,11 @@ def start_outcome(user: CurrentUserDep, operation_key: str):
         raise HTTPException(404, "start outcome not found") from exc
     except StartConflict as exc:
         raise HTTPException(409, {"category": "checking_outcome"}) from exc
+    if result.outcome == "retry_safe":
+        return JSONResponse(
+            status_code=409,
+            content={"detail": {"category": "try_again_safely"}},
+        )
     status = 202 if result.outcome == "checking_outcome" else 200
     return JSONResponse(status_code=status, content=result.as_payload())
 

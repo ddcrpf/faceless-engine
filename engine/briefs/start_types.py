@@ -10,9 +10,13 @@ class StartConflict(RuntimeError):
     pass
 
 
+class StartRetryable(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class StartResult:
-    outcome: Literal["started", "checking_outcome"]
+    outcome: Literal["started", "checking_outcome", "retry_safe"]
     video_id: str | None
     status: str
 

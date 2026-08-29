@@ -13,16 +13,22 @@ from engine.briefs.operations import canonical_operation_hash
 from engine.briefs.service import DraftNotFound
 from engine.briefs.start_types import StartConflict, StartResult
 
+_UNCERTAIN_MAX_AGE = dt.timedelta(seconds=30)
 
-def operation_result(
-    conn, *, actor_id: str, project_id: str, draft_id: str, operation_key: str, request_hash: str
-) -> StartResult | None:
-    operation = conn.execute(
+
+def operation_for_key(conn, *, actor_id: str, operation_key: str):
+    return conn.execute(
         select(schema.draft_operations).where(
             schema.draft_operations.c.actor_user_id == actor_id,
             schema.draft_operations.c.operation_key == operation_key,
         )
     ).first()
+
+
+def operation_result(
+    conn, *, actor_id: str, project_id: str, draft_id: str, operation_key: str, request_hash: str
+) -> StartResult | None:
+    operation = operation_for_key(conn, actor_id=actor_id, operation_key=operation_key)
     if operation is None:
         return None
     if (
@@ -40,20 +46,21 @@ def operation_result(
 
 
 def get_start_outcome(conn, *, actor_id: str, operation_key: str) -> StartResult:
-    operation = conn.execute(
-        select(schema.draft_operations).where(
-            schema.draft_operations.c.actor_user_id == actor_id,
-            schema.draft_operations.c.operation_key == operation_key,
-            schema.draft_operations.c.kind == "start",
-        )
-    ).first()
-    if operation is None or not _is_member(conn, actor_id, operation.project_id):
+    operation = operation_for_key(conn, actor_id=actor_id, operation_key=operation_key)
+    if (
+        operation is None
+        or operation.kind != "start"
+        or operation.draft_id is None
+        or not _lock_member_draft(conn, actor_id, operation.project_id, operation.draft_id)
+    ):
         raise DraftNotFound("start outcome is unavailable")
-    return (
-        reconcile_uncertain(conn, operation)
-        if operation.state == "uncertain"
-        else stored_result(operation)
-    )
+    if operation.state != "uncertain":
+        return stored_result(operation)
+    result = reconcile_uncertain(conn, operation)
+    if result.outcome != "checking_outcome" or not uncertain_expired(operation):
+        return result
+    discard_unresolved_operation(conn, operation.id)
+    return StartResult("retry_safe", None, "try_again_safely")
 
 
 def reconcile_uncertain(conn, operation) -> StartResult:
@@ -154,7 +161,12 @@ def mark_operation_committed(conn, operation_id: str, result: StartResult) -> No
         )
         .values(state="committed", result=result.as_payload())
     )
-    if changed.rowcount != 1:
+    if changed.rowcount == 1:
+        return
+    operation = conn.execute(
+        select(schema.draft_operations).where(schema.draft_operations.c.id == operation_id)
+    ).first()
+    if operation is None or operation.state != "committed" or stored_result(operation) != result:
         raise StartConflict("start operation could not be committed safely")
 
 
@@ -189,6 +201,17 @@ def uncertain_for_draft(conn, draft_id: str):
             schema.draft_operations.c.state == "uncertain",
         )
     ).first()
+
+
+def uncertain_expired(operation, *, now: dt.datetime | None = None) -> bool:
+    created_at = operation.created_at
+    if not isinstance(created_at, dt.datetime):
+        return True
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=dt.timezone.utc)
+    moment = now or _now()
+    age = moment - created_at.astimezone(dt.timezone.utc)
+    return age < dt.timedelta(0) or age >= _UNCERTAIN_MAX_AGE
 
 
 def result_for_start(row) -> StartResult:
@@ -228,16 +251,22 @@ def stored_result(operation) -> StartResult:
         raise StartConflict("start operation needs reconciliation") from None
 
 
-def _is_member(conn, actor_id: str, project_id: str) -> bool:
-    return (
-        conn.execute(
-            select(schema.project_members.c.id).where(
-                schema.project_members.c.user_id == actor_id,
-                schema.project_members.c.project_id == project_id,
-            )
-        ).first()
-        is not None
+def _lock_member_draft(conn, actor_id: str, project_id: str, draft_id: str) -> bool:
+    statement = (
+        select(schema.production_drafts.c.id)
+        .join(
+            schema.project_members,
+            schema.project_members.c.project_id == schema.production_drafts.c.project_id,
+        )
+        .where(
+            schema.production_drafts.c.id == draft_id,
+            schema.production_drafts.c.project_id == project_id,
+            schema.project_members.c.user_id == actor_id,
+        )
     )
+    if conn.dialect.name == "postgresql":
+        statement = statement.with_for_update(of=schema.production_drafts)
+    return conn.execute(statement).first() is not None
 
 
 def _now() -> dt.datetime:

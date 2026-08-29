@@ -12,9 +12,31 @@ into a number a creator could authorize.
 from __future__ import annotations
 
 import json
+import struct
+import zlib
 
 import pytest
 from sqlalchemy import select
+
+
+def _png_bytes() -> bytes:
+    signature = b"\x89PNG\r\n\x1a\n"
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(payload))
+            + kind
+            + payload
+            + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+        )
+
+    return (
+        signature
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(b"\0\0\0\0"))
+        + chunk(b"IEND", b"")
+    )
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -197,6 +219,33 @@ def test_create_replays_on_the_same_operation_key(api):
     assert first.json()["id"] == second.json()["id"]
 
 
+def test_create_replay_returns_the_original_result_after_a_later_edit(api):
+    headers = {"Idempotency-Key": "create-snapshot"}
+    first = api.post(
+        "/api/projects/project-1/drafts",
+        headers=headers,
+        json={"working_title": "Original", "brief": {"core_idea": "नमक"}},
+    )
+    draft_id = first.json()["id"]
+    changed = api.patch(
+        f"/api/drafts/{draft_id}",
+        headers={"Idempotency-Key": "create-snapshot-later-edit"},
+        json={"expected_revision": 1, "working_title": "Changed later"},
+    )
+    replay = api.post(
+        "/api/projects/project-1/drafts",
+        headers=headers,
+        json={"working_title": "Original", "brief": {"core_idea": "नमक"}},
+    )
+
+    assert first.status_code == 201
+    assert changed.status_code == 200
+    assert replay.status_code == 201
+    assert replay.json()["id"] == draft_id
+    assert replay.json()["revision"] == 1
+    assert replay.json()["working_title"] == "Original"
+
+
 def test_a_different_body_on_the_same_key_conflicts(api):
     headers = {"Idempotency-Key": "draft-clash"}
     api.post(
@@ -254,6 +303,31 @@ def test_update_advances_the_revision(api, draft):
     assert response.json()["working_title"] == "The first railway"
 
 
+def test_update_replay_returns_the_original_result_after_a_later_edit(api, draft):
+    headers = {"Idempotency-Key": "update-snapshot"}
+    first = api.patch(
+        f"/api/drafts/{draft}",
+        headers=headers,
+        json={"expected_revision": 1, "working_title": "First edit"},
+    )
+    changed = api.patch(
+        f"/api/drafts/{draft}",
+        headers={"Idempotency-Key": "update-snapshot-later-edit"},
+        json={"expected_revision": 2, "working_title": "Second edit"},
+    )
+    replay = api.patch(
+        f"/api/drafts/{draft}",
+        headers=headers,
+        json={"expected_revision": 1, "working_title": "First edit"},
+    )
+
+    assert first.status_code == 200
+    assert changed.status_code == 200
+    assert replay.status_code == 200
+    assert replay.json()["revision"] == 2
+    assert replay.json()["working_title"] == "First edit"
+
+
 def test_update_against_a_stale_revision_reports_the_current_one(api, draft):
     api.patch(
         f"/api/drafts/{draft}",
@@ -302,6 +376,25 @@ def test_duplicating_creates_an_independent_editable_draft(api, draft):
     assert body["revision"] == 1
     assert body["status"] == "editable"
     assert body["brief"]["core_idea"] == "भारत की पहली रेल"
+
+
+def test_duplicate_replay_returns_the_original_result_after_a_later_edit(api, draft):
+    headers = {"Idempotency-Key": "duplicate-snapshot"}
+    first = api.post(f"/api/drafts/{draft}/duplicate", headers=headers, json={})
+    duplicate_id = first.json()["id"]
+    changed = api.patch(
+        f"/api/drafts/{duplicate_id}",
+        headers={"Idempotency-Key": "duplicate-snapshot-later-edit"},
+        json={"expected_revision": 1, "working_title": "Changed copy"},
+    )
+    replay = api.post(f"/api/drafts/{draft}/duplicate", headers=headers, json={})
+
+    assert first.status_code == 201
+    assert changed.status_code == 200
+    assert replay.status_code == 201
+    assert replay.json()["id"] == duplicate_id
+    assert replay.json()["revision"] == 1
+    assert replay.json()["working_title"] is None
 
 
 def test_duplicating_into_a_project_the_member_does_not_belong_to_is_not_found(
@@ -375,6 +468,17 @@ def test_unsafe_or_unknown_input_is_refused(api, payload):
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("field", ["key_points", "exclusions"])
+def test_brief_list_entries_are_bounded(api, field):
+    response = api.post(
+        "/api/projects/project-1/drafts",
+        headers={"Idempotency-Key": f"oversize-{field}"},
+        json={"brief": {field: ["x" * 2_001]}},
+    )
+
+    assert response.status_code == 422
+
+
 def test_only_producible_streams_are_accepted(api):
     good = api.post(
         "/api/projects/project-1/drafts",
@@ -422,6 +526,47 @@ def test_validate_reports_creator_problems_without_starting_anything(api, draft)
     with db.tx() as conn:
         videos = conn.execute(select(schema.videos)).all()
     assert videos == []
+
+
+def test_validate_keeps_description_reference_provenance(api, draft):
+    added = api.post(
+        f"/api/drafts/{draft}/references",
+        headers={"Idempotency-Key": "description-provenance"},
+        json={
+            "expected_revision": 1,
+            "source_kind": "description",
+            "source_value": "A creator-owned research note",
+            "intended_use": "creator_owned",
+            "rights_status": "creator_declared",
+        },
+    )
+    validated = api.post(f"/api/drafts/{draft}/validate")
+
+    assert added.status_code == 201
+    assert validated.status_code == 200
+    assert "references.provenance_required" not in {
+        item["code"] for item in validated.json()["problems"]
+    }
+
+
+def test_validate_keeps_uploaded_reference_provenance(api, draft):
+    added = api.post(
+        f"/api/drafts/{draft}/references/upload",
+        headers={"Idempotency-Key": "upload-provenance"},
+        data={
+            "expected_revision": "1",
+            "intended_use": "creator_owned",
+            "rights_status": "creator_declared",
+        },
+        files={"file": ("source.png", _png_bytes(), "image/png")},
+    )
+    validated = api.post(f"/api/drafts/{draft}/validate")
+
+    assert added.status_code == 201
+    assert validated.status_code == 200
+    assert "references.provenance_required" not in {
+        item["code"] for item in validated.json()["problems"]
+    }
 
 
 def test_preview_reports_unpriced_stages_rather_than_authorizing(api, draft):

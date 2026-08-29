@@ -53,6 +53,7 @@ RecipeKey = Literal["illustrated_documentary"]
 ScriptPresentation = Literal["devanagari", "mixed", "roman"]
 
 _REVISION = Field(ge=1, le=2_147_483_647)
+_BRIEF_LIST_ITEM = Annotated[str, Field(max_length=2_000)]
 
 
 class Brief(BaseModel):
@@ -63,8 +64,8 @@ class Brief(BaseModel):
     core_idea: str | None = Field(default=None, max_length=5_000)
     audience_outcome: str | None = Field(default=None, max_length=2_000)
     angle: str | None = Field(default=None, max_length=2_000)
-    key_points: list[str] | None = Field(default=None, max_length=50)
-    exclusions: list[str] | None = Field(default=None, max_length=50)
+    key_points: list[_BRIEF_LIST_ITEM] | None = Field(default=None, max_length=50)
+    exclusions: list[_BRIEF_LIST_ITEM] | None = Field(default=None, max_length=50)
     creator_notes: str | None = Field(default=None, max_length=5_000)
     existing_script: str | None = Field(default=None, max_length=50_000)
     language_pack: LanguagePack | None = None
@@ -193,6 +194,41 @@ def _draft_with_effective(conn, row) -> dict[str, Any]:
     return {**_draft_payload(row), "effective": _effective(conn, row)}
 
 
+def _operation_result_payload(conn, result: dict[str, Any]) -> dict[str, Any]:
+    """Return the durable lifecycle result without rereading a changed draft."""
+    payload = {
+        key: result.get(key)
+        for key in (
+            "id",
+            "project_id",
+            "revision",
+            "status",
+            "working_title",
+            "stream_key",
+            "brief",
+            "max_authorized_cost_cents",
+            "created_at",
+            "updated_at",
+        )
+    }
+    try:
+        cfg = profiles.resolve_for_draft(
+            conn,
+            payload["project_id"],
+            stream_key=payload["stream_key"],
+            override=result.get("profile_override") or None,
+        )
+    except ProfileError:
+        effective = {"settings": {}, "sources": {}, "available": False}
+    else:
+        effective = {
+            "settings": projection.project_settings(cfg.raw),
+            "sources": projection.project_sources(cfg.sources),
+            "available": True,
+        }
+    return {**payload, "effective": effective}
+
+
 def _service_result_or_404(conn, *, actor_id: str, draft_id: str) -> dict[str, Any]:
     return _draft_with_effective(
         conn, _draft_row_or_404(conn, actor_id=actor_id, draft_id=draft_id)
@@ -223,7 +259,7 @@ def create_draft(
             )
         except Exception as exc:  # noqa: BLE001 - mapped to a creator category
             _raise_http(exc)
-        return _service_result_or_404(conn, actor_id=user.id, draft_id=result["id"])
+        return _operation_result_payload(conn, result)
 
 
 @router.get("/projects/{project_id}/drafts")
@@ -257,7 +293,7 @@ def update_draft(
     with tx() as conn:
         _draft_row_or_404(conn, actor_id=user.id, draft_id=draft_id)
         try:
-            service.update_draft(
+            result = service.update_draft(
                 conn,
                 actor_id=user.id,
                 draft_id=draft_id,
@@ -267,7 +303,7 @@ def update_draft(
             )
         except Exception as exc:  # noqa: BLE001 - mapped to a creator category
             _raise_http(exc)
-        return _service_result_or_404(conn, actor_id=user.id, draft_id=draft_id)
+        return _operation_result_payload(conn, result)
 
 
 @router.post("/drafts/{draft_id}/archive")
@@ -313,7 +349,7 @@ def duplicate_draft(
             )
         except Exception as exc:  # noqa: BLE001 - mapped to a creator category
             _raise_http(exc)
-        return _service_result_or_404(conn, actor_id=user.id, draft_id=result["id"])
+        return _operation_result_payload(conn, result)
 
 
 # --------------------------------------------------------------------------
@@ -459,6 +495,8 @@ def _validation_context(conn, *, actor_id: str, row) -> DraftValidationContext:
             {
                 "id": item.id,
                 "source_kind": item.source_kind,
+                "source_value": item.source_value,
+                "storage_uri": item.storage_uri,
                 "intended_use": item.intended_use,
                 "rights_status": item.rights_status,
                 "attribution": item.attribution,

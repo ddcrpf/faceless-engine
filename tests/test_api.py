@@ -720,6 +720,10 @@ def test_unauth_401(tmp_path, monkeypatch):
         with TestClient(app, raise_server_exceptions=True) as c:
             resp = c.get("/api/board")
             assert resp.status_code == 401
+            # Draft routes join the same authentication boundary.
+            assert c.get("/api/drafts/any-draft").status_code == 401
+            assert c.get("/api/projects/any/drafts").status_code == 401
+            assert c.post("/api/drafts/any-draft/preview").status_code == 401
     finally:
         db.reset_engine()
 
@@ -774,6 +778,16 @@ def test_production_frontend_contract_routes_exist(client):
         ("POST", "/api/ops/publications/{publication_id}/retry-with-risk"),
         ("POST", "/api/ops/publications/{publication_id}/abandon"),
         ("GET", "/api/videos/{video_id}/asset/{kind}"),
+        # Production drafts.
+        ("POST", "/api/projects/{project_id}/drafts"),
+        ("GET", "/api/projects/{project_id}/drafts"),
+        ("GET", "/api/projects/{project_id}/draft-options"),
+        ("GET", "/api/drafts/{draft_id}"),
+        ("PATCH", "/api/drafts/{draft_id}"),
+        ("POST", "/api/drafts/{draft_id}/archive"),
+        ("POST", "/api/drafts/{draft_id}/duplicate"),
+        ("POST", "/api/drafts/{draft_id}/validate"),
+        ("POST", "/api/drafts/{draft_id}/preview"),
     }
     assert expected <= routes
 

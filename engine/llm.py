@@ -117,14 +117,53 @@ class UnknownModelPrice(RuntimeError):
 # kept beside PRICES so a repricing updates one place, not a formula.
 WEB_SEARCH_CENTS = 1.0   # $10 per 1,000 searches
 
+# Cents per 1M tokens, per model. A missing entry raises rather than falling
+# back: a wrong cost is worse than a loud failure, because budget caps get
+# built on these numbers.
+#
+# Module level so cost estimation can read the same table the ledger bills
+# from. A second copy would let an estimate and a charge disagree, which is
+# exactly what a creator authorizing a maximum cost is trusting not to happen.
+MODEL_PRICES: dict[str, dict[str, float]] = {
+    "claude-sonnet-4-6": {"in": 300.0, "out": 1500.0},
+}
+
+#: Characters per token, for estimating a prompt nobody has sent yet. Anthropic
+#: does not publish a tokenizer, and calling `count_tokens` would be a network
+#: request -- which a cost preview must never make. Deliberately coarse: the
+#: preview reports a range, and this feeds the width of that range rather than
+#: a promise.
+CHARS_PER_TOKEN = 4
+
+
+def estimate_tokens(text: str) -> int:
+    """Approximate token count for text that has not been sent anywhere.
+
+    Pure and offline by design. This is an estimator for previews, never a
+    substitute for the usage numbers a real response reports -- the ledger
+    always bills from `Completion.input_tokens` and `output_tokens`.
+    """
+    if not text:
+        return 0
+    return max(1, len(text) // CHARS_PER_TOKEN)
+
+
+def token_cents(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Token cost in cents, using the same table `AnthropicLLM._price` bills from.
+
+    Cache tiers are not modelled here: an estimate cannot know what will still
+    be cached, and assuming a discount would understate the high bound.
+    """
+    try:
+        price = MODEL_PRICES[model]
+    except KeyError as exc:
+        raise UnknownModelPrice(model) from exc
+    return (input_tokens * price["in"] + output_tokens * price["out"]) / 1_000_000
+
 
 class AnthropicLLM(LLM):
-    # Cents per 1M tokens, per model. A missing entry raises rather than
-    # falling back: a wrong cost is worse than a loud failure, because budget
-    # caps get built on these numbers.
-    PRICES = {
-        "claude-sonnet-4-6": {"in": 300.0, "out": 1500.0},
-    }
+    #: The shared table above, not a copy: repricing must move both.
+    PRICES = MODEL_PRICES
 
     #: A server-side tool (web search) runs its own loop and may stop with
     #: `pause_turn` when it hits the iteration limit. Resending continues it.

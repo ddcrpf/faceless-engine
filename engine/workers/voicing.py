@@ -20,18 +20,21 @@ import requests
 from sqlalchemy import desc, select
 
 from engine import cost, profiles, schema, spend, storage
+from engine.briefs.estimate import VOICE_CENTS_PER_CHAR
 from engine.db import tx
 from engine.pipeline import WorkClaim, transition, worker
 from engine.states import State
 
 _EL_BASE = "https://api.elevenlabs.io/v1"
-# ~$0.30 / 1000 chars on the default tier (Turbo v2.5). Update if tier changes.
+# The rate lives in engine/briefs/estimate.py so the cost preview a creator
+# authorizes against and the charge recorded here can never drift apart. The
+# amount is unchanged; only its home moved.
 #
 # Everything in this codebase counts in CENTS. $0.30/1000 chars is 30 cents per
-# 1000 chars, i.e. 0.03 cents/char. The old constant was `0.30 / 1000` = 0.0003,
-# which is dollars-per-char written into a cents field -- understating voice
-# cost 100x. A 700-char script recorded 0.21 cents against a real 21 cents.
-_COST_PER_CHAR = 30.0 / 1000
+# 1000 chars, i.e. 0.03 cents/char. An earlier constant was `0.30 / 1000` =
+# 0.0003, which is dollars-per-char written into a cents field -- understating
+# voice cost 100x. A 700-char script recorded 0.21 cents against a real 21 cents.
+_COST_PER_CHAR = VOICE_CENTS_PER_CHAR
 
 
 def _api_key() -> str:

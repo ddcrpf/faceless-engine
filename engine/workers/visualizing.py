@@ -24,6 +24,7 @@ from sqlalchemy import desc, select
 from engine import cost, profiles, schema, spend, storage
 from engine import llm as llm_mod
 from engine import renderers as renderer_mod
+from engine.briefs.estimate import IMAGE_CENTS_PER_IMAGE
 from engine.db import tx
 from engine.pipeline import WorkClaim, renew_lease, transition, worker
 from engine.renderers.base import CaptionWord
@@ -32,8 +33,9 @@ from engine.states import State
 log = logging.getLogger(__name__)
 
 _REPLICATE_MODEL = "https://api.replicate.com/v1/models/black-forest-labs/flux-1.1-pro/predictions"
-# Flux 1.1 Pro on Replicate: ~$0.055 per image
-_REPLICATE_COST_PER_IMAGE = 5.5
+# Flux 1.1 Pro on Replicate: ~$0.055 per image. Defined in
+# engine/briefs/estimate.py so the preview and the ledger share one number.
+_REPLICATE_COST_PER_IMAGE = IMAGE_CENTS_PER_IMAGE
 
 
 def _renew(claim: WorkClaim) -> None:

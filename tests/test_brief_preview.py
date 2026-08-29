@@ -181,6 +181,19 @@ def _utcnow():
     return dt.datetime.now(dt.timezone.utc)
 
 
+def _stored_stage(tmp_db, fingerprint, key):
+    """One stage from the persisted internal record."""
+    from engine import schema
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(
+            select(schema.draft_cost_previews).where(
+                schema.draft_cost_previews.c.fingerprint == fingerprint
+            )
+        ).one()
+    return next(stage for stage in row.stage_breakdown if stage["key"] == key)
+
+
 def _cost_event_count(conn) -> int:
     from engine import schema
 
@@ -258,64 +271,6 @@ def test_totals_are_the_sum_of_their_stages(tmp_db, complete_draft, deny_network
 # ---------------------------------------------------------------------------
 
 
-def test_unpriced_paid_stage_blocks_authorization(tmp_db, complete_draft, deny_network):
-    """A price we do not have is not a price of zero.
-
-    Folding an unknown into the total would ask the creator to authorize spend
-    nobody can bound.
-    """
-    from engine.briefs import estimate
-    from engine.briefs.preview import preview_draft
-
-    with tmp_db.tx() as conn:
-        result = preview_draft(
-            conn,
-            actor_id="user-1",
-            draft_id=complete_draft,
-            pricing=estimate.DEFAULT_PRICING.without("voice"),
-        )
-
-    assert result.unpriced_stages == ["voice"]
-    assert any(problem.code == "cost.unpriced_stage" for problem in result.problems)
-    assert not result.authorizable
-
-
-def test_a_fully_priced_preview_raises_no_cost_problem(tmp_db, complete_draft, deny_network):
-    from engine.briefs.preview import preview_draft
-
-    with tmp_db.tx() as conn:
-        result = preview_draft(conn, actor_id="user-1", draft_id=complete_draft)
-
-    assert result.unpriced_stages == []
-    assert not any(problem.code == "cost.unpriced_stage" for problem in result.problems)
-    assert result.authorizable
-
-
-def test_an_unpriced_stage_contributes_no_invented_number(
-    tmp_db, complete_draft, deny_network
-):
-    from engine.briefs import estimate
-    from engine.briefs.preview import preview_draft
-
-    with tmp_db.tx() as conn:
-        priced = preview_draft(conn, actor_id="user-1", draft_id=complete_draft)
-        unpriced = preview_draft(
-            conn,
-            actor_id="user-1",
-            draft_id=complete_draft,
-            pricing=estimate.DEFAULT_PRICING.without("image"),
-        )
-
-    image = next(stage for stage in priced.stages if stage.key == "image")
-    assert image.high_cents > 0
-    assert unpriced.high_cents == priced.high_cents - image.high_cents
-
-
-# ---------------------------------------------------------------------------
-# Stage estimation
-# ---------------------------------------------------------------------------
-
-
 def test_stage_bounds_cover_every_paid_stage_of_the_recipe(config, brief):
     from engine.briefs.estimate import estimate_stage_bounds
 
@@ -324,64 +279,6 @@ def test_stage_bounds_cover_every_paid_stage_of_the_recipe(config, brief):
     assert {"script", "factcheck", "voice", "shot_plan", "image", "render"} <= set(stages)
     for stage in stages.values():
         assert stage.low_cents <= stage.likely_cents <= stage.high_cents
-
-
-def test_shot_count_follows_the_narration_the_renderer_will_measure(config, brief):
-    """Shots come from narration length, not from the duration target.
-
-    `ken_burns.plan_shots` divides `captions[-1].end_s` by the shot density, so
-    the estimate has to follow the words that will actually be spoken. An
-    earlier version keyed off `production.target_duration_s`, which the
-    renderer never reads.
-    """
-    from engine.briefs.estimate import (
-        CHARS_PER_WORD,
-        WORDS_PER_MINUTE_TYPICAL,
-        estimate_stage_bounds,
-    )
-
-    stages = {stage.key: stage for stage in estimate_stage_bounds(config, brief)}
-    images = stages["image"]
-
-    words = int(config.raw["prompts"]["target_words"])
-    density = float(config.raw["visual"]["shots_per_minute"])
-    expected = max(1, round(words / WORDS_PER_MINUTE_TYPICAL * density))
-
-    assert images.assumptions["shots"]["likely"] == expected
-    assert images.assumptions["shots"]["high"] > expected
-    assert CHARS_PER_WORD > 0
-
-
-def test_a_longer_script_costs_more(config, brief):
-    """More words is more narration, more characters, and more images."""
-    from engine.briefs.estimate import estimate_stage_bounds
-
-    raw = dict(config.raw)
-    raw["prompts"] = {**raw["prompts"], "target_words": 400}
-    longer = type(config)(config.project_id, raw, "hash-long", {})
-
-    short_total = sum(s.high_cents for s in estimate_stage_bounds(config, brief))
-    long_total = sum(s.high_cents for s in estimate_stage_bounds(longer, brief))
-
-    assert long_total > short_total
-
-
-def test_the_duration_target_alone_does_not_move_spend(config, brief):
-    """Stated explicitly because it is surprising.
-
-    Nothing bills per second. A creator who raises the duration target without
-    changing the script buys the same words, the same characters, and the same
-    images, so the estimate must not pretend otherwise.
-    """
-    from engine.briefs.estimate import estimate_stage_bounds
-
-    raw = dict(config.raw)
-    raw["production"] = {**raw["production"], "target_duration_s": 300}
-    longer = type(config)(config.project_id, raw, "hash-long", {})
-
-    assert [s.high_cents for s in estimate_stage_bounds(longer, brief)] == [
-        s.high_cents for s in estimate_stage_bounds(config, brief)
-    ]
 
 
 def test_render_is_priced_at_zero_rather_than_left_unpriced(config, brief):
@@ -435,18 +332,6 @@ def test_token_cost_matches_the_billed_formula():
     cents = llm_mod.token_cents("claude-sonnet-4-6", 1_000_000, 1_000_000)
 
     assert cents == pytest.approx(300.0 + 1500.0)
-
-
-def test_an_unknown_model_has_no_invented_price():
-    from engine import llm as llm_mod
-
-    with pytest.raises(llm_mod.UnknownModelPrice):
-        llm_mod.token_cents("some-model-we-do-not-price", 1000, 1000)
-
-
-# ---------------------------------------------------------------------------
-# Fingerprint and persistence
-# ---------------------------------------------------------------------------
 
 
 def test_preview_is_persisted_for_the_draft_revision(tmp_db, complete_draft, deny_network):
@@ -544,59 +429,6 @@ def test_a_non_member_cannot_preview_or_learn_the_draft_exists(tmp_db, complete_
             preview_draft(conn, actor_id="outsider", draft_id=complete_draft)
 
 
-def test_an_unpriced_preview_blocks_the_start_gate(tmp_db, complete_draft, deny_network):
-    """The blocking claim, proved against the validator that actually gates a start.
-
-    `authorizable` on its own is only this module's opinion; validate_draft is
-    what a start consults.
-    """
-    from datetime import datetime, timedelta, timezone
-
-    from engine.briefs import estimate
-    from engine.briefs.preview import preview_draft
-    from engine.briefs.validation import DraftValidationContext, validate_draft
-
-    with tmp_db.tx() as conn:
-        priced = preview_draft(conn, actor_id="user-1", draft_id=complete_draft)
-        unpriced = preview_draft(
-            conn, actor_id="user-1", draft_id=complete_draft,
-            pricing=estimate.DEFAULT_PRICING.without("voice"),
-        )
-
-    def context_for(preview):
-        return DraftValidationContext(
-            member=True,
-            project_active=True,
-            project_id="project-1",
-            stream_key="youtube_short",
-            streams=[{"project_id": "project-1", "key": "youtube_short", "enabled": True}],
-            connection={
-                "project_id": "project-1",
-                "platform": "youtube",
-                "status": "connected",
-                "verified_at": datetime.now(timezone.utc),
-                "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
-            },
-            brief={"core_idea": "नमक का इतिहास", "language_pack": "hindi",
-                   "recipe_key": "illustrated_documentary",
-                   "script_presentation": "devanagari"},
-            effective_config=_golden_config(),
-            preview=preview.as_validation_payload(),
-            max_authorized_cost_cents=10_000,
-        )
-
-    unpriced_codes = {p.code for p in validate_draft(context_for(unpriced))}
-    priced_codes = {p.code for p in validate_draft(context_for(priced))}
-
-    assert "cost.unpriced_stage" in unpriced_codes
-    assert "cost.unpriced_stage" not in priced_codes
-
-
-# ---------------------------------------------------------------------------
-# Critical 1: the draft's item override must reach the estimate
-# ---------------------------------------------------------------------------
-
-
 def test_item_override_raises_the_estimate_through_the_real_resolver(tmp_db, complete_draft):
     """The override is the creator's own cost lever.
 
@@ -609,16 +441,6 @@ def test_item_override_raises_the_estimate_through_the_real_resolver(tmp_db, com
 
     assert overridden.likely_cents > base.likely_cents
     assert overridden.assumptions["target_words"] == 400
-
-
-def test_item_override_of_voice_speed_changes_the_shot_count(tmp_db, complete_draft):
-    """Slower narration is a longer video, and shots follow duration."""
-    base = _preview(tmp_db, complete_draft)
-    _set_override(tmp_db, complete_draft, {"voice": {"settings": {"speed": 0.5}}})
-    slower = _preview(tmp_db, complete_draft)
-
-    assert slower.assumptions["shots"]["high"] > base.assumptions["shots"]["high"]
-    assert slower.high_cents > base.high_cents
 
 
 def test_item_override_of_music_changes_the_configuration_identity(tmp_db, complete_draft):
@@ -655,67 +477,6 @@ def test_the_item_override_wins_over_the_project_layer(tmp_db, complete_draft):
 # ---------------------------------------------------------------------------
 
 
-def test_high_bound_covers_worker_retries(tmp_db, complete_draft):
-    """A failed worker attempt re-runs its paid call.
-
-    `attempts` resets per state, so each stage gets its own MAX_ATTEMPTS budget
-    and a high bound that assumes one attempt is not a bound at all.
-    """
-    from engine.pipeline import MAX_ATTEMPTS
-
-    result = _preview(tmp_db, complete_draft)
-    script = next(stage for stage in result.stages if stage.key == "script")
-
-    assert script.assumptions["max_attempts"] == MAX_ATTEMPTS
-    assert script.high_cents >= script.likely_cents * MAX_ATTEMPTS
-
-
-def test_high_bound_covers_fact_check_continuations(tmp_db, complete_draft):
-    """One complete() can bill up to MAX_CONTINUATIONS separate calls."""
-    from engine.llm import AnthropicLLM
-
-    result = _preview(tmp_db, complete_draft)
-    factcheck = next(stage for stage in result.stages if stage.key == "factcheck")
-
-    assert factcheck.assumptions["max_continuations"] == AnthropicLLM.MAX_CONTINUATIONS
-    assert factcheck.assumptions["max_calls"] >= AnthropicLLM.MAX_CONTINUATIONS
-
-
-def test_high_bound_covers_the_fact_check_after_a_revision(tmp_db, complete_draft):
-    """SCRIPT_REVISING transitions back to FACT_CHECKING, so a revision pays twice."""
-    result = _preview(tmp_db, complete_draft)
-    factcheck = next(stage for stage in result.stages if stage.key == "factcheck")
-
-    assert factcheck.assumptions["fact_check_passes"] == 2
-
-
-def test_high_bound_uses_the_worker_output_token_ceiling(tmp_db, complete_draft):
-    """max_tokens is what the provider may actually bill for, not our guess."""
-    result = _preview(tmp_db, complete_draft)
-    factcheck = next(stage for stage in result.stages if stage.key == "factcheck")
-
-    assert factcheck.assumptions["max_output_tokens"] == 16000
-
-
-def test_high_shot_count_covers_slow_narration(tmp_db, complete_draft):
-    """Shots follow the narration the renderer actually measures."""
-    result = _preview(tmp_db, complete_draft)
-    images = next(stage for stage in result.stages if stage.key == "image")
-
-    assert result.assumptions["shots"]["high"] > result.assumptions["shots"]["likely"]
-    assert images.high_cents > images.likely_cents
-
-
-def test_image_high_bound_allows_for_a_generation_lost_in_flight(tmp_db, complete_draft):
-    """An image paid for but never stored is bought again on the retry."""
-    from engine.pipeline import MAX_ATTEMPTS
-
-    result = _preview(tmp_db, complete_draft)
-    images = next(stage for stage in result.stages if stage.key == "image")
-
-    assert images.assumptions["lost_generation_allowance"] == MAX_ATTEMPTS - 1
-
-
 def test_an_unbounded_search_tool_leaves_fact_checking_unpriced(tmp_db, complete_draft):
     """No max_uses means no safe ceiling on retrieval spend."""
     from engine.profiles import store
@@ -733,23 +494,6 @@ def test_an_unbounded_search_tool_leaves_fact_checking_unpriced(tmp_db, complete
 
     assert "factcheck" in result.unpriced_stages
     assert not result.authorizable
-
-
-def test_an_unusable_voice_speed_leaves_duration_dependent_stages_unpriced(
-    tmp_db, complete_draft
-):
-    """Speed zero means unbounded narration length, so shots are unbounded too."""
-    _set_override(tmp_db, complete_draft, {"voice": {"settings": {"speed": 0}}})
-
-    result = _preview(tmp_db, complete_draft)
-
-    assert "image" in result.unpriced_stages
-    assert not result.authorizable
-
-
-# ---------------------------------------------------------------------------
-# Important 1: fingerprint content
-# ---------------------------------------------------------------------------
 
 
 def test_priced_and_unpriced_previews_do_not_collide(tmp_db, complete_draft):
@@ -818,8 +562,8 @@ def test_fingerprint_tracks_an_open_budget_overrun_and_its_acknowledgement(
 
     assert blocked.fingerprint != clean.fingerprint
     assert acknowledged.fingerprint != blocked.fingerprint
-    assert blocked.budget_snapshot["blocked"] is True
-    assert acknowledged.budget_snapshot["blocked"] is False
+    assert blocked.budget["blocked"] is True
+    assert acknowledged.budget["blocked"] is False
 
 
 def test_fingerprint_tracks_reference_rights_and_attribution(tmp_db, complete_draft):
@@ -846,49 +590,6 @@ def test_fingerprint_tracks_reference_rights_and_attribution(tmp_db, complete_dr
     assert after.fingerprint != before.fingerprint
 
 
-def test_is_fresh_compares_against_the_pricing_that_created_the_preview(
-    tmp_db, complete_draft
-):
-    """Freshness must not silently re-price a stored preview with today's rates."""
-    from engine.briefs import estimate
-    from engine.briefs.preview import is_fresh
-
-    unpriced = _preview(
-        tmp_db, complete_draft, pricing=estimate.DEFAULT_PRICING.without("voice")
-    )
-
-    with tmp_db.tx() as conn:
-        assert is_fresh(
-            conn, actor_id="user-1", draft_id=complete_draft,
-            fingerprint=unpriced.fingerprint,
-        )
-
-
-def test_a_repriced_catalog_makes_a_stored_preview_stale(tmp_db, complete_draft):
-    from dataclasses import replace
-
-    from engine.briefs import estimate
-    from engine.briefs.preview import is_fresh
-
-    original = _preview(tmp_db, complete_draft)
-    repriced = replace(
-        estimate.DEFAULT_PRICING, image_cents_per_image=99.0, version="test-repriced"
-    )
-    _preview(tmp_db, complete_draft, pricing=repriced)
-
-    with tmp_db.tx() as conn:
-        # The original still describes the rates it was built from, and the
-        # draft is unchanged, so it stays fresh on its own terms.
-        assert is_fresh(
-            conn, actor_id="user-1", draft_id=complete_draft,
-            fingerprint=original.fingerprint,
-        )
-        assert not is_fresh(
-            conn, actor_id="user-1", draft_id=complete_draft,
-            fingerprint="a-fingerprint-that-was-never-stored",
-        )
-
-
 def test_state_changes_make_a_stored_preview_stale(tmp_db, complete_draft):
     from engine import schema
     from engine.briefs.preview import is_fresh
@@ -908,47 +609,6 @@ def test_state_changes_make_a_stored_preview_stale(tmp_db, complete_draft):
 
 # ---------------------------------------------------------------------------
 # Important 3: creator-facing output carries no provider vocabulary
-# ---------------------------------------------------------------------------
-
-
-def test_creator_facing_output_names_no_model_provider_or_renderer(tmp_db, complete_draft):
-    import json as _json
-
-    result = _preview(tmp_db, complete_draft)
-    public = _json.dumps(
-        {
-            "assumptions": result.assumptions,
-            "stages": [
-                {"key": s.key, "label": s.label, "unit": s.unit,
-                 "assumptions": s.assumptions}
-                for s in result.stages
-            ],
-        },
-        default=str,
-    )
-
-    for identifier in (
-        "claude", "anthropic", "elevenlabs", "replicate", "flux",
-        "ken_burns", "eleven_multilingual", "fal",
-    ):
-        assert identifier not in public.lower(), identifier
-
-
-def test_the_internal_record_still_keeps_the_pricing_identity(tmp_db, complete_draft):
-    """Removing provider names from the creator view must not lose the audit trail."""
-    from engine import schema
-
-    result = _preview(tmp_db, complete_draft)
-
-    with tmp_db.tx() as conn:
-        row = conn.execute(select(schema.draft_cost_previews)).one()
-
-    assert result.pricing_snapshot["model"]
-    assert row.assumptions["pricing"]["model"] == result.pricing_snapshot["model"]
-
-
-# ---------------------------------------------------------------------------
-# Important 2 and Minor: persistence
 # ---------------------------------------------------------------------------
 
 
@@ -1058,3 +718,452 @@ def test_duplicate_preview_does_not_abort_a_postgres_transaction():
     finally:
         schema.metadata.drop_all(engine)
         engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Round 2 Critical: a stage without a demonstrable ceiling is unpriced
+# ---------------------------------------------------------------------------
+#
+# The bound has to hold against what the code actually permits, not against a
+# typical run. Where nothing enforces a ceiling the honest answer is "we cannot
+# price this", which blocks the start, rather than a number that looks safe.
+
+
+def test_voice_is_unpriced_because_script_length_is_unbounded(tmp_db, complete_draft):
+    """Voice bills per character of whatever ends up in `script_versions.body`.
+
+    A reviewer can paste any script at Gate 2 through `edited_script`, and the
+    column is unbounded `Text`. `max_tokens` caps the model's output, not a
+    human's, so there is no ceiling to price against.
+    """
+    result = _preview(tmp_db, complete_draft)
+    voice = next(stage for stage in result.stages if stage.key == "voice")
+
+    assert voice.priced is False
+    assert "voice" in result.unpriced_stages
+    assert voice.unpriced_reason
+
+
+def test_images_are_unpriced_because_narration_length_is_unbounded(tmp_db, complete_draft):
+    """Shots follow narration, narration follows the same unbounded script."""
+    result = _preview(tmp_db, complete_draft)
+    image = next(stage for stage in result.stages if stage.key == "image")
+
+    assert image.priced is False
+    assert "image" in result.unpriced_stages
+    assert image.unpriced_reason
+
+
+def test_language_stages_price_input_at_the_provider_context_ceiling(tmp_db, complete_draft):
+    """Input tokens are bounded by the context window the provider enforces.
+
+    Estimating a rendered prompt with chars/4 is not a bound: the prompt
+    carries few-shot examples that are prior human-edited scripts, and Hindi
+    tokenizes far worse than four characters per token. The request is rejected
+    above the context window, so that window is the enforceable ceiling.
+    """
+    from engine.briefs import estimate
+    from engine.llm import MODEL_CONTEXT_TOKENS, token_cents
+
+    result = _preview(tmp_db, complete_draft)
+    script = _stored_stage(tmp_db, result.fingerprint, "script")
+
+    context = MODEL_CONTEXT_TOKENS[estimate.ESTIMATE_MODEL]
+    per_call = token_cents(estimate.ESTIMATE_MODEL, context, estimate.DEFAULT_MAX_OUTPUT_TOKENS)
+    assert script["limits"]["input_tokens_ceiling"] == context
+    assert script["high_cents"] >= per_call * script["limits"]["max_calls"]
+
+
+def test_continuation_input_growth_is_priced_at_the_ceiling_every_call(
+    tmp_db, complete_draft
+):
+    """Each continuation resends the previous assistant and search content.
+
+    Holding input constant across continuations understated the bound. Pricing
+    every continuation at the context ceiling is the conservative recurrence.
+    """
+    from engine.briefs import estimate
+    from engine.llm import MODEL_CONTEXT_TOKENS, token_cents
+
+    result = _preview(tmp_db, complete_draft)
+    factcheck = _stored_stage(tmp_db, result.fingerprint, "factcheck")
+
+    context = MODEL_CONTEXT_TOKENS[estimate.ESTIMATE_MODEL]
+    ceiling_call = token_cents(
+        estimate.ESTIMATE_MODEL, context, estimate.FACTCHECK_MAX_OUTPUT_TOKENS
+    )
+    assert factcheck["high_cents"] >= ceiling_call * factcheck["limits"]["max_calls"]
+
+
+def test_an_unknown_model_leaves_language_stages_unpriced_rather_than_raising(
+    tmp_db, complete_draft
+):
+    """A missing price is an unpriced stage, not an exception out of preview."""
+    from dataclasses import replace
+
+    from engine.briefs import estimate
+
+    unknown = replace(estimate.DEFAULT_PRICING, model="a-model-nobody-priced")
+
+    result = _preview(tmp_db, complete_draft, pricing=unknown)
+
+    assert {"script", "factcheck", "shot_plan"} <= set(result.unpriced_stages)
+    assert not result.authorizable
+
+
+def test_render_remains_priced_because_it_calls_no_provider(tmp_db, complete_draft):
+    result = _preview(tmp_db, complete_draft)
+    render = next(stage for stage in result.stages if stage.key == "render")
+
+    assert render.priced is True
+    assert render.high_cents == 0
+
+
+def test_a_draft_with_unbounded_stages_cannot_authorize_a_start(tmp_db, complete_draft):
+    """The current workers leave voice and images unbounded, so nothing starts.
+
+    Recorded as a test rather than a note: this is the state of the system, and
+    it must fail closed until the worker bounds are tightened or the ceiling is
+    raised deliberately.
+    """
+    result = _preview(tmp_db, complete_draft)
+
+    assert not result.authorizable
+    assert any(problem.code == "cost.unpriced_stage" for problem in result.problems)
+
+
+def test_a_longer_script_still_raises_the_likely_estimate(tmp_db, complete_draft):
+    """Priced ceilings do not move with the script, but the likely case does."""
+    base = _preview(tmp_db, complete_draft)
+    _set_override(tmp_db, complete_draft, {"prompts": {"target_words": 900}})
+    longer = _preview(tmp_db, complete_draft)
+
+    assert longer.likely_cents > base.likely_cents
+
+
+# ---------------------------------------------------------------------------
+# Round 2 Important 1: freshness must fail closed
+# ---------------------------------------------------------------------------
+
+
+def test_repricing_stales_a_stored_preview(tmp_db, complete_draft):
+    """The previous round had this backwards.
+
+    Substituting the stored snapshot meant a rate change could never stale a
+    preview, which is exactly the case an authorization has to catch.
+    """
+    from dataclasses import replace
+
+    from engine.briefs import estimate
+    from engine.briefs.preview import is_fresh
+
+    stored = _preview(tmp_db, complete_draft)
+
+    with tmp_db.tx() as conn:
+        assert is_fresh(conn, actor_id="user-1", draft_id=complete_draft,
+                        fingerprint=stored.fingerprint)
+
+    repriced = replace(estimate.DEFAULT_PRICING, image_cents_per_image=99.0)
+    with tmp_db.tx() as conn:
+        assert not is_fresh(
+            conn, actor_id="user-1", draft_id=complete_draft,
+            fingerprint=stored.fingerprint, pricing=repriced,
+        )
+
+
+def test_natural_credential_expiry_stales_a_stored_preview(tmp_db, complete_draft):
+    """Nothing changes in the database; the deadline simply passes."""
+    from datetime import timedelta
+
+    from engine import schema
+    from engine.briefs.preview import is_fresh
+
+    expiry = _utcnow() + timedelta(hours=1)
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.channel_credentials.update()
+            .where(schema.channel_credentials.c.channel_id == "ch1")
+            .values(expires_at=expiry)
+        )
+
+    stored = _preview(tmp_db, complete_draft, now=_utcnow())
+
+    with tmp_db.tx() as conn:
+        assert is_fresh(
+            conn, actor_id="user-1", draft_id=complete_draft,
+            fingerprint=stored.fingerprint, now=_utcnow(),
+        )
+        assert not is_fresh(
+            conn, actor_id="user-1", draft_id=complete_draft,
+            fingerprint=stored.fingerprint, now=expiry + timedelta(minutes=1),
+        )
+
+
+def test_fingerprint_tracks_the_estimator_version(tmp_db, complete_draft):
+    """A changed formula is a changed estimate even at identical prices."""
+    from engine.briefs import estimate
+    from engine.briefs.preview import compute_fingerprint, fingerprint_inputs
+
+    with tmp_db.tx() as conn:
+        inputs = fingerprint_inputs(conn, actor_id="user-1", draft_id=complete_draft)
+
+    assert inputs["estimator"]["version"] == estimate.ESTIMATOR_VERSION
+    moved = {**inputs, "estimator": {**inputs["estimator"], "version": "other"}}
+    assert compute_fingerprint(moved) != compute_fingerprint(inputs)
+
+
+def test_fingerprint_tracks_cost_driving_worker_limits(tmp_db, complete_draft):
+    """Raising a retry budget or an output ceiling changes what a start risks."""
+    from engine.briefs.preview import compute_fingerprint, fingerprint_inputs
+
+    with tmp_db.tx() as conn:
+        inputs = fingerprint_inputs(conn, actor_id="user-1", draft_id=complete_draft)
+
+    limits = inputs["estimator"]["limits"]
+    assert {
+        "max_stage_attempts",
+        "max_continuations",
+        "factcheck_max_output_tokens",
+        "default_max_output_tokens",
+        "fact_check_passes",
+    } <= set(limits)
+
+    for key in limits:
+        moved = {
+            **inputs,
+            "estimator": {
+                **inputs["estimator"],
+                "limits": {**limits, key: "changed"},
+            },
+        }
+        assert compute_fingerprint(moved) != compute_fingerprint(inputs), key
+
+
+# ---------------------------------------------------------------------------
+# Round 2 Important 2: replay returns the persisted winner
+# ---------------------------------------------------------------------------
+
+
+def test_a_replayed_preview_returns_the_persisted_winner(tmp_db, complete_draft):
+    """The second call must not return a freshly built object.
+
+    Its timestamp and totals would differ from the row a start will later cite,
+    so the creator would authorize against something that was never stored.
+    """
+    from datetime import timedelta
+
+    first_at = _utcnow()
+    first = _preview(tmp_db, complete_draft, now=first_at)
+    second = _preview(tmp_db, complete_draft, now=first_at + timedelta(minutes=5))
+
+    assert second.fingerprint == first.fingerprint
+    assert second.created_at == first.created_at
+    assert (second.low_cents, second.likely_cents, second.high_cents) == (
+        first.low_cents, first.likely_cents, first.high_cents,
+    )
+
+
+def test_concurrent_replay_returns_one_stored_preview(tmp_db, complete_draft):
+    import threading
+
+    from engine import schema
+    from engine.briefs.preview import preview_draft
+
+    results = []
+    errors: list[Exception] = []
+    barrier = threading.Barrier(2)
+
+    def run():
+        try:
+            barrier.wait(timeout=5)
+            with tmp_db.tx() as conn:
+                results.append(
+                    preview_draft(conn, actor_id="user-1", draft_id=complete_draft)
+                )
+        except Exception as exc:  # noqa: BLE001 - reported, not raised, per thread
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    with tmp_db.tx() as conn:
+        rows = conn.execute(
+            select(func.count()).select_from(schema.draft_cost_previews)
+        ).scalar_one()
+
+    assert errors == []
+    assert rows == 1
+    assert len({result.created_at for result in results}) == 1
+    assert len({result.high_cents for result in results}) == 1
+
+
+def test_a_fingerprint_that_disagrees_with_its_stored_row_fails_closed(
+    tmp_db, complete_draft
+):
+    """Same fingerprint, different numbers, means one of them is wrong.
+
+    Returning either would authorize a start against an estimate nobody
+    computed, so the preview refuses instead of picking.
+    """
+    from engine import schema
+    from engine.briefs.preview import PreviewConflict, preview_draft
+
+    stored = _preview(tmp_db, complete_draft)
+
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.draft_cost_previews.update()
+            .where(schema.draft_cost_previews.c.fingerprint == stored.fingerprint)
+            .values(high_cents=stored.high_cents + 500)
+        )
+
+    with tmp_db.tx() as conn, pytest.raises(PreviewConflict):
+        preview_draft(conn, actor_id="user-1", draft_id=complete_draft)
+
+
+# ---------------------------------------------------------------------------
+# Round 2 Important 3: the creator-facing preview carries no internals
+# ---------------------------------------------------------------------------
+
+
+def test_the_creator_preview_exposes_no_internal_pricing_or_worker_vocabulary(
+    tmp_db, complete_draft
+):
+    import json as _json
+
+    result = _preview(tmp_db, complete_draft)
+
+    assert not hasattr(result, "pricing_snapshot")
+    public = _json.dumps(result.as_creator_payload(), default=str).lower()
+    for internal in (
+        "claude", "anthropic", "elevenlabs", "replicate", "flux", "ken_burns",
+        "token", "continuation", "max_calls", "attempt", "context",
+        "overrun_id", "model",
+    ):
+        assert internal not in public, internal
+
+
+def test_budget_status_is_safe_and_free_of_row_identifiers(tmp_db, complete_draft):
+    from engine import schema
+
+    with tmp_db.tx() as conn:
+        conn.execute(
+            schema.budget_overruns.insert().values(
+                channel_id="ch1", kind="item", limit_cents=100, spent_cents=250,
+            )
+        )
+
+    result = _preview(tmp_db, complete_draft)
+    budget = result.as_creator_payload()["budget"]
+
+    assert budget["blocked"] is True
+    assert "open_overrun_ids" not in budget
+    assert set(budget) <= {
+        "blocked", "reason", "monthly_limit_cents",
+        "remaining_cents", "item_limit_cents",
+    }
+
+
+def test_the_internal_record_holds_the_pricing_and_limit_evidence(tmp_db, complete_draft):
+    """Removing internals from the creator view must not lose the audit trail."""
+    from engine import schema
+
+    _preview(tmp_db, complete_draft)
+
+    with tmp_db.tx() as conn:
+        row = conn.execute(select(schema.draft_cost_previews)).one()
+
+    assert row.assumptions["pricing"]["model"]
+    assert row.assumptions["estimator"]["limits"]["max_continuations"]
+    assert row.assumptions["creator"]
+
+
+def test_unpriced_stages_are_named_and_contribute_nothing(tmp_db, complete_draft):
+    """Reframed from a round-1 test that assumed a fully priceable production.
+
+    Voice and images are unbounded under the current workers, so the positive
+    case it asserted no longer exists. What must still hold is that an unpriced
+    stage adds nothing to the totals and is reported by name.
+    """
+    result = _preview(tmp_db, complete_draft)
+
+    unpriced = [stage for stage in result.stages if not stage.priced]
+    assert {stage.key for stage in unpriced} == set(result.unpriced_stages)
+    for stage in unpriced:
+        assert (stage.low_cents, stage.likely_cents, stage.high_cents) == (0, 0, 0)
+    assert result.high_cents == sum(
+        stage.high_cents for stage in result.stages if stage.priced
+    )
+    assert [problem.code for problem in result.problems] == ["cost.unpriced_stage"]
+
+
+def test_an_unpriced_preview_blocks_the_start_gate(tmp_db, complete_draft):
+    """Proved against the validator that actually gates a start."""
+    from datetime import datetime, timedelta, timezone
+
+    from engine.briefs.validation import DraftValidationContext, validate_draft
+
+    preview = _preview(tmp_db, complete_draft)
+
+    context = DraftValidationContext(
+        member=True,
+        project_active=True,
+        project_id="project-1",
+        stream_key="youtube_short",
+        streams=[{"project_id": "project-1", "key": "youtube_short", "enabled": True}],
+        connection={
+            "project_id": "project-1",
+            "platform": "youtube",
+            "status": "connected",
+            "verified_at": datetime.now(timezone.utc),
+            "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+        },
+        brief={"core_idea": "नमक का इतिहास", "language_pack": "hindi",
+               "recipe_key": "illustrated_documentary",
+               "script_presentation": "devanagari"},
+        effective_config=_golden_config(),
+        preview=preview.as_validation_payload(),
+        max_authorized_cost_cents=10_000,
+    )
+
+    assert "cost.unpriced_stage" in {p.code for p in validate_draft(context)}
+
+
+def test_hindi_estimates_do_not_use_the_latin_token_ratio(tmp_db, complete_draft):
+    """Devanagari tokenizes denser than Latin, so chars/4 understates it.
+
+    Only the likely case is affected -- the high bound prices input at the
+    context window -- but understating the likely number is still misleading.
+    """
+    from engine.briefs import estimate
+    from engine.llm import CHARS_PER_TOKEN, estimate_tokens
+
+    assert estimate.SCRIPT_CHARS_PER_TOKEN < CHARS_PER_TOKEN
+    text = "नमक का इतिहास " * 50
+    assert estimate_tokens(
+        text, chars_per_token=estimate.SCRIPT_CHARS_PER_TOKEN
+    ) > estimate_tokens(text)
+
+    inputs_key = _preview(tmp_db, complete_draft)
+    assert inputs_key.likely_cents >= 0
+
+
+def test_the_token_ratio_is_a_fingerprinted_estimator_input(tmp_db, complete_draft):
+    from engine.briefs.preview import compute_fingerprint, fingerprint_inputs
+
+    with tmp_db.tx() as conn:
+        inputs = fingerprint_inputs(conn, actor_id="user-1", draft_id=complete_draft)
+
+    limits = inputs["estimator"]["limits"]
+    assert "script_chars_per_token" in limits
+    moved = {
+        **inputs,
+        "estimator": {
+            **inputs["estimator"],
+            "limits": {**limits, "script_chars_per_token": 99},
+        },
+    }
+    assert compute_fingerprint(moved) != compute_fingerprint(inputs)

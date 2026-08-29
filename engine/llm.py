@@ -128,24 +128,43 @@ MODEL_PRICES: dict[str, dict[str, float]] = {
     "claude-sonnet-4-6": {"in": 300.0, "out": 1500.0},
 }
 
-#: Characters per token, for estimating a prompt nobody has sent yet. Anthropic
-#: does not publish a tokenizer, and calling `count_tokens` would be a network
-#: request -- which a cost preview must never make. Deliberately coarse: the
-#: preview reports a range, and this feeds the width of that range rather than
-#: a promise.
+#: Input tokens the provider will accept in one request, per model.
+#:
+#: This is the only enforceable ceiling on what a call can cost on the input
+#: side: the request is rejected above it, so it cannot be billed above it. Our
+#: own code caps output through `max_tokens` but caps nothing about the prompt,
+#: which carries few-shot examples that are prior human-edited scripts. A cost
+#: bound that estimated the rendered prompt instead would be a guess, and a
+#: guess is not an authorization ceiling.
+MODEL_CONTEXT_TOKENS: dict[str, int] = {
+    "claude-sonnet-4-6": 200_000,
+}
+
+#: Characters per token for Latin text, when estimating a prompt nobody has
+#: sent yet. Anthropic does not publish a tokenizer, and calling `count_tokens`
+#: would be a network request -- which a cost preview must never make.
+#:
+#: This is only ever used for the likely case. Authorization bounds price input
+#: at the model's context window instead, because no characters-per-token ratio
+#: is safe enough to bound a bill with.
 CHARS_PER_TOKEN = 4
 
 
-def estimate_tokens(text: str) -> int:
+def estimate_tokens(text: str, *, chars_per_token: float = CHARS_PER_TOKEN) -> int:
     """Approximate token count for text that has not been sent anywhere.
 
     Pure and offline by design. This is an estimator for previews, never a
     substitute for the usage numbers a real response reports -- the ledger
     always bills from `Completion.input_tokens` and `output_tokens`.
+
+    `chars_per_token` is a parameter because the ratio is script-dependent:
+    Devanagari tokenizes far denser than Latin, so a caller estimating Hindi
+    narration must pass its own ratio rather than inherit an English default
+    that would understate the count several times over.
     """
-    if not text:
+    if not text or chars_per_token <= 0:
         return 0
-    return max(1, len(text) // CHARS_PER_TOKEN)
+    return max(1, int(len(text) // chars_per_token))
 
 
 def token_cents(model: str, input_tokens: int, output_tokens: int) -> float:

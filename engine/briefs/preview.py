@@ -35,16 +35,19 @@ from engine import budget as budget_mod
 from engine import profiles, schema
 from engine.briefs.estimate import (
     DEFAULT_PRICING,
+    ESTIMATOR_VERSION,
     Pricing,
-    StageEstimate,
     estimate_stage_bounds,
+    limits_digest,
     summarise_assumptions,
 )
 from engine.briefs.service import DraftNotFound
 from engine.briefs.validation import BriefProblem
 
 __all__ = [
+    "CreatorStage",
     "DraftPreview",
+    "PreviewConflict",
     "compute_fingerprint",
     "fingerprint_inputs",
     "is_fresh",
@@ -56,21 +59,50 @@ __all__ = [
 CURRENCY = "USD"
 
 
+class PreviewConflict(RuntimeError):
+    """A stored preview disagrees with the estimate that shares its fingerprint.
+
+    One of the two is wrong and there is no way to tell which, so the preview
+    refuses rather than authorizing a start against a number nobody computed.
+    """
+
+
 @dataclass(frozen=True)
-class DraftPreview:
+class CreatorStage:
+    """One stage as a creator sees it. No provider or worker vocabulary."""
+
+    key: str
+    label: str
     low_cents: int
     likely_cents: int
     high_cents: int
-    stages: list[StageEstimate]
+    units: int
+    unit: str
+    priced: bool
+    unpriced_reason: str | None
+    drivers: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class DraftPreview:
+    """The creator-facing estimate.
+
+    Deliberately narrower than what is persisted: the pricing snapshot, the
+    worker limits, the token ceilings, and the overrun row ids stay on the
+    internal record, which is evidence for an audit rather than language for a
+    product surface.
+    """
+
+    low_cents: int
+    likely_cents: int
+    high_cents: int
+    stages: list[CreatorStage]
     assumptions: dict[str, Any]
     unpriced_stages: list[str]
     currency: str
     created_at: str
     fingerprint: str
-    budget_snapshot: dict[str, Any]
-    #: Internal. The rates and model this estimate was built from, kept for the
-    #: audit record and for freshness comparison. Not creator-facing.
-    pricing_snapshot: dict[str, Any] = field(default_factory=dict)
+    budget: dict[str, Any]
     problems: list[BriefProblem] = field(default_factory=list)
 
     @property
@@ -82,6 +114,35 @@ class DraftPreview:
         by `validate_draft`, not here.
         """
         return not self.unpriced_stages
+
+    def as_creator_payload(self) -> dict[str, Any]:
+        """Everything a product surface may show, and nothing else."""
+        return {
+            "low_cents": self.low_cents,
+            "likely_cents": self.likely_cents,
+            "high_cents": self.high_cents,
+            "currency": self.currency,
+            "created_at": self.created_at,
+            "authorizable": self.authorizable,
+            "unpriced_stages": list(self.unpriced_stages),
+            "assumptions": self.assumptions,
+            "budget": self.budget,
+            "stages": [
+                {
+                    "key": stage.key,
+                    "label": stage.label,
+                    "low_cents": stage.low_cents,
+                    "likely_cents": stage.likely_cents,
+                    "high_cents": stage.high_cents,
+                    "units": stage.units,
+                    "unit": stage.unit,
+                    "priced": stage.priced,
+                    "unpriced_reason": stage.unpriced_reason,
+                    "drivers": stage.drivers,
+                }
+                for stage in self.stages
+            ],
+        }
 
     def as_validation_payload(self, *, fresh: bool = True) -> dict[str, Any]:
         """The shape `briefs.validation` reads when deciding a start."""
@@ -201,13 +262,20 @@ def _budget_snapshot(conn, project_id: str) -> dict[str, Any]:
     }
 
 
-def _connection_snapshot(conn, project_id: str, stream_key: str | None) -> dict[str, Any]:
+def _connection_snapshot(
+    conn, project_id: str, stream_key: str | None, *, now: dt.datetime
+) -> dict[str, Any]:
     """Safe identity and health for the destination this draft publishes to.
 
     Destination-matched: a connected Instagram account does not make a YouTube
     short startable, so a snapshot that ignored the stream's platform would
     call a preview fresh across a change that actually blocks the start.
     Identity and health only -- never ciphertext, tokens, or scope secrets.
+
+    Usability is derived at `now` rather than read off the row, because a
+    credential expires by the clock running out and not by anything being
+    written. A snapshot of stored columns alone would keep calling a preview
+    fresh after the connection it depends on had already lapsed.
     """
     platform = None
     if stream_key:
@@ -238,9 +306,15 @@ def _connection_snapshot(conn, project_id: str, stream_key: str | None) -> dict[
         return {"platform": platform, "connected": False}
 
     metadata = row.metadata or {}
+    expires_at = row.expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=dt.timezone.utc)
+    expired = expires_at is not None and expires_at <= now
     return {
         "platform": row.platform,
         "connected": row.revoked_at is None,
+        "usable_now": row.revoked_at is None and not expired and row.verified_at is not None,
+        "expired": expired,
         "status": row.status,
         "account_id": metadata.get("account_id"),
         "account_handle": metadata.get("account_handle"),
@@ -249,6 +323,10 @@ def _connection_snapshot(conn, project_id: str, stream_key: str | None) -> dict[
         "expires_at": _iso(row.expires_at),
         "revoked_at": _iso(row.revoked_at),
     }
+
+
+def _utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
 
 
 def _iso(value: Any) -> str | None:
@@ -276,7 +354,7 @@ def _resolve_config(conn, row):
     )
 
 
-def _inputs_for(conn, row, *, pricing: Pricing) -> dict[str, Any]:
+def _inputs_for(conn, row, *, pricing: Pricing, now: dt.datetime) -> dict[str, Any]:
     config = _resolve_config(conn, row)
     return {
         "draft_revision": row.revision,
@@ -285,17 +363,26 @@ def _inputs_for(conn, row, *, pricing: Pricing) -> dict[str, Any]:
         "selected_options": _selected_options(row),
         "references": _references_summary(conn, row.id),
         "pricing": pricing.snapshot(),
-        "connection": _connection_snapshot(conn, row.project_id, row.stream_key),
+        # The formula and the worker ceilings it reads are as much a part of
+        # the estimate as the rates: raising a retry budget changes what a
+        # start may spend without changing a single price.
+        "estimator": {"version": ESTIMATOR_VERSION, "limits": limits_digest()},
+        "connection": _connection_snapshot(conn, row.project_id, row.stream_key, now=now),
         "budget_snapshot": _budget_snapshot(conn, row.project_id),
     }
 
 
 def fingerprint_inputs(
-    conn, *, actor_id: str, draft_id: str, pricing: Pricing = DEFAULT_PRICING
+    conn,
+    *,
+    actor_id: str,
+    draft_id: str,
+    pricing: Pricing = DEFAULT_PRICING,
+    now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Every input a preview's freshness has to track."""
     row = _draft_or_404(conn, actor_id=actor_id, draft_id=draft_id)
-    return _inputs_for(conn, row, pricing=pricing)
+    return _inputs_for(conn, row, pricing=pricing, now=now or _utcnow())
 
 
 def compute_fingerprint(inputs: Mapping[str, Any]) -> str:
@@ -307,34 +394,30 @@ def compute_fingerprint(inputs: Mapping[str, Any]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
-def _stored_pricing(conn, *, draft_id: str, fingerprint: str) -> dict[str, Any] | None:
-    row = conn.execute(
-        select(schema.draft_cost_previews.c.assumptions).where(
-            schema.draft_cost_previews.c.draft_id == draft_id,
-            schema.draft_cost_previews.c.fingerprint == fingerprint,
-        )
-    ).first()
-    if row is None:
-        return None
-    return (row.assumptions or {}).get("pricing")
+def is_fresh(
+    conn,
+    *,
+    actor_id: str,
+    draft_id: str,
+    fingerprint: str,
+    pricing: Pricing = DEFAULT_PRICING,
+    now: dt.datetime | None = None,
+) -> bool:
+    """Whether a stored fingerprint still describes the world as it is now.
 
-
-def is_fresh(conn, *, actor_id: str, draft_id: str, fingerprint: str) -> bool:
-    """Whether a stored fingerprint still describes the draft as it is now.
-
-    Compared against the pricing the stored preview was built from, not against
-    whatever `DEFAULT_PRICING` happens to be: re-pricing a stored estimate with
-    today's rates would call a preview fresh that nobody ever computed.
+    Compared against *current* pricing and the current instant. An earlier
+    version substituted the pricing the stored preview was built from, which
+    meant a repricing could never stale anything -- precisely the case an
+    authorization has to catch. If the rates have moved, the stored estimate no
+    longer describes what a start would spend, so it is stale.
 
     Comparison, never deletion. The superseded preview stays on the record.
     """
     row = _draft_or_404(conn, actor_id=actor_id, draft_id=draft_id)
-    stored = _stored_pricing(conn, draft_id=draft_id, fingerprint=fingerprint)
-    if stored is None:
-        return False
-    inputs = _inputs_for(conn, row, pricing=DEFAULT_PRICING)
-    inputs["pricing"] = stored
-    return compute_fingerprint(inputs) == fingerprint
+    current = compute_fingerprint(
+        _inputs_for(conn, row, pricing=pricing, now=now or _utcnow())
+    )
+    return current == fingerprint
 
 
 # --------------------------------------------------------------------------
@@ -369,17 +452,17 @@ def _insert_ignoring_duplicates(conn, values: dict[str, Any]) -> None:
     conn.execute(statement)
 
 
-def _persist(
-    conn, *, draft_id: str, revision: int, preview: DraftPreview, created_at: dt.datetime
-) -> None:
-    values = {
+def _record_values(
+    *, draft_id: str, revision: int, computed: _Computed, created_at: dt.datetime
+) -> dict[str, Any]:
+    return {
         "id": str(uuid.uuid4()),
         "draft_id": draft_id,
         "draft_revision": revision,
-        "fingerprint": preview.fingerprint,
-        "low_cents": preview.low_cents,
-        "likely_cents": preview.likely_cents,
-        "high_cents": preview.high_cents,
+        "fingerprint": computed.fingerprint,
+        "low_cents": computed.low_cents,
+        "likely_cents": computed.likely_cents,
+        "high_cents": computed.high_cents,
         "stage_breakdown": [
             {
                 "key": stage.key,
@@ -390,23 +473,61 @@ def _persist(
                 "units": stage.units,
                 "unit": stage.unit,
                 "priced": stage.priced,
-                "assumptions": stage.assumptions,
+                "unpriced_reason": stage.unpriced_reason,
+                "drivers": stage.drivers,
+                # Internal evidence: the ceilings the bound came from.
+                "limits": stage.limits,
             }
-            for stage in preview.stages
+            for stage in computed.stages
         ],
-        # The stored record is internal: it carries the pricing identity the
-        # creator-facing assumptions deliberately omit, because freshness and
-        # audit both need to know which rates produced this estimate.
+        # The stored record is internal. It carries the pricing identity and
+        # the worker limits the creator-facing preview deliberately omits,
+        # because freshness and audit both need to know what produced this.
         "assumptions": {
-            "creator": preview.assumptions,
-            "pricing": preview.pricing_snapshot,
+            "creator": computed.assumptions,
+            "pricing": computed.inputs["pricing"],
+            "estimator": computed.inputs["estimator"],
         },
-        "unpriced_stages": preview.unpriced_stages,
-        "currency": preview.currency,
-        "budget_snapshot": preview.budget_snapshot,
+        "unpriced_stages": computed.unpriced,
+        "currency": CURRENCY,
+        "budget_snapshot": computed.inputs["budget_snapshot"],
         "created_at": created_at,
     }
+
+
+def _persist_and_read_winner(conn, values: dict[str, Any]):
+    """Insert unless this fingerprint is already stored, then read what won.
+
+    Returning the freshly built object instead of the stored row would hand a
+    creator a timestamp and totals that differ from the row a start will later
+    cite. The winner is immutable, so reading it back is the only way to be
+    sure what was authorized.
+    """
     _insert_ignoring_duplicates(conn, values)
+    row = conn.execute(
+        select(schema.draft_cost_previews).where(
+            schema.draft_cost_previews.c.draft_id == values["draft_id"],
+            schema.draft_cost_previews.c.fingerprint == values["fingerprint"],
+        )
+    ).first()
+    if row is None:
+        raise PreviewConflict("the stored cost preview could not be read back")
+    return row
+
+
+def _verify_winner(row, values: dict[str, Any]) -> None:
+    """The stored row and this estimate share a fingerprint, so they must agree.
+
+    A mismatch means the same inputs produced two different numbers. There is
+    no safe way to choose between them, so neither is returned.
+    """
+    for field_name in ("low_cents", "likely_cents", "high_cents", "unpriced_stages"):
+        stored = getattr(row, field_name)
+        computed = values[field_name]
+        if stored != computed:
+            raise PreviewConflict(
+                f"stored cost preview disagrees on {field_name}"
+            )
 
 
 # --------------------------------------------------------------------------
@@ -423,6 +544,92 @@ def _unpriced_problem() -> BriefProblem:
     )
 
 
+def _safe_budget(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """Budget as a creator sees it: status and limits, no row identifiers."""
+    reasons = {
+        "budget.monthly_exceeded": "This project has reached its monthly budget.",
+        "budget.item_overrun": (
+            "A previous video went over its limit and needs review before new "
+            "work starts."
+        ),
+        "channel.missing": "This project is not ready to produce yet.",
+    }
+    code = snapshot.get("reason_code")
+    safe: dict[str, Any] = {"blocked": bool(snapshot.get("blocked"))}
+    if code:
+        safe["reason"] = reasons.get(code, "New work cannot start right now.")
+    for key in ("monthly_limit_cents", "remaining_cents", "item_limit_cents"):
+        if key in snapshot:
+            safe[key] = snapshot[key]
+    return safe
+
+
+@dataclass(frozen=True)
+class _Computed:
+    """What one estimation pass produced, before anything is stored."""
+
+    stages: list[Any]
+    assumptions: dict[str, Any]
+    unpriced: list[str]
+    inputs: dict[str, Any]
+    fingerprint: str
+    low_cents: int
+    likely_cents: int
+    high_cents: int
+
+
+def _compute(conn, row, *, pricing: Pricing, now: dt.datetime) -> _Computed:
+    config = _resolve_config(conn, row)
+    brief = row.brief or {}
+    stages = estimate_stage_bounds(config, brief, pricing=pricing)
+    inputs = _inputs_for(conn, row, pricing=pricing, now=now)
+    return _Computed(
+        stages=stages,
+        assumptions=summarise_assumptions(config, brief, pricing=pricing),
+        unpriced=[stage.key for stage in stages if not stage.priced],
+        inputs=inputs,
+        fingerprint=compute_fingerprint(inputs),
+        low_cents=sum(stage.low_cents for stage in stages),
+        likely_cents=sum(stage.likely_cents for stage in stages),
+        high_cents=sum(stage.high_cents for stage in stages),
+    )
+
+
+def _from_stored(row) -> DraftPreview:
+    """Build the creator-facing preview from the row that actually won."""
+    created_at = row.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=dt.timezone.utc)
+    stored = row.assumptions or {}
+    return DraftPreview(
+        low_cents=row.low_cents,
+        likely_cents=row.likely_cents,
+        high_cents=row.high_cents,
+        stages=[
+            CreatorStage(
+                key=stage["key"],
+                label=stage["label"],
+                low_cents=stage["low_cents"],
+                likely_cents=stage["likely_cents"],
+                high_cents=stage["high_cents"],
+                units=stage["units"],
+                unit=stage["unit"],
+                priced=stage["priced"],
+                unpriced_reason=stage.get("unpriced_reason"),
+                drivers=stage.get("drivers") or {},
+            )
+            for stage in row.stage_breakdown
+        ],
+        assumptions=stored.get("creator") or {},
+        unpriced_stages=list(row.unpriced_stages or []),
+        currency=row.currency,
+        created_at=created_at.isoformat(),
+        fingerprint=row.fingerprint,
+        budget=_safe_budget(row.budget_snapshot or {}),
+        problems=[_unpriced_problem()] if row.unpriced_stages else [],
+    )
+
+
 def preview_draft(
     conn,
     *,
@@ -434,33 +641,17 @@ def preview_draft(
     """Estimate what this draft would cost to produce, and record the estimate.
 
     Read-only with respect to every paid seam. The only write is the preview
-    row itself.
+    row itself, and the object returned is always built from the stored row --
+    including on a replay, where the stored row is the one an earlier call
+    wrote.
     """
     row = _draft_or_404(conn, actor_id=actor_id, draft_id=draft_id)
-    config = _resolve_config(conn, row)
-    brief = row.brief or {}
-
-    stages = estimate_stage_bounds(config, brief, pricing=pricing)
-    unpriced = [stage.key for stage in stages if not stage.priced]
-    inputs = _inputs_for(conn, row, pricing=pricing)
-    moment = now or dt.datetime.now(dt.timezone.utc)
-
-    preview = DraftPreview(
-        low_cents=sum(stage.low_cents for stage in stages),
-        likely_cents=sum(stage.likely_cents for stage in stages),
-        high_cents=sum(stage.high_cents for stage in stages),
-        stages=stages,
-        assumptions=summarise_assumptions(config, brief, pricing=pricing),
-        unpriced_stages=unpriced,
-        currency=CURRENCY,
-        created_at=moment.isoformat(),
-        fingerprint=compute_fingerprint(inputs),
-        budget_snapshot=inputs["budget_snapshot"],
-        pricing_snapshot=inputs["pricing"],
-        problems=[_unpriced_problem()] if unpriced else [],
+    moment = now or _utcnow()
+    computed = _compute(conn, row, pricing=pricing, now=moment)
+    values = _record_values(
+        draft_id=draft_id, revision=row.revision,
+        computed=computed, created_at=moment,
     )
-    _persist(
-        conn, draft_id=draft_id, revision=row.revision,
-        preview=preview, created_at=moment,
-    )
-    return preview
+    winner = _persist_and_read_winner(conn, values)
+    _verify_winner(winner, values)
+    return _from_stored(winner)

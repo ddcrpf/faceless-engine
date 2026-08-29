@@ -28,7 +28,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from engine.llm import MODEL_PRICES, WEB_SEARCH_CENTS, estimate_tokens, token_cents
+from engine.llm import (
+    MODEL_CONTEXT_TOKENS,
+    MODEL_PRICES,
+    WEB_SEARCH_CENTS,
+    UnknownModelPrice,
+    estimate_tokens,
+    token_cents,
+)
 from engine.pipeline import MAX_ATTEMPTS
 from engine.profiles.config import EffectiveConfig
 
@@ -42,9 +49,16 @@ __all__ = [
     "StageEstimate",
     "VOICE_CENTS_PER_CHAR",
     "WEB_SEARCH_CENTS",
+    "ESTIMATOR_VERSION",
     "estimate_stage_bounds",
+    "limits_digest",
     "summarise_assumptions",
 ]
+
+#: Bumped whenever the shape of the estimate changes, independently of the
+#: rates. A different formula over identical prices is a different estimate, so
+#: it has to be able to stale a stored preview.
+ESTIMATOR_VERSION = "2026-08-29.3"
 
 # --------------------------------------------------------------------------
 # Prices, shared with the workers that charge them
@@ -68,7 +82,7 @@ ESTIMATE_MODEL = "claude-sonnet-4-6"
 
 #: Bumped whenever any rate above changes. The whole pricing content is
 #: fingerprinted, so this is a label rather than the identity.
-PRICING_VERSION = "2026-08-29.2"
+PRICING_VERSION = "2026-08-29.3"
 
 
 # --------------------------------------------------------------------------
@@ -123,6 +137,13 @@ _FALLBACK_PROMPT_CHARS = 2000
 
 #: Output characters assumed per planned shot.
 _CHARS_PER_PLANNED_SHOT = 200
+
+#: Characters per token for the scripts this product writes. Devanagari
+#: tokenizes far denser than Latin -- often one or two characters per token
+#: against roughly four for English -- so the Latin default would understate
+#: every Hindi and Hinglish estimate several times over. Used for the likely
+#: case only; the high bound prices input at the context window instead.
+SCRIPT_CHARS_PER_TOKEN = 2
 
 
 class UnboundedStage(Exception):
@@ -205,6 +226,7 @@ class Pricing:
             "model_prices": {
                 name: dict(rates) for name, rates in sorted(MODEL_PRICES.items())
             },
+            "model_context_tokens": dict(sorted(MODEL_CONTEXT_TOKENS.items())),
         }
 
 
@@ -220,11 +242,12 @@ DEFAULT_PRICING = Pricing(
 
 @dataclass(frozen=True)
 class StageEstimate:
-    """One production stage, in creator-facing terms.
+    """One production stage.
 
-    `assumptions` carries the cost drivers a creator can act on and the limits
-    the high bound came from. It never carries a model, provider, or renderer
-    identifier: those live in the pricing snapshot on the preview.
+    `drivers` is creator-facing: the choices and quantities a person can act
+    on. `limits` is internal: the worker ceilings and provider mechanics the
+    high bound was derived from. The two are kept apart because the second set
+    is evidence for an audit, not language for a product surface.
     """
 
     key: str
@@ -235,7 +258,36 @@ class StageEstimate:
     units: int
     unit: str
     priced: bool
-    assumptions: dict[str, Any] = field(default_factory=dict)
+    unpriced_reason: str | None = None
+    drivers: dict[str, Any] = field(default_factory=dict)
+    limits: dict[str, Any] = field(default_factory=dict)
+
+
+def limits_digest() -> dict[str, Any]:
+    """Every worker limit and catalog input the high bound depends on.
+
+    Fingerprinted, so raising a retry budget or an output ceiling stales a
+    stored preview instead of silently widening what a start may spend.
+    """
+    return {
+        "max_stage_attempts": MAX_STAGE_ATTEMPTS,
+        "max_continuations": _max_continuations(),
+        "factcheck_max_output_tokens": FACTCHECK_MAX_OUTPUT_TOKENS,
+        "default_max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
+        "fact_check_passes": FACT_CHECK_PASSES,
+        "revision_passes": REVISION_PASSES,
+        "chars_per_word": CHARS_PER_WORD,
+        "word_tolerance": WORD_TOLERANCE,
+        "words_per_minute_slow": WORDS_PER_MINUTE_SLOW,
+        "words_per_minute_typical": WORDS_PER_MINUTE_TYPICAL,
+        "script_chars_per_token": SCRIPT_CHARS_PER_TOKEN,
+    }
+
+
+def _max_continuations() -> int:
+    from engine.llm import AnthropicLLM
+
+    return AnthropicLLM.MAX_CONTINUATIONS
 
 
 # --------------------------------------------------------------------------
@@ -261,12 +313,6 @@ def _target_words(raw: Mapping[str, Any]) -> int:
 
 
 def _voice_speed(raw: Mapping[str, Any]) -> float:
-    """The narration speed multiplier, or zero when it is unusable.
-
-    Zero is returned rather than defaulted because a speed of zero or a
-    negative one implies unbounded narration length, and the caller must treat
-    that as unpriceable instead of quietly substituting 1.0.
-    """
     settings = (raw.get("voice") or {}).get("settings") or {}
     speed = _number(settings.get("speed"), 1.0)
     return speed if speed > 0 else 0.0
@@ -277,27 +323,18 @@ def _shots_per_minute(raw: Mapping[str, Any]) -> float:
 
 
 def _shot_count(duration_s: float, shots_per_minute: float) -> int:
-    """The number of images the recipe will actually generate.
-
-    Deliberately the same expression as `ken_burns.plan_shots`. Estimating with
-    a different rounding rule would quietly disagree with the bill by an image.
-    """
+    """Deliberately the same expression as `ken_burns.plan_shots`."""
     return max(1, round(duration_s / 60.0 * shots_per_minute))
 
 
 def _narration_seconds(words: int, *, wpm: float, speed: float) -> float:
-    """How long the narration runs, which is what the renderer measures."""
     if speed <= 0 or wpm <= 0:
         raise UnboundedStage("narration length has no ceiling")
     return words / wpm * 60.0 / speed
 
 
 def _search_ceiling(raw: Mapping[str, Any]) -> int:
-    """Total documented search budget across the fact-check tools.
-
-    A tool with no `max_uses` has no ceiling we can rely on, so the stage
-    becomes unpriceable rather than being estimated at whatever we guess.
-    """
+    """Total documented search budget across the fact-check tools."""
     tools = raw.get("factcheck_tools") or []
     total = 0
     for tool in tools:
@@ -321,8 +358,21 @@ def _brief_chars(brief: Mapping[str, Any]) -> int:
 
 
 # --------------------------------------------------------------------------
-# Stage assembly
+# Why a stage cannot be priced, in creator language
 # --------------------------------------------------------------------------
+
+UNBOUNDED_SCRIPT_REASON = (
+    "The finished script has no length limit yet, so the most this could cost "
+    "cannot be worked out in advance."
+)
+UNBOUNDED_NARRATION_REASON = (
+    "The number of images depends on how long the narration runs, and that has "
+    "no length limit yet."
+)
+NO_RATE_REASON = "There is no current price for this step."
+UNBOUNDED_SEARCH_REASON = (
+    "Fact-checking has no limit on how much research it may do."
+)
 
 
 def _cents(low: float, likely: float, high: float) -> tuple[int, int, int]:
@@ -330,69 +380,97 @@ def _cents(low: float, likely: float, high: float) -> tuple[int, int, int]:
     return math.floor(low), round(likely), math.ceil(high)
 
 
-def _unpriced(key: str, units: int, unit: str, assumptions: dict) -> StageEstimate:
+def _unpriced(
+    key: str, *, reason: str, units: int, unit: str,
+    drivers: dict | None = None, limits: dict | None = None,
+) -> StageEstimate:
     return StageEstimate(
         key=key, label=_STAGES[key].label,
         low_cents=0, likely_cents=0, high_cents=0,
-        units=units, unit=unit, priced=False, assumptions=assumptions,
+        units=units, unit=unit, priced=False, unpriced_reason=reason,
+        drivers=drivers or {}, limits=limits or {},
     )
 
 
 def _priced(
-    key: str, *, low: float, likely: float, high: float,
-    units: int, unit: str, assumptions: dict,
+    key: str, *, low: float, likely: float, high: float, units: int, unit: str,
+    drivers: dict | None = None, limits: dict | None = None,
 ) -> StageEstimate:
     low_c, likely_c, high_c = _cents(low, likely, high)
     return StageEstimate(
         key=key, label=_STAGES[key].label,
         low_cents=low_c, likely_cents=likely_c, high_cents=high_c,
-        units=units, unit=unit, priced=True, assumptions=assumptions,
+        units=units, unit=unit, priced=True, drivers=drivers or {},
+        limits=limits or {},
     )
 
 
-def _llm_stage(
+def _language_stage(
     key: str,
     *,
     pricing: Pricing,
-    input_tokens: int,
+    likely_input_tokens: int,
     likely_output_tokens: int,
     max_output_tokens: int,
     likely_calls: int,
     max_calls: int,
     searches: tuple[int, int, int] = (0, 0, 0),
-    extra: dict[str, Any] | None = None,
+    search_bounded: bool = True,
+    drivers: dict[str, Any] | None = None,
 ) -> StageEstimate:
-    """One language-model stage.
+    """A stage that calls the language model.
 
-    The high bound pays the provider's ceiling: `max_output_tokens` on every
-    one of `max_calls` calls. That is what the worker permits, so it is what a
-    creator's authorization has to cover.
+    The high bound prices every permitted call at the provider's own ceilings:
+    a full context window in, `max_output_tokens` out. That is the only pair of
+    numbers the provider actually enforces. Estimating the rendered prompt
+    instead would understate it, because the prompt carries few-shot examples
+    that are prior human-edited scripts of no fixed length, and because
+    characters-per-token is not a safe conversion for Devanagari.
+
+    Each continuation resends the previous assistant turn and its search
+    results, so input grows per call. Pricing every call at the context ceiling
+    is the conservative recurrence for that growth.
     """
-    assumptions = {
-        "input_tokens": input_tokens,
-        "likely_output_tokens": likely_output_tokens,
+    context = MODEL_CONTEXT_TOKENS.get(pricing.model)
+    limits = {
+        "input_tokens_ceiling": context,
         "max_output_tokens": max_output_tokens,
         "likely_calls": likely_calls,
         "max_calls": max_calls,
-        "max_attempts": MAX_STAGE_ATTEMPTS,
-        **(extra or {}),
+        "max_stage_attempts": MAX_STAGE_ATTEMPTS,
+        "searches": {"low": searches[0], "likely": searches[1], "high": searches[2]},
     }
-    if any(searches):
-        assumptions["web_searches"] = {
-            "low": searches[0], "likely": searches[1], "high": searches[2]
-        }
-    if not pricing.prices(key):
-        return _unpriced(key, max_calls, "calls", assumptions)
+    drivers = drivers or {}
 
-    likely_per_call = token_cents(pricing.model, input_tokens, likely_output_tokens)
-    ceiling_per_call = token_cents(pricing.model, input_tokens, max_output_tokens)
+    if not pricing.prices(key):
+        return _unpriced(key, reason=NO_RATE_REASON, units=max_calls, unit="calls",
+                         drivers=drivers, limits=limits)
+    if not search_bounded:
+        return _unpriced(key, reason=UNBOUNDED_SEARCH_REASON, units=max_calls,
+                         unit="calls", drivers=drivers, limits=limits)
+    if context is None:
+        # No published input ceiling for this model, so the input side of the
+        # bill has no ceiling either.
+        return _unpriced(key, reason=NO_RATE_REASON, units=max_calls, unit="calls",
+                         drivers=drivers, limits=limits)
+    try:
+        likely_per_call = token_cents(
+            pricing.model, likely_input_tokens, likely_output_tokens
+        )
+        ceiling_per_call = token_cents(pricing.model, context, max_output_tokens)
+    except UnknownModelPrice:
+        # A model nobody has priced cannot bound anything. Refusing to price is
+        # the answer; raising out of a preview is not.
+        return _unpriced(key, reason=NO_RATE_REASON, units=max_calls, unit="calls",
+                         drivers=drivers, limits=limits)
+
     rate = pricing.web_search_cents or 0.0
     return _priced(
         key,
         low=likely_per_call + searches[0] * rate,
         likely=likely_calls * likely_per_call + searches[1] * rate,
         high=max_calls * ceiling_per_call + searches[2] * rate,
-        units=max_calls, unit="calls", assumptions=assumptions,
+        units=max_calls, unit="calls", drivers=drivers, limits=limits,
     )
 
 
@@ -406,182 +484,137 @@ def estimate_stage_bounds(
 
     Pure: the same configuration and brief always produce the same list.
     """
-    from engine.llm import AnthropicLLM
-
     raw = _raw(config)
     brief = dict(brief or {})
 
     words = _target_words(raw)
-    low_words = max(1, math.floor(words * (1 - WORD_TOLERANCE)))
-    high_words = math.ceil(words * (1 + WORD_TOLERANCE))
     script_chars = words * CHARS_PER_WORD
     speed = _voice_speed(raw)
-    shots_per_minute = _shots_per_minute(raw)
-    continuations = AnthropicLLM.MAX_CONTINUATIONS
+    continuations = _max_continuations()
+
+    try:
+        search_ceiling = _search_ceiling(raw)
+        search_bounded = True
+    except UnboundedStage:
+        search_ceiling = 0
+        search_bounded = False
 
     estimates: list[StageEstimate] = []
 
-    # Writing. One pass normally; the ceiling is every retry of both the
-    # original and the revision, each allowed its full output budget.
-    script_in = estimate_tokens("x" * (_prompt_chars(raw, "script") + _brief_chars(brief)))
+    # Writing. One pass normally; the ceiling is every retry of the original
+    # and of the revision.
     estimates.append(
-        _llm_stage(
+        _language_stage(
             "script", pricing=pricing,
-            input_tokens=script_in,
-            likely_output_tokens=estimate_tokens("x" * (words * CHARS_PER_WORD)),
+            likely_input_tokens=estimate_tokens(
+                "x" * (_prompt_chars(raw, "script") + _brief_chars(brief)),
+                chars_per_token=SCRIPT_CHARS_PER_TOKEN,
+            ),
+            likely_output_tokens=estimate_tokens(
+                "x" * script_chars, chars_per_token=SCRIPT_CHARS_PER_TOKEN
+            ),
             max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
             likely_calls=1,
             max_calls=(1 + REVISION_PASSES) * MAX_STAGE_ATTEMPTS,
-            extra={"target_words": words, "revision_passes": REVISION_PASSES},
+            drivers={"target_words": words, "revisions_covered": REVISION_PASSES},
         )
     )
 
-    # Fact-checking. Runs once after writing and again after a revision. Each
-    # run may continue up to MAX_CONTINUATIONS times inside one call, and each
-    # attempt of the state may repeat the whole thing.
-    try:
-        search_ceiling = _search_ceiling(raw)
-        searches_bounded = True
-    except UnboundedStage:
-        search_ceiling = 0
-        searches_bounded = False
-
-    factcheck_in = estimate_tokens("x" * (_prompt_chars(raw, "factcheck") + script_chars))
-    factcheck_max_calls = FACT_CHECK_PASSES * MAX_STAGE_ATTEMPTS * continuations
-    factcheck_assumptions = {
-        "fact_check_passes": FACT_CHECK_PASSES,
-        "max_continuations": continuations,
-        "search_ceiling_known": searches_bounded,
-    }
-    if not searches_bounded:
-        estimates.append(
-            _unpriced(
-                "factcheck", factcheck_max_calls, "calls",
-                {
-                    "input_tokens": factcheck_in,
-                    "max_output_tokens": FACTCHECK_MAX_OUTPUT_TOKENS,
-                    "max_calls": factcheck_max_calls,
-                    "max_attempts": MAX_STAGE_ATTEMPTS,
-                    **factcheck_assumptions,
-                },
-            )
+    # Fact-checking runs after writing and again after a revision, and each run
+    # may continue up to the provider's pause limit inside a single call.
+    estimates.append(
+        _language_stage(
+            "factcheck", pricing=pricing,
+            likely_input_tokens=estimate_tokens(
+                "x" * (_prompt_chars(raw, "factcheck") + script_chars),
+                chars_per_token=SCRIPT_CHARS_PER_TOKEN,
+            ),
+            likely_output_tokens=estimate_tokens(
+                "x" * script_chars, chars_per_token=SCRIPT_CHARS_PER_TOKEN
+            ),
+            max_output_tokens=FACTCHECK_MAX_OUTPUT_TOKENS,
+            likely_calls=1,
+            max_calls=FACT_CHECK_PASSES * MAX_STAGE_ATTEMPTS * continuations,
+            searches=(
+                0,
+                search_ceiling // 2,
+                search_ceiling * continuations * FACT_CHECK_PASSES * MAX_STAGE_ATTEMPTS,
+            ),
+            search_bounded=search_bounded,
+            drivers={"research_allowance": search_ceiling if search_bounded else None},
         )
-    else:
-        estimates.append(
-            _llm_stage(
-                "factcheck", pricing=pricing,
-                input_tokens=factcheck_in,
-                likely_output_tokens=estimate_tokens("x" * script_chars),
-                max_output_tokens=FACTCHECK_MAX_OUTPUT_TOKENS,
-                likely_calls=1,
-                max_calls=factcheck_max_calls,
-                # The tool budget applies per request, and every continuation
-                # and every retry is a new request.
-                searches=(
-                    0,
-                    search_ceiling // 2,
-                    search_ceiling * continuations * FACT_CHECK_PASSES * MAX_STAGE_ATTEMPTS,
-                ),
-                extra=factcheck_assumptions,
-            )
-        )
+    )
 
-    # Narration. Billed per character of whatever gets written, and a revision
-    # means the whole script may be voiced twice.
-    voice_units = {
-        "characters": {
-            "low": low_words * CHARS_PER_WORD,
-            "likely": script_chars,
-            "high": high_words * CHARS_PER_WORD * (1 + REVISION_PASSES),
-        },
-        "chars_per_word": CHARS_PER_WORD,
-        "target_words": words,
-        "revision_passes": REVISION_PASSES,
-    }
-    if pricing.prices("voice"):
-        rate = pricing.voice_cents_per_char
-        estimates.append(
-            _priced(
-                "voice",
-                low=voice_units["characters"]["low"] * rate,
-                likely=voice_units["characters"]["likely"] * rate,
-                high=voice_units["characters"]["high"] * rate,
-                units=script_chars, unit="characters", assumptions=voice_units,
-            )
+    # Narration is billed per character of the script that actually gets
+    # written, and nothing bounds that: a reviewer may replace the script with
+    # any text at all through the Gate 2 edit, into an unbounded column.
+    voice_drivers = {"target_words": words, "narration_speed": speed}
+    estimates.append(
+        _unpriced(
+            "voice",
+            reason=NO_RATE_REASON if not pricing.prices("voice") else UNBOUNDED_SCRIPT_REASON,
+            units=script_chars, unit="characters", drivers=voice_drivers,
+            limits={"script_length_bounded": False},
         )
-    else:
-        estimates.append(_unpriced("voice", script_chars, "characters", voice_units))
+    )
 
-    # How long the narration runs decides how many images get bought. A speed
-    # that cannot produce a finite duration makes the shot count unbounded.
     try:
         likely_shots = _shot_count(
             _narration_seconds(words, wpm=WORDS_PER_MINUTE_TYPICAL, speed=speed),
-            shots_per_minute,
+            _shots_per_minute(raw),
         )
-        high_shots = _shot_count(
-            _narration_seconds(high_words, wpm=WORDS_PER_MINUTE_SLOW, speed=speed),
-            shots_per_minute,
+        narration_s = round(
+            _narration_seconds(words, wpm=WORDS_PER_MINUTE_TYPICAL, speed=speed), 1
         )
-        shots_bounded = True
     except UnboundedStage:
-        likely_shots = high_shots = 0
-        shots_bounded = False
+        likely_shots = 0
+        narration_s = None
 
-    shot_assumptions = {
-        "shots": {"likely": likely_shots, "high": high_shots},
-        "shots_per_minute": shots_per_minute,
-        "narration_speed": speed,
-        "shot_count_known": shots_bounded,
-    }
-
-    # Shot planning: one call over the finished script, retried like any stage.
-    shot_plan_in = estimate_tokens("x" * (_prompt_chars(raw, "shot_plan") + script_chars))
+    # Shot planning bills like any other language call.
     estimates.append(
-        _llm_stage(
+        _language_stage(
             "shot_plan", pricing=pricing,
-            input_tokens=shot_plan_in,
-            likely_output_tokens=estimate_tokens("x" * (likely_shots * _CHARS_PER_PLANNED_SHOT)),
+            likely_input_tokens=estimate_tokens(
+                "x" * (_prompt_chars(raw, "shot_plan") + script_chars),
+                chars_per_token=SCRIPT_CHARS_PER_TOKEN,
+            ),
+            likely_output_tokens=estimate_tokens(
+                "x" * (likely_shots * _CHARS_PER_PLANNED_SHOT),
+                chars_per_token=SCRIPT_CHARS_PER_TOKEN,
+            ),
             max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
             likely_calls=1,
             max_calls=MAX_STAGE_ATTEMPTS,
-            extra={"planned_shots": likely_shots},
+            drivers={"planned_shots": likely_shots},
         )
     )
 
-    # Images. A retry reuses what it already bought, but an image paid for and
-    # lost before it was stored is bought again, once per failed attempt.
-    image_assumptions = {
-        **shot_assumptions,
-        "lost_generation_allowance": MAX_STAGE_ATTEMPTS - 1,
-    }
-    if not shots_bounded or not pricing.prices("image"):
-        estimates.append(_unpriced("image", likely_shots, "images", image_assumptions))
-    else:
-        rate = pricing.image_cents_per_image
-        estimates.append(
-            _priced(
-                "image",
-                low=likely_shots * rate,
-                likely=likely_shots * rate,
-                high=(high_shots + MAX_STAGE_ATTEMPTS - 1) * rate,
-                units=likely_shots, unit="images", assumptions=image_assumptions,
-            )
+    # Images follow the same unbounded narration, so their count is unbounded.
+    estimates.append(
+        _unpriced(
+            "image",
+            reason=NO_RATE_REASON if not pricing.prices("image") else UNBOUNDED_NARRATION_REASON,
+            units=likely_shots, unit="images",
+            drivers={"planned_shots": likely_shots, "estimated_seconds": narration_s},
+            limits={"narration_length_bounded": False},
         )
+    )
 
     # Assembly runs locally, so it is genuinely free rather than unknown.
-    render_assumptions = {"passes": MAX_STAGE_ATTEMPTS}
     if pricing.prices("render"):
         estimates.append(
             _priced(
                 "render",
                 low=pricing.render_cents, likely=pricing.render_cents,
                 high=pricing.render_cents * MAX_STAGE_ATTEMPTS,
-                units=1, unit="renders", assumptions=render_assumptions,
+                units=1, unit="renders",
+                limits={"max_stage_attempts": MAX_STAGE_ATTEMPTS},
             )
         )
     else:
-        estimates.append(_unpriced("render", 1, "renders", render_assumptions))
+        estimates.append(
+            _unpriced("render", reason=NO_RATE_REASON, units=1, unit="renders")
+        )
 
     return estimates
 
@@ -594,8 +627,8 @@ def summarise_assumptions(
 ) -> dict[str, Any]:
     """The choices that drove the numbers, in the creator's terms.
 
-    No model, provider, or renderer identifier appears here: those belong to
-    the pricing snapshot, which is an internal record.
+    No model, provider, renderer, token ceiling, or retry mechanic appears
+    here. Those are internal evidence, kept on the persisted record.
     """
     raw = _raw(config)
     brief = dict(brief or {})
@@ -604,41 +637,26 @@ def summarise_assumptions(
     production = raw.get("production") or {}
 
     try:
-        shots = {
-            "likely": _shot_count(
-                _narration_seconds(words, wpm=WORDS_PER_MINUTE_TYPICAL, speed=speed),
-                _shots_per_minute(raw),
-            ),
-            "high": _shot_count(
-                _narration_seconds(
-                    math.ceil(words * (1 + WORD_TOLERANCE)),
-                    wpm=WORDS_PER_MINUTE_SLOW, speed=speed,
-                ),
-                _shots_per_minute(raw),
-            ),
-        }
         narration_s = round(
             _narration_seconds(words, wpm=WORDS_PER_MINUTE_TYPICAL, speed=speed), 1
         )
+        shots = _shot_count(narration_s, _shots_per_minute(raw))
     except UnboundedStage:
-        shots = {"likely": None, "high": None}
         narration_s = None
+        shots = None
 
     try:
-        search_ceiling: int | None = _search_ceiling(raw)
+        research_allowance: int | None = _search_ceiling(raw)
     except UnboundedStage:
-        search_ceiling = None
+        research_allowance = None
 
     return {
         "target_words": words,
         "estimated_narration_seconds": narration_s,
-        "shots": shots,
-        "chars_per_word": CHARS_PER_WORD,
-        "word_tolerance": WORD_TOLERANCE,
+        "planned_shots": shots,
         "narration_speed": speed,
-        "search_ceiling": search_ceiling,
-        "revision_passes": REVISION_PASSES,
-        "retries_per_stage": MAX_STAGE_ATTEMPTS,
+        "research_allowance": research_allowance,
+        "revisions_covered": REVISION_PASSES,
         "language_pack": brief.get("language_pack") or production.get("language_pack"),
         "recipe_key": brief.get("recipe_key") or production.get("recipe_key"),
         "pricing_version": pricing.version,

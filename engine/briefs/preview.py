@@ -9,8 +9,9 @@ properties matter more than precision:
     included, so the creator's own cost levers reach the estimate.
   * it goes stale honestly. Everything that could move the number or block the
     start is hashed into a fingerprint, including the full pricing content, and
-    a stored preview is judged fresh by comparing against the pricing it was
-    built from rather than today's.
+    a stored preview is judged fresh by recomputing that fingerprint against
+    current pricing and the current instant. If the rates or the world have
+    moved, the stored estimate no longer describes what a start would spend.
 
 Superseded previews are kept. A production start points at the preview that
 authorized it, so deleting an older fingerprint would erase the evidence for a
@@ -43,6 +44,7 @@ from engine.briefs.estimate import (
 )
 from engine.briefs.service import DraftNotFound
 from engine.briefs.validation import BriefProblem
+from engine.profiles.config import EffectiveConfig
 
 __all__ = [
     "CreatorStage",
@@ -354,8 +356,16 @@ def _resolve_config(conn, row):
     )
 
 
-def _inputs_for(conn, row, *, pricing: Pricing, now: dt.datetime) -> dict[str, Any]:
-    config = _resolve_config(conn, row)
+def _inputs_for(
+    conn, row, *, config: EffectiveConfig, pricing: Pricing, now: dt.datetime
+) -> dict[str, Any]:
+    """Freshness inputs over one already-resolved configuration.
+
+    The caller resolves; this never resolves again. Two resolutions in one
+    computation can straddle a concurrent profile change under READ COMMITTED,
+    leaving the estimate, the content hash, and the fingerprint describing
+    different configurations.
+    """
     return {
         "draft_revision": row.revision,
         "draft_status": row.status,
@@ -382,7 +392,10 @@ def fingerprint_inputs(
 ) -> dict[str, Any]:
     """Every input a preview's freshness has to track."""
     row = _draft_or_404(conn, actor_id=actor_id, draft_id=draft_id)
-    return _inputs_for(conn, row, pricing=pricing, now=now or _utcnow())
+    return _inputs_for(
+        conn, row, config=_resolve_config(conn, row),
+        pricing=pricing, now=now or _utcnow(),
+    )
 
 
 def compute_fingerprint(inputs: Mapping[str, Any]) -> str:
@@ -415,7 +428,10 @@ def is_fresh(
     """
     row = _draft_or_404(conn, actor_id=actor_id, draft_id=draft_id)
     current = compute_fingerprint(
-        _inputs_for(conn, row, pricing=pricing, now=now or _utcnow())
+        _inputs_for(
+            conn, row, config=_resolve_config(conn, row),
+            pricing=pricing, now=now or _utcnow(),
+        )
     )
     return current == fingerprint
 
@@ -515,19 +531,40 @@ def _persist_and_read_winner(conn, values: dict[str, Any]):
     return row
 
 
+#: Everything a fingerprint determines. `id` is generated per attempt and
+#: `created_at` belongs to whichever writer won, so those two are expected to
+#: differ on a replay; every other column is a function of the inputs and must
+#: match, or the stored row is not the estimate being shown.
+_DETERMINISTIC_COLUMNS = (
+    "draft_id",
+    "draft_revision",
+    "fingerprint",
+    "low_cents",
+    "likely_cents",
+    "high_cents",
+    "stage_breakdown",
+    "assumptions",
+    "unpriced_stages",
+    "currency",
+    "budget_snapshot",
+)
+
+
+def _canonical(value: Any) -> str:
+    """Order- and whitespace-independent form, for comparing stored JSON."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
 def _verify_winner(row, values: dict[str, Any]) -> None:
     """The stored row and this estimate share a fingerprint, so they must agree.
 
-    A mismatch means the same inputs produced two different numbers. There is
-    no safe way to choose between them, so neither is returned.
+    Compared across every deterministic column rather than the totals alone: a
+    row can carry the same numbers and a different breakdown, and a creator
+    would then be shown reasoning that was never stored.
     """
-    for field_name in ("low_cents", "likely_cents", "high_cents", "unpriced_stages"):
-        stored = getattr(row, field_name)
-        computed = values[field_name]
-        if stored != computed:
-            raise PreviewConflict(
-                f"stored cost preview disagrees on {field_name}"
-            )
+    for column in _DETERMINISTIC_COLUMNS:
+        if _canonical(getattr(row, column)) != _canonical(values[column]):
+            raise PreviewConflict(f"stored cost preview disagrees on {column}")
 
 
 # --------------------------------------------------------------------------
@@ -579,10 +616,12 @@ class _Computed:
 
 
 def _compute(conn, row, *, pricing: Pricing, now: dt.datetime) -> _Computed:
+    # One resolution, reused for the estimate, the assumptions, the content
+    # hash, and the fingerprint, so all four describe the same configuration.
     config = _resolve_config(conn, row)
     brief = row.brief or {}
     stages = estimate_stage_bounds(config, brief, pricing=pricing)
-    inputs = _inputs_for(conn, row, pricing=pricing, now=now)
+    inputs = _inputs_for(conn, row, config=config, pricing=pricing, now=now)
     return _Computed(
         stages=stages,
         assumptions=summarise_assumptions(config, brief, pricing=pricing),

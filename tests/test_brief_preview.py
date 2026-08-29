@@ -9,6 +9,7 @@ is quietly folded into a number the creator would then authorize.
 from __future__ import annotations
 
 import json
+import pathlib
 from pathlib import Path
 
 import pytest
@@ -439,8 +440,13 @@ def test_item_override_raises_the_estimate_through_the_real_resolver(tmp_db, com
     _set_override(tmp_db, complete_draft, {"prompts": {"target_words": 400}})
     overridden = _preview(tmp_db, complete_draft)
 
-    assert overridden.likely_cents > base.likely_cents
+    # Costs are all zero while the stages are unpriced, so the override proves
+    # itself through the quantities it drives and through the identity of the
+    # configuration that was resolved.
+    assert base.assumptions["target_words"] != 400
     assert overridden.assumptions["target_words"] == 400
+    assert overridden.assumptions["script_characters"] > base.assumptions["script_characters"]
+    assert overridden.fingerprint != base.fingerprint
 
 
 def test_item_override_of_music_changes_the_configuration_identity(tmp_db, complete_draft):
@@ -754,47 +760,6 @@ def test_images_are_unpriced_because_narration_length_is_unbounded(tmp_db, compl
     assert image.unpriced_reason
 
 
-def test_language_stages_price_input_at_the_provider_context_ceiling(tmp_db, complete_draft):
-    """Input tokens are bounded by the context window the provider enforces.
-
-    Estimating a rendered prompt with chars/4 is not a bound: the prompt
-    carries few-shot examples that are prior human-edited scripts, and Hindi
-    tokenizes far worse than four characters per token. The request is rejected
-    above the context window, so that window is the enforceable ceiling.
-    """
-    from engine.briefs import estimate
-    from engine.llm import MODEL_CONTEXT_TOKENS, token_cents
-
-    result = _preview(tmp_db, complete_draft)
-    script = _stored_stage(tmp_db, result.fingerprint, "script")
-
-    context = MODEL_CONTEXT_TOKENS[estimate.ESTIMATE_MODEL]
-    per_call = token_cents(estimate.ESTIMATE_MODEL, context, estimate.DEFAULT_MAX_OUTPUT_TOKENS)
-    assert script["limits"]["input_tokens_ceiling"] == context
-    assert script["high_cents"] >= per_call * script["limits"]["max_calls"]
-
-
-def test_continuation_input_growth_is_priced_at_the_ceiling_every_call(
-    tmp_db, complete_draft
-):
-    """Each continuation resends the previous assistant and search content.
-
-    Holding input constant across continuations understated the bound. Pricing
-    every continuation at the context ceiling is the conservative recurrence.
-    """
-    from engine.briefs import estimate
-    from engine.llm import MODEL_CONTEXT_TOKENS, token_cents
-
-    result = _preview(tmp_db, complete_draft)
-    factcheck = _stored_stage(tmp_db, result.fingerprint, "factcheck")
-
-    context = MODEL_CONTEXT_TOKENS[estimate.ESTIMATE_MODEL]
-    ceiling_call = token_cents(
-        estimate.ESTIMATE_MODEL, context, estimate.FACTCHECK_MAX_OUTPUT_TOKENS
-    )
-    assert factcheck["high_cents"] >= ceiling_call * factcheck["limits"]["max_calls"]
-
-
 def test_an_unknown_model_leaves_language_stages_unpriced_rather_than_raising(
     tmp_db, complete_draft
 ):
@@ -832,13 +797,20 @@ def test_a_draft_with_unbounded_stages_cannot_authorize_a_start(tmp_db, complete
     assert any(problem.code == "cost.unpriced_stage" for problem in result.problems)
 
 
-def test_a_longer_script_still_raises_the_likely_estimate(tmp_db, complete_draft):
-    """Priced ceilings do not move with the script, but the likely case does."""
+def test_a_longer_script_raises_the_quantities_a_creator_is_shown(
+    tmp_db, complete_draft
+):
+    """No cents move while the stages are unpriced, but the drivers must."""
     base = _preview(tmp_db, complete_draft)
     _set_override(tmp_db, complete_draft, {"prompts": {"target_words": 900}})
     longer = _preview(tmp_db, complete_draft)
 
-    assert longer.likely_cents > base.likely_cents
+    assert longer.assumptions["script_characters"] > base.assumptions["script_characters"]
+    assert (
+        longer.assumptions["estimated_narration_seconds"]
+        > base.assumptions["estimated_narration_seconds"]
+    )
+    assert longer.assumptions["planned_shots"] > base.assumptions["planned_shots"]
 
 
 # ---------------------------------------------------------------------------
@@ -923,9 +895,9 @@ def test_fingerprint_tracks_cost_driving_worker_limits(tmp_db, complete_draft):
     assert {
         "max_stage_attempts",
         "max_continuations",
-        "factcheck_max_output_tokens",
-        "default_max_output_tokens",
         "fact_check_passes",
+        "numeric_ranges",
+        "enforced_units",
     } <= set(limits)
 
     for key in limits:
@@ -1132,38 +1104,217 @@ def test_an_unpriced_preview_blocks_the_start_gate(tmp_db, complete_draft):
     assert "cost.unpriced_stage" in {p.code for p in validate_draft(context)}
 
 
-def test_hindi_estimates_do_not_use_the_latin_token_ratio(tmp_db, complete_draft):
-    """Devanagari tokenizes denser than Latin, so chars/4 understates it.
+def test_language_stages_are_unpriced_pending_enforced_boundaries(tmp_db, complete_draft):
+    """Pricing them needed a provider-cost model, and that model was wrong.
 
-    Only the likely case is affected -- the high bound prices input at the
-    context window -- but understating the likely number is still misleading.
+    The context catalog was not right for the active model, cache creation and
+    read tiers bill at rates the bound never covered, server-side search
+    iterations were not fully counted, and nothing enforces the retry and
+    revision counts the bound assumed. None of that is fixable by estimating
+    harder, so the stages report that they cannot be priced.
     """
+    result = _preview(tmp_db, complete_draft)
+    stages = {stage.key: stage for stage in result.stages}
+
+    for key in ("script", "factcheck", "shot_plan"):
+        assert stages[key].priced is False, key
+        assert stages[key].unpriced_reason, key
+        assert key in result.unpriced_stages
+
+
+def test_nothing_is_priced_from_a_provider_context_catalog():
+    """The catalog that produced the unsafe bound is gone, not just unused."""
+    from engine import llm as llm_mod
     from engine.briefs import estimate
-    from engine.llm import CHARS_PER_TOKEN, estimate_tokens
 
-    assert estimate.SCRIPT_CHARS_PER_TOKEN < CHARS_PER_TOKEN
-    text = "नमक का इतिहास " * 50
-    assert estimate_tokens(
-        text, chars_per_token=estimate.SCRIPT_CHARS_PER_TOKEN
-    ) > estimate_tokens(text)
-
-    inputs_key = _preview(tmp_db, complete_draft)
-    assert inputs_key.likely_cents >= 0
+    assert not hasattr(llm_mod, "MODEL_CONTEXT_TOKENS")
+    source = pathlib.Path(estimate.__file__).read_text()
+    assert "MODEL_CONTEXT_TOKENS" not in source
+    assert "input_tokens_ceiling" not in source
 
 
-def test_the_token_ratio_is_a_fingerprinted_estimator_input(tmp_db, complete_draft):
-    from engine.briefs.preview import compute_fingerprint, fingerprint_inputs
+def test_every_paid_stage_is_unpriced_so_no_draft_authorizes(tmp_db, complete_draft):
+    """Accepted fail-closed behaviour for this task, recorded so it is visible.
 
+    Task 8 introduces the enforced boundaries; only then may a stage price.
+    """
+    result = _preview(tmp_db, complete_draft)
+
+    paid = [stage for stage in result.stages if stage.key != "render"]
+    assert all(not stage.priced for stage in paid)
+    assert (result.low_cents, result.likely_cents, result.high_cents) == (0, 0, 0)
+    assert not result.authorizable
+    assert [problem.code for problem in result.problems] == ["cost.unpriced_stage"]
+
+
+# ---------------------------------------------------------------------------
+# Round 3 Important 1: replay verifies every deterministic field
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("draft_revision", 99),
+        ("stage_breakdown", [{"key": "tampered"}]),
+        ("assumptions", {"creator": {"target_words": 1}}),
+        ("unpriced_stages", ["voice"]),
+        ("currency", "EUR"),
+        ("budget_snapshot", {"blocked": False}),
+        ("likely_cents", 4321),
+    ],
+)
+def test_replay_rejects_any_deterministic_field_that_disagrees(
+    tmp_db, complete_draft, column, value
+):
+    """Totals alone were not enough.
+
+    Two estimates sharing a fingerprint must agree on everything the inputs
+    determine, or the stored row is not the estimate the creator is shown.
+    """
+    from engine import schema
+    from engine.briefs.preview import PreviewConflict, preview_draft
+
+    stored = _preview(tmp_db, complete_draft)
     with tmp_db.tx() as conn:
-        inputs = fingerprint_inputs(conn, actor_id="user-1", draft_id=complete_draft)
+        conn.execute(
+            schema.draft_cost_previews.update()
+            .where(schema.draft_cost_previews.c.fingerprint == stored.fingerprint)
+            .values(**{column: value})
+        )
 
-    limits = inputs["estimator"]["limits"]
-    assert "script_chars_per_token" in limits
-    moved = {
-        **inputs,
-        "estimator": {
-            **inputs["estimator"],
-            "limits": {**limits, "script_chars_per_token": 99},
-        },
-    }
-    assert compute_fingerprint(moved) != compute_fingerprint(inputs)
+    with tmp_db.tx() as conn, pytest.raises(PreviewConflict):
+        preview_draft(conn, actor_id="user-1", draft_id=complete_draft)
+
+
+def test_replay_ignores_the_generated_id_and_the_winning_timestamp(
+    tmp_db, complete_draft
+):
+    """Those two are expected to differ; everything else is not."""
+    from datetime import timedelta
+
+    first_at = _utcnow()
+    first = _preview(tmp_db, complete_draft, now=first_at)
+    replay = _preview(tmp_db, complete_draft, now=first_at + timedelta(hours=3))
+
+    assert replay.created_at == first.created_at
+    assert replay.fingerprint == first.fingerprint
+
+
+# ---------------------------------------------------------------------------
+# Round 3 Important 2: one coherent resolution per computation
+# ---------------------------------------------------------------------------
+
+
+def test_the_effective_configuration_is_resolved_once_per_preview(
+    tmp_db, complete_draft, monkeypatch
+):
+    """Resolving twice can straddle a concurrent profile change.
+
+    Under READ COMMITTED the second resolution may see a different layer stack,
+    so the estimate, the content hash, and the fingerprint would describe
+    different configurations.
+    """
+    from engine import profiles
+
+    calls = []
+    original = profiles.resolve_for_draft
+
+    def counting(conn, project_id, **kwargs):
+        calls.append(project_id)
+        return original(conn, project_id, **kwargs)
+
+    monkeypatch.setattr(profiles, "resolve_for_draft", counting)
+    _preview(tmp_db, complete_draft)
+
+    assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Round 3 Important 3: numeric input is bounded, never materialized
+# ---------------------------------------------------------------------------
+
+
+def test_an_absurd_word_count_neither_allocates_nor_hangs(tmp_db, complete_draft):
+    """A configured size must never become the length of a real string.
+
+    Building `"x" * (words * chars_per_word)` turned a number in configuration
+    into gigabytes of memory. This test previously killed the whole run.
+    """
+    import time
+
+    _set_override(tmp_db, complete_draft, {"prompts": {"target_words": 10**9}})
+
+    started = time.monotonic()
+    result = _preview(tmp_db, complete_draft)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5
+    assert not result.authorizable
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"prompts": {"target_words": -5}},
+        {"prompts": {"target_words": 10**12}},
+        {"visual": {"shots_per_minute": -1}},
+        {"visual": {"shots_per_minute": 10**9}},
+        {"voice": {"settings": {"speed": -2}}},
+        {"voice": {"settings": {"speed": 10**6}}},
+        {"prompts": {"target_words": "not a number"}},
+    ],
+)
+def test_out_of_range_configuration_produces_a_stable_result(
+    tmp_db, complete_draft, override
+):
+    """Malformed input is a reported condition, not a crash or a wild number."""
+    _set_override(tmp_db, complete_draft, override)
+
+    result = _preview(tmp_db, complete_draft)
+
+    assert result.low_cents <= result.likely_cents <= result.high_cents
+    assert not result.authorizable
+    assert result.assumptions["configuration_valid"] is False
+    for stage in result.stages:
+        assert stage.low_cents <= stage.likely_cents <= stage.high_cents
+
+
+def test_bounds_stay_ordered_for_every_accepted_configuration(tmp_db, complete_draft):
+    for override in (
+        {},
+        {"prompts": {"target_words": 1}},
+        {"prompts": {"target_words": 20_000}},
+        {"visual": {"shots_per_minute": 1}},
+        {"voice": {"settings": {"speed": 0.25}}},
+        {"voice": {"settings": {"speed": 4}}},
+    ):
+        _set_override(tmp_db, complete_draft, override)
+        result = _preview(tmp_db, complete_draft)
+        assert result.low_cents <= result.likely_cents <= result.high_cents, override
+        assert result.assumptions["configuration_valid"] is True, override
+
+
+# ---------------------------------------------------------------------------
+# Round 3 Minor
+# ---------------------------------------------------------------------------
+
+
+def test_estimate_tokens_is_arithmetic_and_ratio_sensitive():
+    """Replaces an assertion that only compared two calls to the same helper."""
+    from engine.llm import estimate_tokens
+
+    assert estimate_tokens("a" * 400) == 100
+    assert estimate_tokens("a" * 400, chars_per_token=2) == 200
+    assert estimate_tokens("a" * 400, chars_per_token=1) == 400
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("abc", chars_per_token=0) == 0
+
+
+def test_the_freshness_docstring_describes_current_behaviour():
+    """The module header still claimed the behaviour that was corrected away."""
+    from engine.briefs import preview
+
+    header = preview.__doc__.lower()
+    assert "rather than today" not in header
+    assert "current" in header

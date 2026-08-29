@@ -128,25 +128,12 @@ MODEL_PRICES: dict[str, dict[str, float]] = {
     "claude-sonnet-4-6": {"in": 300.0, "out": 1500.0},
 }
 
-#: Input tokens the provider will accept in one request, per model.
-#:
-#: This is the only enforceable ceiling on what a call can cost on the input
-#: side: the request is rejected above it, so it cannot be billed above it. Our
-#: own code caps output through `max_tokens` but caps nothing about the prompt,
-#: which carries few-shot examples that are prior human-edited scripts. A cost
-#: bound that estimated the rendered prompt instead would be a guess, and a
-#: guess is not an authorization ceiling.
-MODEL_CONTEXT_TOKENS: dict[str, int] = {
-    "claude-sonnet-4-6": 200_000,
-}
-
-#: Characters per token for Latin text, when estimating a prompt nobody has
-#: sent yet. Anthropic does not publish a tokenizer, and calling `count_tokens`
+#: Characters per token for Latin text, when sizing a prompt nobody has sent
+#: yet. Anthropic does not publish a tokenizer, and calling `count_tokens`
 #: would be a network request -- which a cost preview must never make.
 #:
-#: This is only ever used for the likely case. Authorization bounds price input
-#: at the model's context window instead, because no characters-per-token ratio
-#: is safe enough to bound a bill with.
+#: An approximation like this can describe a likely size. It cannot bound a
+#: bill, so nothing that authorizes spend may be derived from it.
 CHARS_PER_TOKEN = 4
 
 

@@ -130,7 +130,7 @@ export function CostPreviewPanel({ preview }: { preview: DraftPreview }) {
         <Box>
           <Divider sx={{ mb: 2 }} />
           <Typography variant="subtitle2" gutterBottom>
-            This project's budget
+            Monthly project budget ({currency})
           </Typography>
           <Typography variant="body2" color="text.secondary">
             {budget ?? 'No budget figure is available for this project.'}

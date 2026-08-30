@@ -1,10 +1,8 @@
 // Only choices the production backend can actually honour.
 //
-// The recipe library, the narrator, the caption treatment, and background music
-// have no alternatives behind them today: `draft-options` returns one recipe,
-// and narrator, captions, and music arrive as inherited summaries with no write
-// path on the draft. Each is stated rather than offered, so nothing here is a
-// control with nothing on the other side of it.
+// The recipe library, narrator, and caption treatment have no alternatives
+// behind them today. Music is the one closed video-level override this draft
+// can save: inherited, on, or off.
 
 import GraphicEqOutlined from '@mui/icons-material/GraphicEqOutlined'
 import MovieFilterOutlined from '@mui/icons-material/MovieFilterOutlined'
@@ -14,7 +12,10 @@ import {
   Card,
   CardContent,
   FormControlLabel,
+  FormLabel,
   MenuItem,
+  Radio,
+  RadioGroup,
   Stack,
   Switch,
   TextField,
@@ -47,12 +48,16 @@ export function RecipeStep({
   options,
   onBrief,
   onStream,
+  musicEnabled,
+  onMusic,
 }: {
   brief: DraftBrief
   streamKey: string | null
   options: DraftOptions
   onBrief: (change: Partial<DraftBrief>) => void
   onStream: (key: string) => void
+  musicEnabled: boolean | null
+  onMusic: (enabled: boolean | null) => void
 }) {
   const recipes = options.recipes ?? []
   const onlyRecipe = recipes.length === 1 ? recipes[0] : null
@@ -203,16 +208,38 @@ export function RecipeStep({
       </Stated>
 
       <Stated icon={<MusicNoteOutlined />} title="Music">
-        <Typography variant="body2" color="text.secondary">
-          {musicOn === undefined
-            ? 'Background music is inherited from the project.'
-            : musicOn
-              ? "Background music is on, inherited from the project's settings."
-              : "Background music is off, inherited from the project's settings."}
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          Changing it for one video is not something this workflow can save yet.
-        </Typography>
+        {options.music?.can_toggle ? (
+          <>
+            <FormLabel component="legend" sx={{ mt: 0.5 }}>
+              Background music for this video
+            </FormLabel>
+            <RadioGroup
+              row
+              value={musicEnabled === null ? 'inherit' : musicEnabled ? 'on' : 'off'}
+              onChange={event =>
+                onMusic(
+                  event.target.value === 'inherit' ? null : event.target.value === 'on',
+                )
+              }
+            >
+              <FormControlLabel
+                value="inherit"
+                control={<Radio />}
+                label={`Use project setting${musicOn === undefined ? '' : musicOn ? ' (on)' : ' (off)'}`}
+              />
+              <FormControlLabel value="on" control={<Radio />} label="On" />
+              <FormControlLabel value="off" control={<Radio />} label="Off" />
+            </RadioGroup>
+          </>
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            {musicOn === undefined
+              ? 'Background music is inherited from the project.'
+              : musicOn
+                ? "Background music is on, inherited from the project's settings."
+                : "Background music is off, inherited from the project's settings."}
+          </Typography>
+        )}
       </Stated>
     </Stack>
   )

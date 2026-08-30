@@ -381,8 +381,6 @@ export type ReferenceUse =
   | 'rights_review_required'
 export type ReferenceRights = 'creator_declared' | 'licensed' | 'public_domain'
 
-// The whole brief is replaced on every save, so a client patch must always
-// send the fields it wants preserved as well as the one it changed.
 export interface DraftBrief {
   core_idea?: string | null
   audience_outcome?: string | null
@@ -415,6 +413,7 @@ export interface ProductionDraft {
   stream_key: string | null
   brief: DraftBrief
   max_authorized_cost_cents: number | null
+  music_enabled: boolean | null
   created_at: string
   updated_at: string
   effective?: DraftEffective
@@ -423,8 +422,9 @@ export interface ProductionDraft {
 export interface DraftWriteBody {
   working_title?: string | null
   stream_key?: string | null
-  brief?: DraftBrief
+  brief?: DraftBrief | null
   max_authorized_cost_cents?: number | null
+  music_enabled?: boolean | null
 }
 
 export interface DraftUpdateBody extends DraftWriteBody {
@@ -436,9 +436,8 @@ export interface OptionEntry {
   label?: string
 }
 
-// Narrator, captions, and music arrive as inherited summaries: the backend has
-// no catalog behind them, so a selector here would be a control with nothing
-// on the other side of it.
+// Narrator and captions are inherited summaries. Music has one closed
+// video-level choice when `can_toggle` is true.
 export interface DraftOptions {
   language_packs: OptionEntry[]
   recipes: OptionEntry[]
@@ -475,8 +474,8 @@ export interface PreviewStage {
   drivers: Record<string, unknown>
 }
 
-// The project's monthly budget state, not the owned-channel experiment
-// authorization: the API exposes no remaining-campaign figure.
+// The project's monthly budget state. The owned-channel experiment is a
+// separate rupee authorization with its own endpoint and type below.
 export interface PreviewBudget {
   blocked: boolean
   reason?: string
@@ -516,6 +515,24 @@ export interface ReferenceResult {
   draft_revision: number
 }
 
+export interface InternalExperimentAuthorization {
+  applies: boolean
+  resets_monthly: false
+  total_authorization_inr: number
+  single_video_pause_inr: number
+  total_authorization_usd_cents: number
+  single_video_pause_usd_cents: number
+  experiment_spent_usd_cents?: number
+  experiment_remaining_usd_cents?: number
+  experiment_spent_inr?: number
+  experiment_remaining_inr?: number
+  conversion_basis: {
+    identifier: string
+    inr_per_usd: number
+    as_of: string
+  }
+}
+
 export interface AddReferenceBody {
   expected_revision: number
   source_kind: 'description' | 'url'
@@ -551,7 +568,21 @@ export interface ProductionDetail {
   }
   draft: { revision: number; source: string }
   incurred_cost_cents: number
+  authorization: {
+    maximum_cents: number | null
+    held: boolean
+    hold_kind: 'maximum_reached' | 'single_video_pause' | null
+  }
   attention_required: boolean
+}
+
+export interface AuthorizationAdjustment {
+  maximum_cents: number
+  previous_maximum_cents: number | null
+  single_video_pause_released: boolean
+  hold_cleared: boolean
+  project_item_limit_cents: number
+  above_project_item_limit: boolean
 }
 
 // --- Fetch helper ---
@@ -839,6 +870,14 @@ export const api = {
       `/api/drafts/${encodeURIComponent(draftId)}/references/upload`,
       withKey(operationKey, { method: 'POST', body: form }),
     ),
+  listReferences: (draftId: string) =>
+    apiFetch<{ references: DraftReference[] }>(
+      `/api/drafts/${encodeURIComponent(draftId)}/references`,
+    ),
+  internalExperiment: (draftId: string) =>
+    apiFetch<{ internal_experiment: InternalExperimentAuthorization }>(
+      `/api/drafts/${encodeURIComponent(draftId)}/internal-experiment`,
+    ),
   removeReference: (
     draftId: string,
     referenceId: string,
@@ -861,6 +900,18 @@ export const api = {
     apiFetch<StartResult>(`/api/draft-starts/${encodeURIComponent(operationKey)}`),
   production: (videoId: string) =>
     apiFetch<ProductionDetail>(`/api/productions/${encodeURIComponent(videoId)}`),
+  adjustProductionAuthorization: (
+    videoId: string,
+    body: { current_maximum_cents: number | null; new_maximum_cents: number },
+  ) =>
+    apiFetch<AuthorizationAdjustment>(
+      `/api/productions/${encodeURIComponent(videoId)}/authorization`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    ),
 
   // Assets
   asset: (videoId: string, kind: string) =>

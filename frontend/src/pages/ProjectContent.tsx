@@ -18,10 +18,11 @@ import {
   Typography,
 } from '@mui/material'
 import type { ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { money, productionStatus } from '../components/create/creatorText'
 import { ProjectWorkspaceShell } from '../components/project/ProjectWorkspaceShell'
+import { ProductionAuthorizationPanel } from '../components/create/ProductionAuthorizationPanel'
 import { api } from '../lib/api'
 import type { ProductionDetail, Project } from '../lib/api'
 
@@ -53,14 +54,19 @@ export default function ProjectContent() {
   useEffect(() => {
     if (projectId) void api.project(projectId).then(setProject).catch(() => setProjectFailed(true))
   }, [projectId])
-  useEffect(() => {
-    if (itemId) {
-      void api
-        .production(itemId)
-        .then(setProduction)
-        .catch(() => setProductionFailed(true))
+  const loadProduction = useCallback(async () => {
+    if (!itemId) return
+    try {
+      const next = await api.production(itemId)
+      setProduction(next)
+      setProductionFailed(false)
+    } catch {
+      setProductionFailed(true)
     }
   }, [itemId])
+  useEffect(() => {
+    void loadProduction()
+  }, [loadProduction])
 
   if (projectFailed) {
     return (
@@ -102,6 +108,10 @@ export default function ProjectContent() {
               </Alert>
             ) : null}
           </Stack>
+          <ProductionAuthorizationPanel
+            production={production}
+            onChanged={loadProduction}
+          />
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
             <Fact icon={<TimelineOutlined />} label="Stage">
               <Chip

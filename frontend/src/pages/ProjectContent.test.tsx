@@ -1,10 +1,16 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import ProjectContent from './ProjectContent'
 import { ApiError } from '../lib/api'
+import ProjectContent from './ProjectContent'
 
-const apiMock = vi.hoisted(() => ({ project: vi.fn(), production: vi.fn(), logout: vi.fn() }))
+const apiMock = vi.hoisted(() => ({
+  project: vi.fn(),
+  production: vi.fn(),
+  adjustProductionAuthorization: vi.fn(),
+  logout: vi.fn(),
+}))
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
   return { ...actual, api: apiMock }
@@ -46,6 +52,7 @@ describe('ProjectContent', () => {
       destination: { platform: 'youtube', account_id: 'UC-1', account_handle: '@salthistories', verified_at: '2026-08-02T00:00:00Z' },
       draft: { revision: 4, source: 'creator_brief' },
       incurred_cost_cents: 0,
+      authorization: { maximum_cents: 900, held: false, hold_kind: null },
       attention_required: false,
     })
     renderAt()
@@ -65,6 +72,7 @@ describe('ProjectContent', () => {
       destination: {},
       draft: { revision: 4, source: 'creator_brief' },
       incurred_cost_cents: 250,
+      authorization: { maximum_cents: 900, held: false, hold_kind: null },
       attention_required: true,
     })
     renderAt()
@@ -78,5 +86,40 @@ describe('ProjectContent', () => {
     renderAt()
 
     expect(await screen.findByText(/could not be opened/i)).toBeInTheDocument()
+  })
+
+  it('raises the maximum and releases the anomaly pause as one action', async () => {
+    apiMock.production.mockResolvedValue({
+      video_id: 'video-1',
+      title: 'भारत की पहली रेल',
+      status: 'writing',
+      destination: { platform: 'youtube', account_handle: '@salthistories' },
+      draft: { revision: 3, source: 'creator_brief' },
+      incurred_cost_cents: 850,
+      attention_required: true,
+      authorization: { maximum_cents: 900, held: true, hold_kind: 'single_video_pause' },
+    })
+    apiMock.adjustProductionAuthorization.mockResolvedValue({
+      maximum_cents: 1500,
+      previous_maximum_cents: 900,
+      single_video_pause_released: true,
+      hold_cleared: true,
+      project_item_limit_cents: 5000,
+      above_project_item_limit: false,
+    })
+    const user = userEvent.setup()
+    renderAt()
+
+    await user.clear(await screen.findByLabelText(/new maximum for this video/i))
+    await user.type(screen.getByLabelText(/new maximum for this video/i), '15')
+    await user.click(screen.getByRole('button', { name: /authorize more and continue/i }))
+
+    await waitFor(() =>
+      expect(apiMock.adjustProductionAuthorization).toHaveBeenCalledWith('video-1', {
+        current_maximum_cents: 900,
+        new_maximum_cents: 1500,
+      }),
+    )
+    expect(apiMock.production).toHaveBeenCalledTimes(2)
   })
 })

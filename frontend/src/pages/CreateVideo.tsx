@@ -13,19 +13,16 @@ import { IntentStep } from '../components/create/IntentStep'
 import { RecipeStep } from '../components/create/RecipeStep'
 import { ReferencesStep } from '../components/create/ReferencesStep'
 import { ReviewStartStep } from '../components/create/ReviewStartStep'
-import { operationKey } from '../components/create/creatorText'
 import { useCreateDraft } from '../components/create/useCreateDraft'
+import { useDraftResources } from '../components/create/useDraftResources'
 import { useStartProduction } from '../components/create/useStartProduction'
 import { ProjectWorkspaceShell } from '../components/project/ProjectWorkspaceShell'
 import { api } from '../lib/api'
 import type {
-  AddReferenceBody,
   DraftOptions,
   DraftPreview,
-  DraftReference,
   DraftValidation,
   Project,
-  ReferenceUse,
 } from '../lib/api'
 
 const STEPS = ['The idea', 'Recipe and language', 'References', 'Review and start'] as const
@@ -40,9 +37,6 @@ export default function CreateVideo() {
   const [preview, setPreview] = useState<DraftPreview | null>(null)
   const [checking, setChecking] = useState(false)
   const [estimating, setEstimating] = useState(false)
-  const [references, setReferences] = useState<DraftReference[]>([])
-  const [referenceBusy, setReferenceBusy] = useState(false)
-  const [referenceError, setReferenceError] = useState<string | null>(null)
   const [previewOutdated, setPreviewOutdated] = useState(false)
   const readiness = useRef<HTMLElement | null>(null)
   const focusAfterCheck = useRef(false)
@@ -50,6 +44,7 @@ export default function CreateVideo() {
 
   const state = useCreateDraft(projectId, draftId)
   const { draft, edits, edit, editBrief, setDraft } = state
+  const resources = useDraftResources(draft, setDraft)
 
   const start = useStartProduction(draft?.id, videoId =>
     navigate(`/p/${projectId}/content/${videoId}`),
@@ -124,63 +119,6 @@ export default function CreateVideo() {
       .finally(() => setEstimating(false))
   }, [draft, check])
 
-  const addReference = useCallback(
-    (body: Omit<AddReferenceBody, 'expected_revision'>) => {
-      if (!draft) return
-      setReferenceBusy(true)
-      setReferenceError(null)
-      void api
-        .addReference(draft.id, { ...body, expected_revision: draft.revision }, operationKey())
-        .then(result => {
-          setReferences(current => [...current, result.reference])
-          setDraft({ ...draft, revision: result.draft_revision })
-          setPreview(null)
-        })
-        .catch(() => setReferenceError('This reference could not be saved. Nothing was changed.'))
-        .finally(() => setReferenceBusy(false))
-    },
-    [draft, setDraft],
-  )
-
-  const uploadReference = useCallback(
-    (file: File, intendedUse: ReferenceUse) => {
-      if (!draft) return
-      const form = new FormData()
-      form.append('file', file)
-      form.append('expected_revision', String(draft.revision))
-      form.append('intended_use', intendedUse)
-      setReferenceBusy(true)
-      setReferenceError(null)
-      void api
-        .uploadReference(draft.id, form, operationKey())
-        .then(result => {
-          setReferences(current => [...current, result.reference])
-          setDraft({ ...draft, revision: result.draft_revision })
-          setPreview(null)
-        })
-        .catch(() => setReferenceError('This file could not be saved. Nothing was changed.'))
-        .finally(() => setReferenceBusy(false))
-    },
-    [draft, setDraft],
-  )
-
-  const removeReference = useCallback(
-    (reference: DraftReference) => {
-      if (!draft) return
-      setReferenceBusy(true)
-      void api
-        .removeReference(draft.id, reference.id, draft.revision, operationKey())
-        .then(result => {
-          setReferences(current => current.filter(item => item.id !== reference.id))
-          setDraft({ ...draft, revision: result.draft_revision })
-          setPreview(null)
-        })
-        .catch(() => setReferenceError('This reference could not be removed.'))
-        .finally(() => setReferenceBusy(false))
-    },
-    [draft, setDraft],
-  )
-
   if (state.loadError) {
     return (
       <Box sx={{ p: 6 }}>
@@ -237,16 +175,18 @@ export default function CreateVideo() {
             options={options}
             onBrief={editBrief}
             onStream={key => edit({ stream_key: key })}
+            musicEnabled={edits.music_enabled}
+            onMusic={enabled => edit({ music_enabled: enabled })}
           />
         ) : null}
         {step === 2 ? (
           <ReferencesStep
-            references={references}
-            busy={referenceBusy}
-            error={referenceError}
-            onAdd={addReference}
-            onUpload={uploadReference}
-            onRemove={removeReference}
+            references={resources.references}
+            busy={resources.busy}
+            error={resources.error}
+            onAdd={resources.add}
+            onUpload={resources.upload}
+            onRemove={resources.remove}
           />
         ) : null}
         {step === 3 ? (
@@ -263,6 +203,8 @@ export default function CreateVideo() {
             startPhase={start.phase}
             startMessage={start.message}
             startProblems={start.problems}
+            experiment={resources.experiment}
+            experimentUnavailable={resources.experimentUnavailable}
             onMaximum={cents => edit({ max_authorized_cost_cents: cents })}
             onCheck={() => check(true)}
             onEstimate={estimate}

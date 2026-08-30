@@ -1,7 +1,7 @@
 // References and the rights intent recorded with them.
 //
-// The API has no route that lists a draft's references, so this shows what was
-// added here and says so plainly rather than implying the brief has none.
+// Reloaded references and new additions share one truthful list. Every row is
+// the safe projection returned by the draft reference API.
 
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined'
 import UploadFileOutlined from '@mui/icons-material/UploadFileOutlined'
@@ -136,12 +136,11 @@ export function ReferencesStep({
 
       <Box>
         <Typography variant="subtitle1" gutterBottom>
-          Added in this session
+          Saved with this brief
         </Typography>
         {references.length === 0 ? (
           <Typography variant="body2" color="text.secondary">
-            Nothing added here yet. References saved earlier are kept with the brief, and they are
-            still checked before this video starts.
+            Nothing has been saved with this brief yet.
           </Typography>
         ) : (
           <Stack spacing={1.5}>

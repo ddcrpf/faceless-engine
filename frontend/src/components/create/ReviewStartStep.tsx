@@ -24,10 +24,12 @@ import type {
   DraftValidation,
   Project,
   ProductionDraft,
+  InternalExperimentAuthorization,
 } from '../../lib/api'
 import { CostPreviewPanel } from './CostPreviewPanel'
 import { ApprovalCard, DestinationCard, InheritedSettings } from './ReviewPanels'
 import { money } from './creatorText'
+import { ExperimentBudgetPanel } from './ExperimentBudgetPanel'
 
 function grouped(problems: BriefProblem[]): [string, BriefProblem[]][] {
   const groups = new Map<string, BriefProblem[]>()
@@ -51,6 +53,8 @@ export interface ReviewStartStepProps {
   startPhase: 'idle' | 'starting' | 'checking' | 'started'
   startMessage: string | null
   startProblems: BriefProblem[]
+  experiment: InternalExperimentAuthorization | null
+  experimentUnavailable: boolean
   onMaximum: (cents: number | null) => void
   onCheck: () => void
   onEstimate: () => void
@@ -71,6 +75,8 @@ export const ReviewStartStep = forwardRef<HTMLElement, ReviewStartStepProps>(
       startPhase,
       startMessage,
       startProblems,
+      experiment,
+      experimentUnavailable,
       onMaximum,
       onCheck,
       onEstimate,
@@ -157,6 +163,11 @@ export const ReviewStartStep = forwardRef<HTMLElement, ReviewStartStepProps>(
           ) : null}
           {preview ? <CostPreviewPanel preview={preview} /> : null}
         </Stack>
+
+        <ExperimentBudgetPanel
+          experiment={experiment}
+          unavailable={experimentUnavailable}
+        />
 
         <InheritedSettings draft={draft} />
         <ApprovalCard draft={draft} />

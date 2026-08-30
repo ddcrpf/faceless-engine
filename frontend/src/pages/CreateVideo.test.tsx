@@ -20,6 +20,8 @@ const apiMock = vi.hoisted(() => ({
   addReference: vi.fn(),
   removeReference: vi.fn(),
   uploadReference: vi.fn(),
+  listReferences: vi.fn(),
+  internalExperiment: vi.fn(),
   startDraft: vi.fn(),
   startOutcome: vi.fn(),
   logout: vi.fn(),
@@ -57,6 +59,7 @@ const draft = {
   stream_key: 'youtube_short',
   brief: { core_idea: 'भारत की पहली रेल', language_pack: 'hindi' },
   max_authorized_cost_cents: 900,
+  music_enabled: null,
   created_at: '2026-08-20T00:00:00Z',
   updated_at: '2026-08-20T00:00:00Z',
   effective: {
@@ -171,6 +174,26 @@ beforeEach(() => {
   )
   apiMock.validateDraft.mockResolvedValue({ startable: true, problems: [] })
   apiMock.previewDraft.mockResolvedValue(pricedPreview)
+  apiMock.listReferences.mockResolvedValue({ references: [] })
+  apiMock.internalExperiment.mockResolvedValue({
+    internal_experiment: {
+      applies: true,
+      resets_monthly: false,
+      total_authorization_inr: 3000,
+      single_video_pause_inr: 750,
+      total_authorization_usd_cents: 3409,
+      single_video_pause_usd_cents: 852,
+      experiment_spent_usd_cents: 601,
+      experiment_remaining_usd_cents: 2808,
+      experiment_spent_inr: 528.88,
+      experiment_remaining_inr: 2471.12,
+      conversion_basis: {
+        identifier: 'internal-validation-2026-08-29',
+        inr_per_usd: 88,
+        as_of: '2026-08-29',
+      },
+    },
+  })
 })
 
 describe('CreateVideo', () => {
@@ -185,8 +208,9 @@ describe('CreateVideo', () => {
     const [, body] = apiMock.updateDraft.mock.calls[0]
     expect(body.expected_revision).toBe(3)
     expect(body.brief.core_idea).toBe('भारत की पहली रेल।')
-    // A whole-brief replacement: fields the creator never touched must survive.
-    expect(body.brief.language_pack).toBe('hindi')
+    // Partial PATCH means fields the creator never touched are absent and the
+    // server preserves them.
+    expect(body.brief.language_pack).toBeUndefined()
     expect(apiMock.startDraft).not.toHaveBeenCalled()
   })
 
@@ -221,6 +245,48 @@ describe('CreateVideo', () => {
         ).toBe(true),
       { timeout: 3000 },
     )
+  })
+
+  it('retries a recoverable in-flight save without changing its body or key, then saves the newer edit', async () => {
+    const user = userEvent.setup()
+    let fail: () => void = () => {}
+    apiMock.updateDraft
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = () => reject(new TypeError('response lost'))
+          }),
+      )
+      .mockResolvedValueOnce({ ...draft, revision: 4 })
+      .mockResolvedValueOnce({ ...draft, revision: 5 })
+    renderAt()
+    const field = await screen.findByDisplayValue('भारत की पहली रेल')
+
+    await user.type(field, 'A')
+    await waitFor(() => expect(apiMock.updateDraft).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    fireEvent.change(field, { target: { value: 'भारत की पहली रेलAB' } })
+    fail()
+
+    await waitFor(() => expect(apiMock.updateDraft).toHaveBeenCalledTimes(3), { timeout: 4000 })
+    const [first, replay, later] = apiMock.updateDraft.mock.calls
+    expect(replay[1]).toEqual(first[1])
+    expect(replay[2]).toBe(first[2])
+    expect(later[1]).toEqual({ expected_revision: 4, brief: { core_idea: 'भारत की पहली रेलAB' } })
+    expect(later[2]).not.toBe(first[2])
+  })
+
+  it('patches only the brief field that changed', async () => {
+    const user = userEvent.setup()
+    renderAt()
+    await screen.findByDisplayValue('भारत की पहली रेल')
+
+    await user.type(screen.getByLabelText(/core idea/i), '।')
+
+    await waitFor(() => expect(apiMock.updateDraft).toHaveBeenCalled(), { timeout: 3000 })
+    expect(apiMock.updateDraft.mock.calls[0][1]).toEqual({
+      expected_revision: 3,
+      brief: { core_idea: 'भारत की पहली रेल।' },
+    })
   })
 
   it('reuses one mutation key when an autosave attempt is retried', async () => {
@@ -443,7 +509,7 @@ describe('CreateVideo', () => {
     expect(screen.queryByRole('combobox', { name: /recipe/i })).toBeNull()
   })
 
-  it('shows narrator and music as inherited summaries rather than selectors', async () => {
+  it('keeps narrator inherited and offers only the closed music choice', async () => {
     const user = userEvent.setup()
     renderAt()
     await goToStep(user, /^Recipe and language$/)
@@ -451,7 +517,24 @@ describe('CreateVideo', () => {
     expect(await screen.findByText('Narrator')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: /narrator/i })).toBeNull()
     expect(screen.queryByRole('checkbox', { name: /music/i })).toBeNull()
-    expect(screen.getByText(/Background music is on/i)).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /use project setting \(on\)/i })).toBeChecked()
+  })
+
+  it('saves a video-level music choice through the closed music field', async () => {
+    const user = userEvent.setup()
+    renderAt()
+    await goToStep(user, /^Recipe and language$/)
+    await waitFor(() => expect(apiMock.updateDraft).toHaveBeenCalled(), { timeout: 3000 })
+    apiMock.updateDraft.mockClear()
+
+    await user.click(await screen.findByRole('radio', { name: /^Off$/ }))
+
+    await waitFor(() => expect(apiMock.updateDraft).toHaveBeenCalled(), { timeout: 3000 })
+    const latestCall = apiMock.updateDraft.mock.calls[apiMock.updateDraft.mock.calls.length - 1]
+    expect(latestCall[1]).toEqual({
+      expected_revision: 4,
+      music_enabled: false,
+    })
   })
 
   it('adds a reference with its rights intent against the confirmed revision', async () => {
@@ -483,6 +566,47 @@ describe('CreateVideo', () => {
     expect(body.intended_use).toBe('inspiration_only')
     expect(await screen.findByText('https://example.org/archive')).toBeInTheDocument()
     expect(screen.getByText(/Needs a rights decision/i)).toBeInTheDocument()
+  })
+
+  it('reloads references already saved with the brief', async () => {
+    apiMock.listReferences.mockResolvedValue({
+      references: [
+        {
+          id: 'ref-saved',
+          source: { kind: 'url', value: 'https://example.org/saved-source' },
+          display_name: 'Saved archive',
+          media_type: null,
+          intended_use: 'inspiration_only',
+          rights_status: 'public_domain',
+          attribution: null,
+          restrictions: null,
+          may_publish: false,
+          rights_review_required: false,
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    renderAt()
+    await goToStep(user, /^References$/)
+
+    expect(await screen.findByText('Saved archive')).toBeInTheDocument()
+    expect(apiMock.listReferences).toHaveBeenCalledWith('draft-1')
+    expect(screen.getByText('Saved with this brief')).toBeInTheDocument()
+  })
+
+  it('shows the internal rupee experiment separately from the monthly dollar budget', async () => {
+    const user = userEvent.setup()
+    renderAt()
+    await goToStep(user, /^Review and start$/)
+    await user.click(await screen.findByRole('button', { name: /estimate the cost/i }))
+
+    const experiment = await screen.findByRole('region', {
+      name: /internal validation experiment/i,
+    })
+    expect(within(experiment).getByText(/₹2,471\.12 remaining/i)).toBeInTheDocument()
+    expect(within(experiment).getByText(/₹750.*single-video pause/i)).toBeInTheDocument()
+    expect(within(experiment).getByText(/does not reset monthly/i)).toBeInTheDocument()
+    expect(screen.getByText(/monthly project budget \(USD\)/i)).toBeInTheDocument()
   })
 
   it('keeps raw identifiers, endpoint paths, and provider names off the creator surface', async () => {

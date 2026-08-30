@@ -604,18 +604,50 @@ def test_validate_keeps_uploaded_reference_provenance(api, draft):
     }
 
 
-def test_preview_reports_unpriced_stages_rather_than_authorizing(api, draft):
-    """Task 5 fails closed on stages with no enforced ceiling.
+def test_preview_is_authorizable_once_every_stage_has_an_enforced_unit(api, draft):
+    """Enforcement, not relaxation, is why a preview can authorize now.
 
-    The API must carry that through. Presenting a total as authorizable here
-    would be an authorization the estimator explicitly refused to give.
+    This asserted the opposite while nothing bounded a stage's spend. The
+    property being protected was never "always refuse" -- it was "carry the
+    estimator's verdict through" -- and the companion test below still proves
+    that half.
     """
     response = api.post(f"/api/drafts/{draft}/preview")
 
     assert response.status_code == 200
     body = response.json()
+    assert body["unpriced_stages"] == []
+    assert body["authorizable"] is True
+    assert all(stage["priced"] for stage in body["stages"])
+    assert body["high_cents"] > 0
+
+
+def test_preview_reports_an_unpriced_stage_rather_than_authorizing(api, draft):
+    """Presenting a total as authorizable would grant what the estimator refused.
+
+    The unpriced state is induced through real project configuration -- a
+    fact-check tool with no documented usage ceiling puts the pass spend limit
+    out of reach -- because the route deliberately offers no way to pass
+    pricing in over HTTP.
+    """
+    from engine import db
+    from engine.profiles import store
+
+    with db.tx() as conn:
+        version = store.create_version(
+            conn, scope="project", scope_ref="project-1",
+            groups={"factcheck_tools": [
+                {"type": "web_search_20260209", "name": "web_search"}
+            ]},
+            note="unbounded research budget", created_by="dev-user",
+        )
+        profile = store.ensure_profile(conn, scope="project", scope_ref="project-1")
+        store.activate(conn, profile_id=profile, version_id=version)
+
+    body = api.post(f"/api/drafts/{draft}/preview").json()
+
+    assert "factcheck" in body["unpriced_stages"]
     assert body["authorizable"] is False
-    assert body["unpriced_stages"]
     for stage in body["stages"]:
         if not stage["priced"]:
             assert stage["unpriced_reason"]

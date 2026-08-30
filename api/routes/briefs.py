@@ -23,9 +23,9 @@ from sqlalchemy import desc, select
 from api.deps import CurrentUserDep, require_current_user
 from engine import budget as budget_mod
 from engine import profiles, schema
+from engine.briefs import experiment_budget, service
 from engine.briefs import options as options_mod
 from engine.briefs import preview as preview_mod
-from engine.briefs import service
 from engine.briefs.operations import (
     DraftImmutable,
     DraftNotFound,
@@ -398,6 +398,25 @@ def validate(user: CurrentUserDep, draft_id: str):
             for problem in problems
         ],
     }
+
+
+@router.get("/drafts/{draft_id}/internal-experiment")
+def internal_experiment(user: CurrentUserDep, draft_id: str):
+    """What remains of the internal experiment authorization for this draft.
+
+    Deliberately a separate contract from the cost preview's `budget`: that is
+    the project's monthly operational limit in the currency providers bill in,
+    and this is one total rupee authorization that does not reset with the
+    month. Sharing a field name between them is how a screen ends up showing
+    one figure where the other belongs.
+    """
+    with tx() as conn:
+        row = _draft_row_or_404(conn, actor_id=user.id, draft_id=draft_id)
+        return {
+            "internal_experiment": experiment_budget.experiment_projection(
+                conn, row.project_id
+            )
+        }
 
 
 @router.post("/drafts/{draft_id}/preview")

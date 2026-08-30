@@ -16,6 +16,7 @@ import { ReviewStartStep } from '../components/create/ReviewStartStep'
 import { useCreateDraft } from '../components/create/useCreateDraft'
 import { useDraftResources } from '../components/create/useDraftResources'
 import { useStartProduction } from '../components/create/useStartProduction'
+import { operationKey } from '../components/create/creatorText'
 import { ProjectWorkspaceShell } from '../components/project/ProjectWorkspaceShell'
 import { api } from '../lib/api'
 import type {
@@ -38,6 +39,8 @@ export default function CreateVideo() {
   const [checking, setChecking] = useState(false)
   const [estimating, setEstimating] = useState(false)
   const [previewOutdated, setPreviewOutdated] = useState(false)
+  const [lifecycleBusy, setLifecycleBusy] = useState(false)
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null)
   const readiness = useRef<HTMLElement | null>(null)
   const focusAfterCheck = useRef(false)
   const checkedRevision = useRef<number | null>(null)
@@ -119,6 +122,34 @@ export default function CreateVideo() {
       .finally(() => setEstimating(false))
   }, [draft, check])
 
+  async function duplicateDraft() {
+    if (!draft || !projectId) return
+    setLifecycleBusy(true)
+    setLifecycleError(null)
+    try {
+      const duplicate = await api.duplicateDraft(draft.id, operationKey())
+      navigate(`/p/${projectId}/drafts/${duplicate.id}`)
+    } catch {
+      setLifecycleError('This draft could not be duplicated. Nothing was changed.')
+    } finally {
+      setLifecycleBusy(false)
+    }
+  }
+
+  async function archiveDraft() {
+    if (!draft || !projectId) return
+    setLifecycleBusy(true)
+    setLifecycleError(null)
+    try {
+      await api.archiveDraft(draft.id, draft.revision, operationKey())
+      navigate(`/p/${projectId}/composer`)
+    } catch {
+      setLifecycleError('This draft could not be archived. Nothing was changed.')
+    } finally {
+      setLifecycleBusy(false)
+    }
+  }
+
   if (state.loadError) {
     return (
       <Box sx={{ p: 6 }}>
@@ -144,9 +175,28 @@ export default function CreateVideo() {
           <Typography variant="body2" color="text.secondary">
             {state.saving ? 'Saving your changes' : 'Your changes are saved as you work'}
           </Typography>
+          <Stack direction="row" spacing={1}>
+            <Button
+              variant="outlined"
+              size="small"
+              disabled={lifecycleBusy || state.saving}
+              onClick={() => void duplicateDraft()}
+            >
+              Duplicate this draft
+            </Button>
+            <Button
+              color="inherit"
+              size="small"
+              disabled={lifecycleBusy || state.saving}
+              onClick={() => void archiveDraft()}
+            >
+              Archive this draft
+            </Button>
+          </Stack>
         </Stack>
 
         {state.saveError ? <Alert severity="warning">{state.saveError}</Alert> : null}
+        {lifecycleError ? <Alert severity="warning">{lifecycleError}</Alert> : null}
 
         <Stepper nonLinear activeStep={step} sx={{ flexWrap: 'wrap', rowGap: 1 }}>
           {STEPS.map((label, index) => (
@@ -198,6 +248,7 @@ export default function CreateVideo() {
             preview={preview}
             previewOutdated={previewOutdated}
             maximumCostCents={edits.max_authorized_cost_cents}
+            saving={state.saving}
             checking={checking}
             estimating={estimating}
             startPhase={start.phase}

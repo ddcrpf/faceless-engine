@@ -14,6 +14,8 @@ const apiMock = vi.hoisted(() => ({
   createDraft: vi.fn(),
   readDraft: vi.fn(),
   updateDraft: vi.fn(),
+  archiveDraft: vi.fn(),
+  duplicateDraft: vi.fn(),
   draftOptions: vi.fn(),
   validateDraft: vi.fn(),
   previewDraft: vi.fn(),
@@ -153,6 +155,7 @@ function renderAt(path = '/p/project-1/drafts/draft-1') {
         <Route path="/p/:projectId/create" element={<CreateVideo />} />
         <Route path="/p/:projectId/drafts/:draftId" element={<CreateVideo />} />
         <Route path="/p/:projectId/content/:itemId" element={<div>Production opened</div>} />
+        <Route path="/p/:projectId/composer" element={<div>Brief list</div>} />
       </Routes>
     </MemoryRouter>,
   )
@@ -197,6 +200,60 @@ beforeEach(() => {
 })
 
 describe('CreateVideo', () => {
+  it('duplicates a draft through the lifecycle route', async () => {
+    apiMock.duplicateDraft.mockResolvedValue({ ...draft, id: 'draft-2', revision: 1 })
+    const user = userEvent.setup()
+    renderAt()
+    await screen.findByDisplayValue('भारत की पहली रेल')
+
+    await user.click(screen.getByRole('button', { name: /duplicate this draft/i }))
+    await waitFor(() => expect(apiMock.duplicateDraft).toHaveBeenCalledWith('draft-1', expect.any(String)))
+  })
+
+  it('archives a draft through the lifecycle route', async () => {
+    apiMock.archiveDraft.mockResolvedValue({ ...draft, status: 'archived', revision: 4 })
+    const user = userEvent.setup()
+    renderAt()
+    await screen.findByDisplayValue('भारत की पहली रेल')
+    await user.click(screen.getByRole('button', { name: /archive this draft/i }))
+    await waitFor(() =>
+      expect(apiMock.archiveDraft).toHaveBeenCalledWith('draft-1', 3, expect.any(String)),
+    )
+    expect(await screen.findByText('Brief list')).toBeInTheDocument()
+  })
+
+  it('records the only enabled destination on a new draft', async () => {
+    apiMock.readDraft.mockResolvedValue({ ...draft, stream_key: null })
+    const user = userEvent.setup()
+    renderAt()
+
+    await goToStep(user, /^Recipe and language$/)
+
+    await waitFor(
+      () =>
+        expect(
+          apiMock.updateDraft.mock.calls.some(
+            call => call[1].stream_key === 'youtube_short',
+          ),
+        ).toBe(true),
+      { timeout: 3000 },
+    )
+  })
+
+  it('does not start while a newer draft edit is still queued for saving', async () => {
+    const user = userEvent.setup()
+    renderAt()
+    await goToStep(user, /^Review and start$/)
+    await user.click(await screen.findByRole('button', { name: /estimate the cost/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /start production/i })).toBeEnabled())
+
+    await goToStep(user, /^The idea$/)
+    await user.type(screen.getByLabelText(/core idea/i), '।')
+    await goToStep(user, /^Review and start$/)
+
+    expect(screen.getByRole('button', { name: /start production/i })).toBeDisabled()
+  })
+
   it('autosaves Hindi intent against the confirmed revision without starting production', async () => {
     const user = userEvent.setup()
     renderAt()

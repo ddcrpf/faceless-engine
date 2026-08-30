@@ -165,6 +165,7 @@ export function useCreateDraft(projectId: string | undefined, draftId: string | 
 
   const edit = useCallback(
     (change: Partial<DraftEdits>) => {
+      setSaving(true)
       setEdits(current => {
         if (!current) return current
         const next = { ...current, ...change }
@@ -180,6 +181,7 @@ export function useCreateDraft(projectId: string | undefined, draftId: string | 
 
   const editBrief = useCallback(
     (change: Partial<DraftBrief>) => {
+      setSaving(true)
       setEdits(current => {
         if (!current) return current
         const next = { ...current, brief: { ...current.brief, ...change } }

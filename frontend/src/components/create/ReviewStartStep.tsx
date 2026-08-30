@@ -48,6 +48,7 @@ export interface ReviewStartStepProps {
   preview: DraftPreview | null
   previewOutdated: boolean
   maximumCostCents: number | null
+  saving: boolean
   checking: boolean
   estimating: boolean
   startPhase: 'idle' | 'starting' | 'checking' | 'started'
@@ -70,6 +71,7 @@ export const ReviewStartStep = forwardRef<HTMLElement, ReviewStartStepProps>(
       preview,
       previewOutdated,
       maximumCostCents,
+      saving,
       checking,
       estimating,
       startPhase,
@@ -89,6 +91,7 @@ export const ReviewStartStep = forwardRef<HTMLElement, ReviewStartStepProps>(
       validation?.startable === true &&
       preview?.authorizable === true &&
       maximumCostCents !== null &&
+      !saving &&
       startPhase === 'idle'
 
     return (
@@ -120,7 +123,7 @@ export const ReviewStartStep = forwardRef<HTMLElement, ReviewStartStepProps>(
               <Typography variant="h6">
                 {validation?.startable ? 'Ready to start' : 'Still to prepare'}
               </Typography>
-              <Button variant="outlined" onClick={onCheck} disabled={checking}>
+              <Button variant="outlined" onClick={onCheck} disabled={checking || saving}>
                 Check this brief
               </Button>
             </Stack>
@@ -151,7 +154,7 @@ export const ReviewStartStep = forwardRef<HTMLElement, ReviewStartStepProps>(
         </Paper>
 
         <Stack spacing={1.5}>
-          <Button variant="outlined" onClick={onEstimate} disabled={estimating} sx={{ alignSelf: 'flex-start' }}>
+          <Button variant="outlined" onClick={onEstimate} disabled={estimating || saving} sx={{ alignSelf: 'flex-start' }}>
             Estimate the cost
           </Button>
           {estimating ? <LinearProgress aria-label="Estimating the cost" /> : null}

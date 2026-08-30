@@ -62,6 +62,7 @@ export function RecipeStep({
   const recipes = options.recipes ?? []
   const onlyRecipe = recipes.length === 1 ? recipes[0] : null
   const streams = options.streams ?? []
+  const onlyStream = streams.length === 1 ? streams[0] : null
   const presentations = options.captions?.script_presentations ?? []
   const musicOn = options.music?.enabled
 
@@ -70,6 +71,10 @@ export function RecipeStep({
   useEffect(() => {
     if (onlyRecipe && brief.recipe_key !== onlyRecipe.key) onBrief({ recipe_key: onlyRecipe.key })
   }, [onlyRecipe, brief.recipe_key, onBrief])
+
+  useEffect(() => {
+    if (onlyStream && streamKey !== onlyStream.key) onStream(onlyStream.key)
+  }, [onlyStream, streamKey, onStream])
 
   return (
     <Stack spacing={3}>

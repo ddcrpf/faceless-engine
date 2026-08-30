@@ -1,9 +1,14 @@
-// One start operation key per draft, held through timeouts and lost responses.
+// One start operation key per draft, held for exactly as long as the outcome
+// is unknown.
 //
-// A lost response is not a failed start. When the outcome is unknown the flow
-// polls that one key until the server can answer, because creating a second
-// production is never the recovery. The key is only retired once a production
-// exists, so every retry the creator makes replays the same attempt.
+// A lost response is not a failed start. While the outcome is uncertain -- a
+// transport failure, a 5xx, or an accepted-but-unfinished start -- the flow
+// polls that one key, because creating a second production is never the
+// recovery. Once the server gives a determinate answer the key is retired,
+// including when the answer is a refusal: the brief is then corrected, its
+// revision moves, and replaying the spent key would fail the server's
+// request-hash check and be reported to the creator as a production that
+// already started.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api } from '../../lib/api'
@@ -42,6 +47,12 @@ export function useStartProduction(
     alive.current = false
   }, [])
 
+  // Retiring the key is what makes the next Start a new attempt rather than a
+  // replay of a spent one.
+  const release = useCallback(() => {
+    key.current = null
+  }, [])
+
   const settle = useCallback(
     (result: StartResult) => {
       if (result.outcome === 'started' && result.video_id) {
@@ -70,6 +81,7 @@ export function useStartProduction(
       .catch(reason => {
         if (!alive.current) return
         if (reason instanceof ApiError && reason.category === 'try_again_safely') {
+          release()
           setState({
             phase: 'idle',
             problems: [],
@@ -79,6 +91,7 @@ export function useStartProduction(
           return
         }
         if (reason instanceof ApiError && reason.status === 404) {
+          release()
           setState({
             phase: 'idle',
             problems: [],
@@ -89,7 +102,7 @@ export function useStartProduction(
         }
         setTimeout(poll, POLL_INTERVAL_MS)
       })
-  }, [settle])
+  }, [release, settle])
 
   const checking = useCallback(() => {
     setState({
@@ -122,6 +135,7 @@ export function useStartProduction(
           return
         }
         if (reason.latestRevision !== undefined) {
+          release()
           setState({
             phase: 'idle',
             problems: [],
@@ -134,6 +148,9 @@ export function useStartProduction(
           checking()
           return
         }
+        // Every remaining answer is a determinate 4xx: the server decided, and
+        // nothing was recorded that a replay could return.
+        release()
         setState({
           phase: 'idle',
           problems: reason.problems,
@@ -146,7 +163,7 @@ export function useStartProduction(
         })
       }
     },
-    [checking, draftId, settle],
+    [checking, draftId, release, settle],
   )
 
   const clearConflict = useCallback(

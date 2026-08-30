@@ -105,9 +105,19 @@ export function useCreateDraft(projectId: string | undefined, draftId: string | 
         },
         attemptKey.current,
       )
-      pending.current = null
       attemptKey.current = null
+      latest.current = saved
       setDraft(saved)
+      // Only the edit that was actually saved is settled. An edit made while
+      // this request was open is newer than what the server now holds, so it
+      // stays pending and goes out immediately rather than waiting for the
+      // next keystroke that may never come.
+      if (pending.current === target) {
+        pending.current = null
+      } else {
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = setTimeout(() => void flush(), 0)
+      }
     } catch (reason) {
       if (reason instanceof ApiError && reason.latestRevision !== undefined) {
         setConflict({ latestRevision: reason.latestRevision })

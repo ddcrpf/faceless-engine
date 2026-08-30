@@ -2,7 +2,7 @@
 // unpriced preview, a revision conflict, an uncertain start, and a draft whose
 // project has no usable connection -- not from the components under test.
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -190,6 +190,39 @@ describe('CreateVideo', () => {
     expect(apiMock.startDraft).not.toHaveBeenCalled()
   })
 
+  it('keeps an edit typed while an earlier save is still in flight', async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => {}
+    apiMock.updateDraft
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            release = () => resolve({ ...draft, revision: 4 })
+          }),
+      )
+      .mockImplementation((_id: string, body: { expected_revision: number }) =>
+        Promise.resolve({ ...draft, revision: body.expected_revision + 1 }),
+      )
+    renderAt()
+    const field = await screen.findByDisplayValue('भारत की पहली रेल')
+
+    await user.type(field, 'A')
+    await waitFor(() => expect(apiMock.updateDraft).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    // Typed while the first save is still open, then the first save lands.
+    fireEvent.change(field, { target: { value: 'भारत की पहली रेलAB' } })
+    release()
+
+    await waitFor(
+      () =>
+        expect(
+          apiMock.updateDraft.mock.calls.some(
+            call => call[1].brief.core_idea === 'भारत की पहली रेलAB',
+          ),
+        ).toBe(true),
+      { timeout: 3000 },
+    )
+  })
+
   it('reuses one mutation key when an autosave attempt is retried', async () => {
     const user = userEvent.setup()
     apiMock.updateDraft
@@ -314,7 +347,7 @@ describe('CreateVideo', () => {
     expect(polled[0]).toBe(apiMock.startDraft.mock.calls[0][2])
   })
 
-  it('keeps the same start operation key when a start is retried after a lost response', async () => {
+  it('releases the start key once the server confirms nothing started', async () => {
     const user = userEvent.setup()
     apiMock.startDraft.mockRejectedValueOnce(new TypeError('network down'))
     apiMock.startOutcome.mockRejectedValue(new ApiError(409, '409: retry', { category: 'try_again_safely' }))
@@ -332,7 +365,50 @@ describe('CreateVideo', () => {
     await waitFor(() => expect(screen.getByText('Production opened')).toBeInTheDocument())
     const keys = apiMock.startDraft.mock.calls.map(call => call[2])
     expect(keys.length).toBe(2)
-    expect(keys[1]).toBe(keys[0])
+    // The lost response was polled under the first key; once the server said
+    // nothing started, that key is spent and the next attempt is a new one.
+    expect(apiMock.startOutcome.mock.calls[0][0]).toBe(keys[0])
+    expect(keys[1]).not.toBe(keys[0])
+  })
+
+  it('starts under a fresh key after a determinate refusal, rather than replaying the refused one', async () => {
+    const user = userEvent.setup()
+    apiMock.startDraft.mockRejectedValueOnce(
+      new ApiError(422, '422: refused', {
+        category: 'fix_the_brief',
+        problems: [
+          {
+            code: 'brief.intent_required',
+            field: 'core_idea',
+            message: 'Add an idea or an existing script before starting.',
+            recovery: 'Describe the video',
+          },
+        ],
+      }),
+    )
+    renderAt()
+    await goToStep(user, /^Review and start$/)
+    await user.click(await screen.findByRole('button', { name: /estimate the cost/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /start production/i })).toBeEnabled())
+
+    await user.click(screen.getByRole('button', { name: /start production/i }))
+    expect(
+      await screen.findByText('Add an idea or an existing script before starting.'),
+    ).toBeInTheDocument()
+
+    apiMock.startDraft.mockResolvedValue({
+      outcome: 'started',
+      status: 'queued_for_writing',
+      video_id: 'video-1',
+    })
+    await user.click(screen.getByRole('button', { name: /start production/i }))
+
+    await waitFor(() => expect(screen.getByText('Production opened')).toBeInTheDocument())
+    const keys = apiMock.startDraft.mock.calls.map(call => call[2])
+    expect(keys.length).toBe(2)
+    // The refusal was determinate: nothing was recorded under the first key, and
+    // replaying it against a bumped revision is what fakes an "already started".
+    expect(keys[1]).not.toBe(keys[0])
   })
 
   it('reports a draft whose project has no usable connection without offering to raise it here', async () => {

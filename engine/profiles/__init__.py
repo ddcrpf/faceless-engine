@@ -220,6 +220,7 @@ def resolve(video_id: str) -> EffectiveConfig:
                 schema.videos.c.channel_id,
                 schema.videos.c.profile_override,
                 schema.videos.c.effective_config_id,
+                schema.videos.c.stream_key,
             )
             .where(schema.videos.c.id == video_id)
         ).first()
@@ -228,7 +229,12 @@ def resolve(video_id: str) -> EffectiveConfig:
         project_id = _project_of(conn, row.channel_id)
         if row.effective_config_id is not None:
             return _pinned(conn, project_id=project_id, config_id=int(row.effective_config_id))
-        return _resolve(conn, project_id=project_id, override=row.profile_override)
+        return _resolve(
+            conn,
+            project_id=project_id,
+            stream_key=row.stream_key,
+            override=row.profile_override,
+        )
 
 
 def apply_override(
@@ -241,7 +247,11 @@ def apply_override(
     it, which is the failure this subsystem exists to prevent.
     """
     row = conn.execute(
-        select(schema.videos.c.id, schema.videos.c.channel_id).where(
+        select(
+            schema.videos.c.id,
+            schema.videos.c.channel_id,
+            schema.videos.c.stream_key,
+        ).where(
             schema.videos.c.id == video_id
         )
     ).first()
@@ -249,7 +259,12 @@ def apply_override(
         raise ProfileError(f"unknown video {video_id!r}")
 
     project_id = _project_of(conn, row.channel_id)
-    cfg = _resolve(conn, project_id=project_id, override=override)
+    cfg = _resolve(
+        conn,
+        project_id=project_id,
+        stream_key=row.stream_key,
+        override=override,
+    )
     config_id = intern_effective(conn, cfg.raw)
     conn.execute(
         schema.videos.update()

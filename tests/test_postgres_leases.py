@@ -1,31 +1,17 @@
 from __future__ import annotations
 
 import datetime as dt
-import os
 import threading
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 
 from engine import pipeline, schema
 from engine.states import State
 
 pytestmark = pytest.mark.postgres
-
-
-@pytest.fixture()
-def postgres_engine(monkeypatch):
-    url = os.environ.get("TEST_POSTGRES_URL")
-    if not url:
-        pytest.skip("TEST_POSTGRES_URL is not set")
-    engine = create_engine(url, pool_pre_ping=True)
-    schema.metadata.drop_all(engine)
-    schema.metadata.create_all(engine)
-    monkeypatch.setattr(pipeline, "is_postgres", lambda: True)
-    yield engine
-    schema.metadata.drop_all(engine)
-    engine.dispose()
+pytest_plugins = ("tests.postgres_fixtures",)
 
 
 def _seed(engine, *, attempts: int = 0) -> str:

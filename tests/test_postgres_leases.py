@@ -26,6 +26,7 @@ def _seed(engine, *, attempts: int = 0) -> str:
                 niche_key=f"niche-{uuid4().hex[:8]}",
                 platform_accounts={},
                 active=True,
+                status="ready",
             )
         )
         conn.execute(

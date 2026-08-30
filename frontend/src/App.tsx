@@ -9,6 +9,7 @@ const Channels = lazy(() => import('./pages/Channels'))
 const ProjectSwitcher = lazy(() => import('./pages/ProjectSwitcher'))
 const ProjectSurface = lazy(() => import('./pages/ProjectSurface'))
 const ProjectContent = lazy(() => import('./pages/ProjectContent'))
+const CreateVideo = lazy(() => import('./pages/CreateVideo'))
 const SystemHealth = lazy(() => import('./pages/SystemHealth'))
 
 export default function App() {
@@ -24,6 +25,8 @@ export default function App() {
           <Route path="p/:projectId/analytics" element={<ProjectSurface surface="analytics" />} />
           <Route path="p/:projectId/references" element={<ProjectSurface surface="references" />} />
           <Route path="p/:projectId/settings" element={<ProjectSurface surface="settings" />} />
+          <Route path="p/:projectId/create" element={<CreateVideo />} />
+          <Route path="p/:projectId/drafts/:draftId" element={<CreateVideo />} />
           <Route path="p/:projectId/content/:itemId" element={<ProjectContent />} />
           <Route path="system-health" element={<SystemHealth />} />
           <Route path="approvals" element={<Approvals />} />

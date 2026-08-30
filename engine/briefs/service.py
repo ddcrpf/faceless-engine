@@ -1,4 +1,16 @@
-"""Revision-safe lifecycle for production drafts."""
+"""Revision-safe lifecycle for production drafts.
+
+A patch is a patch. A field the caller did not mention is left exactly as it
+was, at the top level and inside the brief; a field the caller sent as null is
+cleared. The route hands this module only the fields that were actually set,
+so the difference between "omitted" and "explicitly null" survives all the way
+down to the stored row.
+
+The video-level music choice is stored where the estimator and the start
+already look: the draft's profile override. It is written from a closed
+on/off/inherited choice rather than from a caller-supplied path, and it merges
+into whatever else that override already holds.
+"""
 
 from __future__ import annotations
 
@@ -24,11 +36,60 @@ _CREATOR_FIELDS = frozenset(
         "working_title",
         "stream_key",
         "brief",
+        "music_enabled",
         "profile_override",
         "approval_override",
         "max_authorized_cost_cents",
     }
 )
+
+#: Where the closed music choice lives inside a profile override.
+_MUSIC_PATH = ("render", "music", "enabled")
+
+
+def music_choice(override: Mapping[str, Any] | None) -> bool | None:
+    """The video's own music decision, or None when it inherits one."""
+    node: Any = override or {}
+    for key in _MUSIC_PATH:
+        if not isinstance(node, Mapping):
+            return None
+        node = node.get(key)
+    return node if isinstance(node, bool) else None
+
+
+def _with_music_choice(override: Mapping[str, Any] | None, choice: bool | None):
+    """A copy of the override carrying this music decision, or none at all."""
+    render = dict((override or {}).get("render") or {})
+    music = dict(render.get("music") or {})
+    if choice is None:
+        music.pop("enabled", None)
+    else:
+        music["enabled"] = bool(choice)
+    if music:
+        render["music"] = music
+    else:
+        render.pop("music", None)
+    merged = dict(override or {})
+    if render:
+        merged["render"] = render
+    else:
+        merged.pop("render", None)
+    return merged or None
+
+
+def _merged_brief(existing: Any, patch: Mapping[str, Any]) -> dict[str, Any]:
+    """The stored brief with this patch applied, never replaced by it.
+
+    A null clears the field it names. Every other field keeps whatever it
+    already held, which is what makes a client able to send only what changed.
+    """
+    merged = dict(existing or {})
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    return merged
 
 
 def create_draft(
@@ -41,7 +102,7 @@ def create_draft(
 ) -> dict[str, Any]:
     try:
         _require_member(conn, actor_id=actor_id, project_id=project_id)
-        values = _creator_values(request)
+        values = _resolved_values(_creator_values(request), current=None)
 
         def mutate() -> tuple[str, dict[str, Any]]:
             now = _now()
@@ -95,7 +156,7 @@ def update_draft(
 ) -> dict[str, Any]:
     try:
         current = _get_draft(conn, actor_id=actor_id, draft_id=draft_id)
-        values = _creator_values(patch)
+        values = _resolved_values(_creator_values(patch), current=current)
 
         def mutate() -> tuple[str, dict[str, Any]]:
             result = conn.execute(
@@ -269,6 +330,26 @@ def _creator_values(value: Mapping[str, Any]) -> dict[str, Any]:
     return dict(value)
 
 
+def _resolved_values(values: dict[str, Any], *, current) -> dict[str, Any]:
+    """Turn a sparse creator request into the columns this row should now hold.
+
+    Only the keys the caller actually set are present, so anything absent here
+    is left out of the UPDATE entirely and keeps its stored value.
+    """
+    if "brief" in values and values["brief"] is not None:
+        if not isinstance(values["brief"], Mapping):
+            raise OperationConflict("draft operation request is invalid")
+        base = current.brief if current is not None else None
+        values["brief"] = _merged_brief(base, values["brief"])
+    if "music_enabled" in values:
+        choice = values.pop("music_enabled")
+        if choice is not None and not isinstance(choice, bool):
+            raise OperationConflict("draft operation request is invalid")
+        stored = current.profile_override if current is not None else None
+        values["profile_override"] = _with_music_choice(stored, choice)
+    return values
+
+
 def _require_member(conn, *, actor_id: str, project_id: str) -> None:
     member = conn.execute(
         select(schema.project_members.c.id).where(
@@ -332,6 +413,7 @@ def _now() -> dt.datetime:
 
 __all__ = [
     "DraftImmutable",
+    "music_choice",
     "DraftNotFound",
     "OperationConflict",
     "RevisionConflict",

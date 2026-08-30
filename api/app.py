@@ -29,6 +29,7 @@ from api.routes import (
     metrics,
     ops,
     pipeline,
+    production_authorization,
     profiles,
     projects,
     publication_ops,
@@ -62,6 +63,7 @@ app.include_router(projects.router, prefix="/api")
 app.include_router(briefs.router, prefix="/api")
 app.include_router(brief_references.router, prefix="/api")
 app.include_router(brief_starts.router, prefix="/api")
+app.include_router(production_authorization.router, prefix="/api")
 app.include_router(profiles.router, prefix="/api")
 app.include_router(board.router, prefix="/api")
 app.include_router(pipeline.router, prefix="/api")

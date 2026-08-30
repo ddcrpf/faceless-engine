@@ -508,6 +508,11 @@ videos = Table(
     Column("production_draft_id", String, ForeignKey("production_drafts.id")),
     Column("production_brief", JSON),
     Column("authorized_cost_cents", Integer),
+    # A person reviewed this video's anomalous spend and permitted it up to
+    # this figure. Null means the single-video anomaly pause still applies as
+    # written: raising the captured maximum alone must not move it, or a video
+    # the pause stopped would silently resume.
+    Column("anomaly_pause_released_cents", Integer),
     # Baked in from day one even though v1 doesn't act on them (DESIGN.md §8).
     Column("experiment_id", String, ForeignKey("experiments.id")),
     Column("variant_key", String),

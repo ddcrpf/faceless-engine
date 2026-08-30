@@ -43,6 +43,7 @@ from engine.production_units import ConfigOutOfRange, UnitCeilingExceeded
 
 __all__ = [
     "ANOMALY_PAUSE",
+    "anomaly_ceiling_cents",
     "AUTHORIZATION_REQUIRED",
     "CAMPAIGN_AUTHORIZATION_INR",
     "CAMPAIGN_EXHAUSTED",
@@ -143,6 +144,21 @@ def single_video_anomaly_cents() -> int:
     return inr_to_cents(SINGLE_VIDEO_ANOMALY_INR)
 
 
+def anomaly_ceiling_cents(released_cents: int | None) -> int:
+    """The anomaly pause for one video, after any explicit release of it.
+
+    The pause is deliberately independent of the creator's captured maximum, so
+    it can stop one runaway item that was authorized generously. That
+    independence is also why raising the maximum cannot move it: only a
+    recorded decision about this video does, and this is where that decision is
+    read.
+    """
+    pause = single_video_anomaly_cents()
+    if released_cents is None:
+        return pause
+    return max(pause, int(released_cents))
+
+
 def campaign_authorization_cents() -> int:
     return inr_to_cents(CAMPAIGN_AUTHORIZATION_INR)
 
@@ -199,6 +215,7 @@ def authorize_stage(
         select(
             schema.videos.c.channel_id,
             schema.videos.c.authorized_cost_cents,
+            schema.videos.c.anomaly_pause_released_cents,
             schema.videos.c.production_draft_id,
         ).where(schema.videos.c.id == video_id)
     ).one()
@@ -223,7 +240,7 @@ def authorize_stage(
         )
 
     if row.production_draft_id is not None:
-        anomaly = single_video_anomaly_cents()
+        anomaly = anomaly_ceiling_cents(row.anomaly_pause_released_cents)
         if projected_item > anomaly:
             raise AuthorizationIncreaseRequired(
                 channel_id,

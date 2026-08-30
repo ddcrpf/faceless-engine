@@ -23,7 +23,10 @@ from sqlalchemy import desc, select
 
 from engine import cost, profiles, schema, spend, storage
 from engine import llm as llm_mod
+from engine import production_authorization as authz
+from engine import production_units as units
 from engine import renderers as renderer_mod
+from engine.briefs import estimate
 from engine.briefs.estimate import IMAGE_CENTS_PER_IMAGE
 from engine.db import tx
 from engine.pipeline import WorkClaim, renew_lease, transition, worker
@@ -50,6 +53,53 @@ def _replicate_key() -> str:
 
 def _video_seed(video_id: str) -> int:
     return int(hashlib.md5(video_id.encode()).hexdigest()[:8], 16)
+
+
+#: Room for the "Shot NN: " label and separators the planner puts around each
+#: segment of narration.
+_SHOT_LABEL_BYTES = 24
+
+#: Room for the planner's own framing around the template and the narration.
+_PLANNER_MARGIN_BYTES = 512
+
+
+def _bounded_shot_count(video_id: str, captions, cfg) -> int:
+    """How many shots this narration may buy, refusing one that runs too long.
+
+    The image count follows the narration's running time, and voice speed is
+    configurable far enough that a script-length ceiling alone does not bound
+    it. This is where that stops being true.
+    """
+    duration_s = captions[-1].end_s if captions else 0.0
+    with authz.enforcing(video_id, stage="shot_plan"):
+        units.enforce_narration_seconds(duration_s)
+        planned = units.shot_count(duration_s, units.shots_per_minute(cfg.raw))
+        units.enforce_shot_count(planned, units.enforced_shot_count(cfg.raw))
+    return planned
+
+
+def _enforce_planner_prompt(video_id: str, script: str, captions, cfg, planned: int) -> None:
+    """Bound the planner's prompt without building it.
+
+    `plan_shots` assembles the prompt itself, so the ceiling is applied to the
+    pieces that go into it: the project's template, the style suffix, and the
+    narration the captions carry.
+    """
+    template = (cfg["prompts"].get("shot_plan") or "") if cfg["prompts"] else ""
+    suffix = (cfg["visual"] or {}).get("style_suffix", "") or ""
+    narration_bytes = sum(len(word.word.encode("utf-8")) + 1 for word in captions)
+    bound = (
+        len(template.encode("utf-8"))
+        + len(suffix.encode("utf-8"))
+        + len(script.encode("utf-8"))
+        + narration_bytes
+        + _SHOT_LABEL_BYTES * planned
+        + _PLANNER_MARGIN_BYTES
+    )
+    with authz.enforcing(video_id, stage="shot_plan"):
+        units.enforce_byte_bound(
+            bound, units.SHOT_PLAN_MAX_PROMPT_BYTES, unit="shot_plan_prompt_bytes"
+        )
 
 
 #: A rate limit is a wait, not a verdict. Bounded so a genuine outage still
@@ -129,12 +179,18 @@ def visualize(claim: WorkClaim) -> None:
     renderer = renderer_mod.get(cfg.renderer())
     seed = _video_seed(video_id)
 
+    planned_shots = _bounded_shot_count(video_id, captions, cfg)
+    shot_plan_ceiling = estimate.shot_plan_call_cents()
+
     # style dict passed to plan_shots includes everything the renderer needs
     style_cfg = {
         **cfg["visual"],
         **cfg["render"],
         "shot_plan_prompt": cfg["prompts"].get("shot_plan"),
         "video_seed": seed,
+        "shot_plan_max_tokens": units.SHOT_PLAN_MAX_OUTPUT_TOKENS,
+        "shot_plan_max_input_bytes": units.SHOT_PLAN_MAX_PROMPT_BYTES,
+        "shot_plan_max_spend_cents": shot_plan_ceiling,
     }
 
     _renew(claim)
@@ -157,6 +213,17 @@ def visualize(claim: WorkClaim) -> None:
         with tx() as conn:
             transition(conn, claim, State.RENDERING)
         return
+
+    _enforce_planner_prompt(video_id, script_row.body, captions, cfg, planned_shots)
+    # Planning shots commits this pass to buying an image for each one, so the
+    # images are weighed here rather than discovered to be unaffordable after
+    # the planner has already been paid for.
+    authz.authorize(
+        video_id,
+        stage="shot_plan",
+        high_incremental_cents=shot_plan_ceiling,
+        committed_cents=estimate.image_cents(planned_shots) or 0.0,
+    )
 
     try:
         plan = renderer.plan_shots(script_row.body, captions, style_cfg)
@@ -217,9 +284,24 @@ def _generate_missing(claim, shots, *, video_id: str, channel_id: str, cfg, seed
     negative = visual_cfg.get("negative", "")
     model_id = visual_cfg.get("model", "flux-1.1-pro")
 
-    for shot in shots:
-        if getattr(shot, "asset_id", None) is not None:
-            continue
+    with authz.enforcing(video_id, stage="image"):
+        units.enforce_shot_count(len(shots), units.enforced_shot_count(cfg.raw))
+
+    pending = [shot for shot in shots if getattr(shot, "asset_id", None) is None]
+    remaining = len(pending)
+
+    for shot in pending:
+        # Every image is its own purchase, so every image is its own decision.
+        # The increment offered is the whole of what this pass still intends to
+        # buy, which shrinks as images land: a pass that cannot finish inside
+        # the authorization stops before the first image rather than partway
+        # through a video nobody can use.
+        authz.authorize(
+            video_id,
+            stage="image",
+            high_incremental_cents=estimate.image_cents(remaining),
+        )
+        remaining -= 1
 
         _renew(claim)
         prompt = f"{shot.visual_prompt}. {style_suffix}".strip()

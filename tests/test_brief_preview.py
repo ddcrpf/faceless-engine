@@ -727,37 +727,65 @@ def test_duplicate_preview_does_not_abort_a_postgres_transaction():
 
 
 # ---------------------------------------------------------------------------
-# Round 2 Critical: a stage without a demonstrable ceiling is unpriced
+# A stage prices from the unit the workers enforce, and from nothing else
 # ---------------------------------------------------------------------------
 #
 # The bound has to hold against what the code actually permits, not against a
-# typical run. Where nothing enforces a ceiling the honest answer is "we cannot
-# price this", which blocks the start, rather than a number that looks safe.
+# typical run. These stages became priceable when `engine/production_units.py`
+# started refusing the call that would exceed the unit; each assertion below is
+# the arithmetic of that same ceiling, so a loosened limit changes the price.
 
 
-def test_voice_is_unpriced_because_script_length_is_unbounded(tmp_db, complete_draft):
-    """Voice bills per character of whatever ends up in `script_versions.body`.
+def test_voice_is_priced_from_the_enforced_script_length(tmp_db, complete_draft):
+    """Voice bills per character, and the writing stage refuses a longer script."""
+    import math
 
-    A reviewer can paste any script at Gate 2 through `edited_script`, and the
-    column is unbounded `Text`. `max_tokens` caps the model's output, not a
-    human's, so there is no ceiling to price against.
-    """
+    from engine import production_units
+    from engine.briefs import estimate
+
+    config = _golden_config()
     result = _preview(tmp_db, complete_draft)
     voice = next(stage for stage in result.stages if stage.key == "voice")
+    characters = production_units.enforced_script_characters(config.raw)
 
-    assert voice.priced is False
-    assert "voice" in result.unpriced_stages
-    assert voice.unpriced_reason
+    assert voice.priced is True
+    assert voice.units == characters
+    assert voice.high_cents == math.ceil(characters * estimate.VOICE_CENTS_PER_CHAR)
+    assert "voice" not in result.unpriced_stages
 
 
-def test_images_are_unpriced_because_narration_length_is_unbounded(tmp_db, complete_draft):
-    """Shots follow narration, narration follows the same unbounded script."""
+def test_images_are_priced_from_the_enforced_image_count(tmp_db, complete_draft):
+    """Shots follow narration, and the narration has an enforced running time."""
+    import math
+
+    from engine import production_units
+    from engine.briefs import estimate
+
+    config = _golden_config()
     result = _preview(tmp_db, complete_draft)
     image = next(stage for stage in result.stages if stage.key == "image")
+    images = production_units.enforced_image_count(config.raw)
 
-    assert image.priced is False
-    assert "image" in result.unpriced_stages
-    assert image.unpriced_reason
+    assert image.priced is True
+    assert image.units == images
+    assert image.high_cents == math.ceil(images * estimate.IMAGE_CENTS_PER_IMAGE)
+    assert images <= production_units.MAX_SHOTS
+
+
+def test_an_unenforceable_research_budget_leaves_fact_checking_unpriced(
+    tmp_db, complete_draft
+):
+    """A search tool with no `max_uses` puts the pass ceiling out of reach."""
+    from engine.briefs import estimate
+
+    config = _golden_config()
+    unbounded = dict(config.raw)
+    unbounded["factcheck_tools"] = [
+        {"type": "web_search_20260209", "name": "web_search"}
+    ]
+
+    assert estimate.factcheck_pass_cents(config.raw) is not None
+    assert estimate.factcheck_pass_cents(unbounded) is None
 
 
 def test_an_unknown_model_leaves_language_stages_unpriced_rather_than_raising(
@@ -784,14 +812,24 @@ def test_render_remains_priced_because_it_calls_no_provider(tmp_db, complete_dra
     assert render.high_cents == 0
 
 
-def test_a_draft_with_unbounded_stages_cannot_authorize_a_start(tmp_db, complete_draft):
-    """The current workers leave voice and images unbounded, so nothing starts.
+def test_a_draft_with_an_unpriceable_stage_still_cannot_authorize_a_start(
+    tmp_db, complete_draft
+):
+    """Fail-closed behaviour survives: a stage without a ceiling blocks a start.
 
-    Recorded as a test rather than a note: this is the state of the system, and
-    it must fail closed until the worker bounds are tightened or the ceiling is
-    raised deliberately.
+    Kept as a test rather than a note, because the reason a start is allowed
+    now is that every stage has an enforced unit -- not that the gate was
+    relaxed.
     """
-    result = _preview(tmp_db, complete_draft)
+    from engine.briefs import estimate
+
+    bounded = _preview(tmp_db, complete_draft)
+    assert bounded.authorizable
+    assert bounded.problems == []
+
+    result = _preview(
+        tmp_db, complete_draft, pricing=estimate.DEFAULT_PRICING.without("voice")
+    )
 
     assert not result.authorizable
     assert any(problem.code == "cost.unpriced_stage" for problem in result.problems)
@@ -1054,13 +1092,12 @@ def test_the_internal_record_holds_the_pricing_and_limit_evidence(tmp_db, comple
 
 
 def test_unpriced_stages_are_named_and_contribute_nothing(tmp_db, complete_draft):
-    """Reframed from a round-1 test that assumed a fully priceable production.
+    """An unpriced stage adds nothing to the totals and is reported by name."""
+    from engine.briefs import estimate
 
-    Voice and images are unbounded under the current workers, so the positive
-    case it asserted no longer exists. What must still hold is that an unpriced
-    stage adds nothing to the totals and is reported by name.
-    """
-    result = _preview(tmp_db, complete_draft)
+    result = _preview(
+        tmp_db, complete_draft, pricing=estimate.DEFAULT_PRICING.without("voice")
+    )
 
     unpriced = [stage for stage in result.stages if not stage.priced]
     assert {stage.key for stage in unpriced} == set(result.unpriced_stages)
@@ -1076,9 +1113,12 @@ def test_an_unpriced_preview_blocks_the_start_gate(tmp_db, complete_draft):
     """Proved against the validator that actually gates a start."""
     from datetime import datetime, timedelta, timezone
 
+    from engine.briefs import estimate
     from engine.briefs.validation import DraftValidationContext, validate_draft
 
-    preview = _preview(tmp_db, complete_draft)
+    preview = _preview(
+        tmp_db, complete_draft, pricing=estimate.DEFAULT_PRICING.without("image")
+    )
 
     context = DraftValidationContext(
         member=True,
@@ -1104,22 +1144,37 @@ def test_an_unpriced_preview_blocks_the_start_gate(tmp_db, complete_draft):
     assert "cost.unpriced_stage" in {p.code for p in validate_draft(context)}
 
 
-def test_language_stages_are_unpriced_pending_enforced_boundaries(tmp_db, complete_draft):
-    """Pricing them needed a provider-cost model, and that model was wrong.
+def test_language_stages_are_priced_from_their_enforced_call_ceilings(
+    tmp_db, complete_draft
+):
+    """Not from a provider-cost model: from limits this repository refuses to cross.
 
-    The context catalog was not right for the active model, cache creation and
-    read tiers bill at rates the bound never covered, server-side search
-    iterations were not fully counted, and nothing enforces the retry and
-    revision counts the bound assumed. None of that is fixable by estimating
-    harder, so the stages report that they cannot be priced.
+    Writing and shot planning make one request each, whose input the worker
+    refuses past a byte ceiling and whose output the provider caps at
+    `max_tokens`. Fact-checking runs a retrieval loop nobody can count in
+    advance, so its unit is the spend of the pass and the transport stops
+    before the request that would cross it.
     """
+    import math
+
+    from engine import production_units
+    from engine.briefs import estimate
+
     result = _preview(tmp_db, complete_draft)
     stages = {stage.key: stage for stage in result.stages}
 
     for key in ("script", "factcheck", "shot_plan"):
-        assert stages[key].priced is False, key
-        assert stages[key].unpriced_reason, key
-        assert key in result.unpriced_stages
+        assert stages[key].priced is True, key
+        assert stages[key].unpriced_reason is None, key
+        assert key not in result.unpriced_stages
+
+    assert stages["script"].high_cents == math.ceil(
+        production_units.SCRIPT_PASSES * estimate.script_call_cents()
+    )
+    assert stages["shot_plan"].high_cents == math.ceil(estimate.shot_plan_call_cents())
+    assert stages["factcheck"].high_cents == math.ceil(
+        production_units.FACT_CHECK_PASSES * production_units.FACTCHECK_MAX_PASS_CENTS
+    )
 
 
 def test_nothing_is_priced_from_a_provider_context_catalog():
@@ -1133,18 +1188,23 @@ def test_nothing_is_priced_from_a_provider_context_catalog():
     assert "input_tokens_ceiling" not in source
 
 
-def test_every_paid_stage_is_unpriced_so_no_draft_authorizes(tmp_db, complete_draft):
-    """Accepted fail-closed behaviour for this task, recorded so it is visible.
+def test_every_paid_stage_is_priced_from_an_enforced_unit(tmp_db, complete_draft):
+    """The condition Task 8 had to meet before any start could be authorized."""
+    from engine import production_units
 
-    Task 8 introduces the enforced boundaries; only then may a stage price.
-    """
     result = _preview(tmp_db, complete_draft)
 
-    paid = [stage for stage in result.stages if stage.key != "render"]
-    assert all(not stage.priced for stage in paid)
-    assert (result.low_cents, result.likely_cents, result.high_cents) == (0, 0, 0)
-    assert not result.authorizable
-    assert [problem.code for problem in result.problems] == ["cost.unpriced_stage"]
+    assert all(stage.priced for stage in result.stages)
+    assert result.unpriced_stages == []
+    assert 0 < result.low_cents <= result.likely_cents <= result.high_cents
+    assert result.authorizable
+    assert result.problems == []
+    assert set(production_units.ENFORCED_UNITS) >= {
+        "script_characters",
+        "narration_seconds",
+        "shot_count",
+        "image_count",
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -46,7 +46,9 @@ class Completion:
 class LLM:
     def complete(self, prompt: str, *, system: str | None = None,
                  model: str | None = None, temperature: float = 0.8,
-                 max_tokens: int = 4000, tools: list | None = None) -> Completion:
+                 max_tokens: int = 4000, tools: list | None = None,
+                 max_input_bytes: int | None = None,
+                 max_spend_cents: float | None = None) -> Completion:
         raise NotImplementedError
 
 
@@ -108,6 +110,19 @@ class Truncated(IncompleteResponse):
     """
 
 
+class SpendCeilingReached(IncompleteResponse):
+    """The next request would cross the ceiling this call was given.
+
+    Raised *before* that request is sent, so the ceiling bounds what leaves the
+    account rather than describing what already left it. Carries the spend
+    accumulated so far, like every other incomplete result.
+    """
+
+
+class InputCeilingExceeded(IncompleteResponse):
+    """A request larger than the caller's input-byte ceiling. Never sent."""
+
+
 class UnknownModelPrice(RuntimeError):
     """No price entry for this model. Better than silently billing it wrong."""
 
@@ -152,6 +167,71 @@ def estimate_tokens(text: str, *, chars_per_token: float = CHARS_PER_TOKEN) -> i
     if not text or chars_per_token <= 0:
         return 0
     return max(1, int(len(text) // chars_per_token))
+
+
+#: Cache creation bills at 1.25x the input rate (the 5-minute-TTL write rate),
+#: which is the most expensive way an input token can be counted. A ceiling
+#: prices every input token at that rate, because it must be an upper bound.
+CACHE_WRITE_MULTIPLIER = 1.25
+
+
+def _payload_bytes(value: Any) -> int:
+    """Size of anything that may end up in a request body.
+
+    Continuations carry provider-built content blocks, not plain strings, so
+    this walks whatever shape it is given and falls back to the object's own
+    text. It over-counts rather than under-counts: a ceiling that under-counts
+    is not a ceiling.
+    """
+    if isinstance(value, str):
+        return len(value.encode("utf-8"))
+    if isinstance(value, bytes | bytearray):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(_payload_bytes(k) + _payload_bytes(v) for k, v in value.items())
+    if isinstance(value, list | tuple):
+        return sum(_payload_bytes(item) for item in value)
+    if value is None or isinstance(value, bool | int | float):
+        return len(str(value).encode("utf-8"))
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        try:
+            return _payload_bytes(dump())
+        except Exception:  # noqa: BLE001 - fall back to the object's own text
+            pass
+    return len(str(value).encode("utf-8"))
+
+
+def search_allowance(tools: list | None) -> int:
+    """The documented search budget of one request, from the tool definitions."""
+    total = 0
+    for tool in tools or []:
+        if isinstance(tool, dict):
+            uses = tool.get("max_uses")
+            if isinstance(uses, int) and not isinstance(uses, bool) and uses > 0:
+                total += uses
+    return total
+
+
+def call_ceiling_cents(
+    model: str, *, input_bytes: int, max_tokens: int, searches: int = 0
+) -> float:
+    """The most one request to `model` can bill.
+
+    Input is priced by bytes, not by an estimated token count: a byte-level
+    tokenizer never emits more tokens than the request has bytes, so bytes are
+    an upper bound where an estimate is only a guess. Output is priced at
+    `max_tokens`, which the provider enforces. Server-side searches are priced
+    at the documented allowance of the request.
+    """
+    try:
+        price = MODEL_PRICES[model]
+    except KeyError as exc:
+        raise UnknownModelPrice(model) from exc
+    tokens = (
+        input_bytes * price["in"] * CACHE_WRITE_MULTIPLIER + max_tokens * price["out"]
+    ) / 1_000_000
+    return tokens + searches * WEB_SEARCH_CENTS
 
 
 def token_cents(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -201,7 +281,8 @@ class AnthropicLLM(LLM):
         return cost
 
     def complete(self, prompt: str, *, system=None, model=None, temperature=0.8,
-                 max_tokens=4000, tools=None) -> Completion:
+                 max_tokens=4000, tools=None, max_input_bytes=None,
+                 max_spend_cents=None) -> Completion:
         import anthropic  # imported lazily so tests don't need the SDK
 
         from engine import spend
@@ -247,6 +328,41 @@ class AnthropicLLM(LLM):
                 kw["system"] = system
             if tools:
                 kw["tools"] = tools
+
+            # Both checks run before the request leaves this process, which is
+            # what makes them ceilings on spend rather than reports of it. A
+            # continuation carries the previous assistant turn -- including
+            # every server-side search result -- back as input, so this is the
+            # only place the growth of a retrieval loop can be refused.
+            request_bytes = _payload_bytes(kw)
+            billed = cost + web_searches * WEB_SEARCH_CENTS
+            if max_input_bytes is not None and request_bytes > max_input_bytes:
+                raise InputCeilingExceeded(
+                    f"{model_id} request is {request_bytes} bytes against a "
+                    f"{max_input_bytes} byte ceiling",
+                    Completion(
+                        text="".join(chunks), cost_cents=cost, model=model_id, raw=msg,
+                        input_tokens=input_tokens, output_tokens=output_tokens,
+                        web_searches=web_searches,
+                    ),
+                )
+            if max_spend_cents is not None:
+                projected = billed + call_ceiling_cents(
+                    model_id,
+                    input_bytes=request_bytes,
+                    max_tokens=max_tokens,
+                    searches=search_allowance(tools),
+                )
+                if projected > max_spend_cents:
+                    raise SpendCeilingReached(
+                        f"{model_id} would bill up to {projected:.2f}c against a "
+                        f"{max_spend_cents:.2f}c ceiling",
+                        Completion(
+                            text="".join(chunks), cost_cents=cost, model=model_id,
+                            raw=msg, input_tokens=input_tokens,
+                            output_tokens=output_tokens, web_searches=web_searches,
+                        ),
+                    )
 
             msg = client.messages.create(**kw)
             cost += self._price(msg.usage, model_id)

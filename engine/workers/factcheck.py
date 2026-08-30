@@ -12,8 +12,11 @@ from __future__ import annotations
 
 from sqlalchemy import desc, select
 
-from engine import cost, profiles, prompts, schema
+from engine import approval_policy, cost, profiles, prompts, schema
 from engine import llm as llm_mod
+from engine import production_authorization as authz
+from engine import production_units as units
+from engine.briefs import estimate
 from engine.db import tx
 from engine.pipeline import WorkClaim, transition, worker
 from engine.states import State
@@ -46,12 +49,29 @@ def check(claim: WorkClaim, *, llm=None) -> None:
     # every claim carries evidence plus a sources array. At the default the
     # response came back cut mid-string. 16000 is the ceiling that stays
     # comfortably inside the SDK's non-streaming request timeout.
+    #
+    # Retrieval also decides for itself how many continuations to run and how
+    # much text to bring back, so no token count bounds this pass. The enforced
+    # unit is its spend: the transport stops before the request that would
+    # cross the ceiling, and that ceiling is what was authorized below.
+    with authz.enforcing(video_id, stage="factcheck"):
+        units.enforce_prompt_bytes(
+            prompt, units.FACTCHECK_MAX_PROMPT_BYTES, unit="factcheck_prompt_bytes"
+        )
+        units.enforce_script_length(
+            latest.body, units.enforced_script_characters(cfg.raw)
+        )
+    ceiling = estimate.factcheck_pass_cents(cfg)
+    authz.authorize(video_id, stage="factcheck", high_incremental_cents=ceiling)
+
     try:
         out = llm.complete(
             prompt,
             temperature=0.0,
-            max_tokens=16000,
+            max_tokens=units.FACTCHECK_MAX_OUTPUT_TOKENS,
             tools=cfg.get("factcheck_tools"),
+            max_input_bytes=units.FACTCHECK_MAX_INPUT_BYTES,
+            max_spend_cents=ceiling,
         )
     except llm_mod.IncompleteResponse as exc:
         # Billed but unusable. Record before re-raising, or a retrieval-heavy
@@ -87,6 +107,17 @@ def check(claim: WorkClaim, *, llm=None) -> None:
             )
         # Always lands at Gate 2 -- the checker advises, you decide.
         transition(conn, claim, State.SCRIPT_REVIEW)
+        # The one checkpoint with a judge behind it. An automatic policy may
+        # act on this evidence; anything else parks for a person.
+        approval_policy.maybe_auto_advance(
+            conn, video_id, "script",
+            {
+                "claims_checked": len(claims),
+                "blocking_claims": sum(
+                    1 for c in claims if c.get("verdict") in BLOCKING_VERDICTS
+                ),
+            },
+        )
 
 
 def summary(script_version_id: int) -> dict[str, int]:

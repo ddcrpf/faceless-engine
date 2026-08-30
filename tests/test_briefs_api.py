@@ -622,6 +622,7 @@ _FORBIDDEN = (
     "eleven_multilingual",
     "flux-1.1-pro",
     "ken_burns",
+    "drafts/",
 )
 
 
@@ -653,6 +654,24 @@ def test_no_route_leaks_credentials_provider_identity_or_traces(api, draft, monk
             f"/api/drafts/{draft}/duplicate",
             headers={"Idempotency-Key": "safety-duplicate"},
             json={},
+        ),
+        api.post(
+            f"/api/drafts/{draft}/references",
+            headers={"Idempotency-Key": "safety-reference"},
+            json={
+                "expected_revision": 2,
+                "source_kind": "url",
+                "source_value": "https://example.com/safe.jpg",
+                "intended_use": "licensed",
+                "rights_status": "licensed",
+            },
+        ),
+        api.get(f"/api/drafts/{draft}/references"),
+        api.get(f"/api/drafts/{draft}/internal-experiment"),
+        api.post(
+            f"/api/drafts/{draft}/archive",
+            headers={"Idempotency-Key": "safety-archive"},
+            json={"expected_revision": 3},
         ),
     ]
 

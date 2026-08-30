@@ -230,3 +230,87 @@ def test_verified_start_evidence_wires_creator_item_monthly_and_freshness_limits
                 preview=preview,
             )
     assert "preview.stale" in {problem.code for problem in stale.value.problems}
+
+
+# ---------------------------------------------------------------------------
+# Release evidence: the committed start spends nothing and leaks nothing
+# ---------------------------------------------------------------------------
+
+
+def test_a_committed_start_calls_no_provider_and_records_no_spend(
+    priced_start_client, monkeypatch
+):
+    """The refusal path already proves this; the path that commits must too."""
+    import requests
+
+    from engine import llm as llm_mod
+    from engine import schema, storage
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("start must not call a paid provider, storage, or network")
+
+    for name in ("get", "post", "put", "patch", "delete", "request"):
+        monkeypatch.setattr(requests, name, forbidden)
+    monkeypatch.setattr(requests.Session, "request", forbidden)
+    monkeypatch.setattr(llm_mod.AnthropicLLM, "complete", forbidden)
+    monkeypatch.setattr(llm_mod, "default", forbidden)
+    monkeypatch.setattr(storage, "upload", forbidden)
+    monkeypatch.setattr(storage, "download", forbidden)
+    monkeypatch.setattr(storage, "presigned_url", forbidden)
+
+    client, db, draft_id, _ = priced_start_client
+    result = start_priced(client, draft_id, key="start-spends-nothing")
+
+    with db.tx() as conn:
+        assert conn.execute(
+            select(func.count()).select_from(schema.cost_events)
+        ).scalar_one() == 0
+        assert conn.execute(
+            select(func.count()).select_from(schema.assets)
+        ).scalar_one() == 0
+        video = conn.execute(select(schema.videos)).one()
+
+    assert video.id == result["video_id"]
+    assert video.effective_config_id is not None
+
+
+def test_the_start_slice_returns_no_credential_storage_or_provider_internals(
+    priced_start_client,
+):
+    """One sweep over every response the start slice can hand a creator."""
+    client, _db, draft_id, _ = priced_start_client
+    started = start_priced(client, draft_id, key="start-safety")
+    video_id = started["video_id"]
+
+    responses = [
+        post_start(client, draft_id, key="start-safety"),
+        client.get("/api/draft-starts/start-safety"),
+        client.get(f"/api/productions/{video_id}"),
+        client.post(
+            f"/api/productions/{video_id}/authorization",
+            headers={"Idempotency-Key": "safety-authorization"},
+            json={"current_maximum_cents": 2_000, "new_maximum_cents": 3_000},
+        ),
+        client.get("/api/draft-starts/never-issued"),
+        client.get("/api/productions/not-a-production"),
+    ]
+
+    forbidden = (
+        "sealed",
+        "nonce",
+        "ciphertext",
+        "effective_config_id",
+        "profile_id",
+        "lease_token",
+        "Traceback",
+        "sqlalchemy",
+        "eleven_multilingual",
+        "flux-1.1-pro",
+        "AnthropicLLM",
+        "drafts/draft-rail/references",
+    )
+    for response in responses:
+        assert response.status_code < 500, response.text
+        body = response.text
+        for needle in forbidden:
+            assert needle not in body, f"{needle} leaked from {response.request.url}"

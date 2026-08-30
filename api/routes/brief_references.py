@@ -61,6 +61,20 @@ class RemoveReferenceRequest(BaseModel):
     expected_revision: int = Field(ge=1, le=2_147_483_647)
 
 
+@router.get("/drafts/{draft_id}/references")
+def list_references(user: CurrentUserDep, draft_id: str):
+    """The references this draft actually holds, so a reload can show them."""
+    try:
+        with tx() as conn:
+            return {
+                "references": references.list_references(
+                    conn, actor_id=user.id, draft_id=draft_id
+                )
+            }
+    except Exception as exc:
+        _raise_http(exc)
+
+
 @router.post("/drafts/{draft_id}/references", status_code=201)
 def add_reference(
     user: CurrentUserDep,

@@ -17,15 +17,15 @@ import datetime as dt
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import desc, select
 
 from api.deps import CurrentUserDep, require_current_user
 from engine import budget as budget_mod
 from engine import profiles, schema
+from engine.briefs import experiment_budget, service
 from engine.briefs import options as options_mod
 from engine.briefs import preview as preview_mod
-from engine.briefs import service
 from engine.briefs.operations import (
     DraftImmutable,
     DraftNotFound,
@@ -85,6 +85,11 @@ class CreateDraftRequest(BaseModel):
     stream_key: StreamKey | None = None
     brief: Brief | None = None
     max_authorized_cost_cents: int | None = Field(default=None, ge=0, le=100_000_000)
+    #: The one creative override this flow can save, as a closed choice: on,
+    #: off, or null for whatever the project inherits. It is translated into
+    #: the profile-override path server-side, so a client can never post a
+    #: free-form configuration path through this route.
+    music_enabled: StrictBool | None = None
 
 
 class UpdateDraftRequest(CreateDraftRequest):
@@ -163,6 +168,7 @@ def _draft_payload(row) -> dict[str, Any]:
         "stream_key": row.stream_key,
         "brief": row.brief or {},
         "max_authorized_cost_cents": row.max_authorized_cost_cents,
+        "music_enabled": service.music_choice(row.profile_override),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
     }
@@ -205,12 +211,13 @@ def _operation_result_payload(conn, result: dict[str, Any]) -> dict[str, Any]:
             "status",
             "working_title",
             "stream_key",
-            "brief",
             "max_authorized_cost_cents",
             "created_at",
             "updated_at",
         )
     }
+    payload["brief"] = result.get("brief") or {}
+    payload["music_enabled"] = service.music_choice(result.get("profile_override"))
     try:
         cfg = profiles.resolve_for_draft(
             conn,
@@ -400,6 +407,25 @@ def validate(user: CurrentUserDep, draft_id: str):
     }
 
 
+@router.get("/drafts/{draft_id}/internal-experiment")
+def internal_experiment(user: CurrentUserDep, draft_id: str):
+    """What remains of the internal experiment authorization for this draft.
+
+    Deliberately a separate contract from the cost preview's `budget`: that is
+    the project's monthly operational limit in the currency providers bill in,
+    and this is one total rupee authorization that does not reset with the
+    month. Sharing a field name between them is how a screen ends up showing
+    one figure where the other belongs.
+    """
+    with tx() as conn:
+        row = _draft_row_or_404(conn, actor_id=user.id, draft_id=draft_id)
+        return {
+            "internal_experiment": experiment_budget.experiment_projection(
+                conn, row.project_id
+            )
+        }
+
+
 @router.post("/drafts/{draft_id}/preview")
 def preview(user: CurrentUserDep, draft_id: str):
     """A cost and consequence preview. Never a way around an unpriced stage.
@@ -537,19 +563,14 @@ def _budget_for(conn, project_id: str) -> tuple[int | None, dict[str, Any]]:
 def _creator_request(request: CreateDraftRequest) -> dict[str, Any]:
     """Only the fields a creator owns, and only those they actually supplied.
 
-    `exclude_unset` matters on a patch: sending every optional field as null
-    would clear values the creator never mentioned.
+    `exclude_unset` is what separates "left alone" from "cleared", at both
+    levels: Pydantic applies it to the nested brief as well, so a field the
+    client never mentioned is absent from this dictionary while a field it sent
+    as null is present and null. The service reads exactly that difference.
     """
-    values = request.model_dump(
+    return request.model_dump(
         exclude_unset=True, exclude={"expected_revision"}, by_alias=True
     )
-    if "brief" in values and values["brief"] is not None:
-        values["brief"] = {
-            key: value
-            for key, value in values["brief"].items()
-            if value is not None
-        }
-    return values
 
 
 def _raise_http(exc: Exception) -> None:

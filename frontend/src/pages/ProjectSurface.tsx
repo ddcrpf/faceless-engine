@@ -1,12 +1,13 @@
 import AccountCircleOutlined from '@mui/icons-material/AccountCircleOutlined'
+import AddCircleOutlined from '@mui/icons-material/AddCircleOutlined'
 import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined'
 import ScheduleOutlined from '@mui/icons-material/ScheduleOutlined'
-import { Alert, Box, Card, CardContent, Chip, CircularProgress, Divider, FormControlLabel, LinearProgress, Paper, Stack, Switch, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Divider, FormControlLabel, LinearProgress, List, ListItemButton, ListItemText, Paper, Stack, Switch, Typography } from '@mui/material'
 import { useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { PhaseAvailability } from '../components/project/PhaseAvailability'
 import { ProjectWorkspaceShell, WorkspaceNavKey } from '../components/project/ProjectWorkspaceShell'
-import { api, Project, ProjectMember, ProjectStream } from '../lib/api'
+import { api, Project, ProductionDraft, ProjectMember, ProjectStream } from '../lib/api'
 
 type Surface = Exclude<WorkspaceNavKey, 'workspace'>
 
@@ -38,7 +39,7 @@ export default function ProjectSurface({ surface }: { surface: Surface }) {
     {surface === 'overview' ? <Overview project={project} streams={streams} members={members} /> : null}
     {surface === 'settings' ? <Settings streams={streams} pending={pending} onToggle={setEnabled} /> : null}
     {surface === 'analytics' ? <PhaseAvailability phase="Phase 2" capability="Analytics sync" /> : null}
-    {surface === 'planner' || surface === 'composer' ? <PhaseAvailability phase="Phase 2" capability="Content briefs and creative profiles" /> : null}
+    {surface === 'planner' || surface === 'composer' ? <BriefsPanel projectId={project.id} /> : null}
     {surface === 'references' ? <PhaseAvailability phase="Phase 3" capability="Creative reference library" /> : null}
   </ProjectWorkspaceShell>
 }
@@ -54,7 +55,25 @@ function Overview({ project, streams, members }: { project: Project; streams: Pr
 }
 
 function Settings({ streams, pending, onToggle }: { streams: ProjectStream[]; pending: string | null; onToggle: (stream: ProjectStream, enabled: boolean) => void }) {
-  return <Stack spacing={3}><Typography variant="h2">Creative settings</Typography><PhaseAvailability phase="Phase 2" capability="Content briefs and creative profiles" /><StreamPanel streams={streams} pending={pending} onToggle={onToggle} /></Stack>
+  return <Stack spacing={3}><Typography variant="h2">Creative settings</Typography><PhaseAvailability phase="Phase 3" capability="Editing creative profiles here" /><StreamPanel streams={streams} pending={pending} onToggle={onToggle} /></Stack>
+}
+
+// Briefs in progress. A brief keeps its own address, so returning to one
+// continues it rather than beginning another.
+function BriefsPanel({ projectId }: { projectId: string }) {
+  const [drafts, setDrafts] = useState<ProductionDraft[] | null>(null)
+  useEffect(() => { void api.listDrafts(projectId).then(result => setDrafts(result.drafts)).catch(() => setDrafts([])) }, [projectId])
+  return <Stack spacing={3}>
+    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
+      <Typography variant="h2">Videos in preparation</Typography>
+      <Button component={Link} to={`/p/${projectId}/create`} variant="contained" startIcon={<AddCircleOutlined />}>Create a video</Button>
+    </Stack>
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      {drafts === null ? <LinearProgress aria-label="Loading briefs" /> : drafts.length === 0
+        ? <Typography variant="body2" color="text.secondary">No brief is in preparation. Start one to describe the next video.</Typography>
+        : <List disablePadding>{drafts.map(item => <ListItemButton key={item.id} component={Link} to={`/p/${projectId}/drafts/${item.id}`}><ListItemText primary={item.working_title || item.brief?.core_idea || 'Untitled brief'} secondary={`Last saved ${item.updated_at.slice(0, 10)}`} /></ListItemButton>)}</List>}
+    </Paper>
+  </Stack>
 }
 
 function StreamPanel({ streams, pending, onToggle }: { streams: ProjectStream[]; pending?: string | null; onToggle?: (stream: ProjectStream, enabled: boolean) => void }) {

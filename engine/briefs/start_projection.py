@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 
 from engine import cost, schema
+from engine.authorization_release import authorization_state
 from engine.briefs.service import DraftNotFound
 from engine.states import GATES, State
 
@@ -18,6 +19,7 @@ def production_detail(conn, *, actor_id: str, video_id: str) -> dict[str, Any]:
             schema.videos.c.state,
             schema.videos.c.cost_cents,
             schema.videos.c.hold_reason,
+            schema.videos.c.authorized_cost_cents,
             schema.topics.c.title,
             schema.production_starts.c.draft_revision,
             schema.production_starts.c.destination_snapshot,
@@ -48,6 +50,7 @@ def production_detail(conn, *, actor_id: str, video_id: str) -> dict[str, Any]:
         "destination": dict(row.destination_snapshot or {}),
         "draft": {"revision": row.draft_revision, "source": "creator_brief"},
         "incurred_cost_cents": round(cost.video_total(conn, row.id)),
+        "authorization": authorization_state(row),
         "attention_required": bool(
             row.hold_reason or state in GATES or state in {State.FAILED, State.KILLED}
         ),

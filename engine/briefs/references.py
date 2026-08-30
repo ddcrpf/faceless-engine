@@ -90,6 +90,24 @@ def add_reference(
     )
 
 
+def list_references(conn, *, actor_id: str, draft_id: str) -> list[dict[str, Any]]:
+    """Every reference this draft holds, as a creator may see them.
+
+    Membership-scoped through the same lookup every other reference operation
+    uses, so a non-member gets the not-found the rest of the API gives. The
+    projection is `project_reference`, which carries the identifier a deletion
+    needs and never the storage key behind an upload.
+    """
+    _get_draft(conn, actor_id=actor_id, draft_id=draft_id)
+    rows = conn.execute(
+        select(schema.production_draft_references)
+        .where(schema.production_draft_references.c.draft_id == draft_id)
+        .order_by(schema.production_draft_references.c.created_at,
+                  schema.production_draft_references.c.id)
+    ).all()
+    return [project_reference(row) for row in rows]
+
+
 def store_upload(
     conn,
     *,
@@ -304,6 +322,7 @@ __all__ = [
     "ReferenceValidationError",
     "UploadOperationOutcome",
     "add_reference",
+    "list_references",
     "reconcile_upload_operation",
     "remove_reference",
     "store_upload",

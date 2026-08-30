@@ -368,6 +368,223 @@ export interface ProjectCreateRequest {
   monthly_budget_cents?: number | null
 }
 
+
+// --- Production drafts (create video from a brief) ---
+
+export type LanguagePack = 'hindi' | 'hinglish'
+export type ScriptPresentation = 'devanagari' | 'mixed' | 'roman'
+export type ReferenceUse =
+  | 'inspiration_only'
+  | 'creator_owned'
+  | 'licensed'
+  | 'public_domain'
+  | 'rights_review_required'
+export type ReferenceRights = 'creator_declared' | 'licensed' | 'public_domain'
+
+export interface DraftBrief {
+  core_idea?: string | null
+  audience_outcome?: string | null
+  angle?: string | null
+  key_points?: string[] | null
+  exclusions?: string[] | null
+  creator_notes?: string | null
+  existing_script?: string | null
+  language_pack?: LanguagePack | null
+  register?: string | null
+  recipe_key?: string | null
+  script_presentation?: ScriptPresentation | null
+  target_duration_s?: number | null
+  hook_enabled?: boolean | null
+}
+
+// `sources` maps a creator-visible setting path to the layer that supplied it.
+export interface DraftEffective {
+  settings: Record<string, unknown>
+  sources: Record<string, string>
+  available: boolean
+}
+
+export interface ProductionDraft {
+  id: string
+  project_id: string
+  revision: number
+  status: string
+  working_title: string | null
+  stream_key: string | null
+  brief: DraftBrief
+  max_authorized_cost_cents: number | null
+  music_enabled: boolean | null
+  created_at: string
+  updated_at: string
+  effective?: DraftEffective
+}
+
+export interface DraftWriteBody {
+  working_title?: string | null
+  stream_key?: string | null
+  brief?: DraftBrief | null
+  max_authorized_cost_cents?: number | null
+  music_enabled?: boolean | null
+}
+
+export interface DraftUpdateBody extends DraftWriteBody {
+  expected_revision: number
+}
+
+export interface OptionEntry {
+  key: string
+  label?: string
+}
+
+// Narrator and captions are inherited summaries. Music has one closed
+// video-level choice when `can_toggle` is true.
+export interface DraftOptions {
+  language_packs: OptionEntry[]
+  recipes: OptionEntry[]
+  streams: { key: ProjectStreamKey }[]
+  narrator: { source?: string; language_packs?: string[]; available?: false }
+  captions: { source?: string; script_presentations?: string[]; available?: false }
+  music: { enabled?: boolean; can_toggle?: boolean; available?: false }
+}
+
+export interface BriefProblem {
+  code: string
+  field: string
+  // Already creator-facing. `recovery` is the smallest useful correction and
+  // doubles as the grouping label.
+  message: string
+  recovery: string
+}
+
+export interface DraftValidation {
+  startable: boolean
+  problems: BriefProblem[]
+}
+
+export interface PreviewStage {
+  key: string
+  label: string
+  low_cents: number
+  likely_cents: number
+  high_cents: number
+  units: number
+  unit: string
+  priced: boolean
+  unpriced_reason: string | null
+  drivers: Record<string, unknown>
+}
+
+// The project's monthly budget state. The owned-channel experiment is a
+// separate rupee authorization with its own endpoint and type below.
+export interface PreviewBudget {
+  blocked: boolean
+  reason?: string
+  monthly_limit_cents?: number
+  remaining_cents?: number
+  item_limit_cents?: number
+}
+
+export interface DraftPreview {
+  low_cents: number
+  likely_cents: number
+  high_cents: number
+  currency: string
+  created_at: string
+  authorizable: boolean
+  unpriced_stages: string[]
+  assumptions: Record<string, unknown>
+  budget: PreviewBudget
+  stages: PreviewStage[]
+}
+
+export interface DraftReference {
+  id: string
+  source: { kind: string; value: string | null }
+  display_name: string | null
+  media_type: string | null
+  intended_use: ReferenceUse
+  rights_status: ReferenceRights | null
+  attribution: string | null
+  restrictions: string | null
+  may_publish: boolean
+  rights_review_required: boolean
+}
+
+export interface ReferenceResult {
+  reference: DraftReference
+  draft_revision: number
+}
+
+export interface InternalExperimentAuthorization {
+  applies: boolean
+  resets_monthly: false
+  total_authorization_inr: number
+  single_video_pause_inr: number
+  total_authorization_usd_cents: number
+  single_video_pause_usd_cents: number
+  experiment_spent_usd_cents?: number
+  experiment_remaining_usd_cents?: number
+  experiment_spent_inr?: number
+  experiment_remaining_inr?: number
+  conversion_basis: {
+    identifier: string
+    inr_per_usd: number
+    as_of: string
+  }
+}
+
+export interface AddReferenceBody {
+  expected_revision: number
+  source_kind: 'description' | 'url'
+  source_value: string
+  display_name?: string | null
+  intended_use: ReferenceUse
+  rights_status?: ReferenceRights | null
+  attribution?: string | null
+  restrictions?: string | null
+  may_publish?: boolean | null
+}
+
+export interface StartBody {
+  expected_revision: number
+  maximum_cost_cents: number
+}
+
+export interface StartResult {
+  outcome: 'started' | 'checking_outcome' | 'retry_safe'
+  status: string
+  video_id?: string
+}
+
+export interface ProductionDetail {
+  video_id: string
+  title: string
+  status: string
+  destination: {
+    platform?: string | null
+    account_id?: string | null
+    account_handle?: string | null
+    verified_at?: string | null
+  }
+  draft: { revision: number; source: string }
+  incurred_cost_cents: number
+  authorization: {
+    maximum_cents: number | null
+    held: boolean
+    hold_kind: 'maximum_reached' | 'single_video_pause' | null
+  }
+  attention_required: boolean
+}
+
+export interface AuthorizationAdjustment {
+  maximum_cents: number
+  previous_maximum_cents: number | null
+  single_video_pause_released: boolean
+  hold_cleared: boolean
+  project_item_limit_cents: number
+  above_project_item_limit: boolean
+}
+
 // --- Fetch helper ---
 
 // Carries the HTTP status alongside the message so callers can distinguish
@@ -375,8 +592,50 @@ export interface ProjectCreateRequest {
 // parsing the message string. Does not override `name`, so String(err)
 // stays identical to a plain Error for the many callers that just stringify.
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+    // The parsed `detail` body when the server sent one. Draft routes answer a
+    // refusal with a stable category, and a revision conflict with the
+    // revision that actually won, so a caller can recover without parsing
+    // prose. `correlationId` stays undefined unless the server sends one --
+    // an invented reference is worse than none.
+    readonly detail?: unknown,
+    readonly correlationId?: string,
+  ) {
     super(message)
+  }
+
+  /** A stable creator-facing recovery category, when the server named one. */
+  get category(): string | undefined {
+    const value = record(this.detail)?.category
+    return typeof value === 'string' ? value : undefined
+  }
+
+  /** The revision a stale write lost to. */
+  get latestRevision(): number | undefined {
+    const value = record(this.detail)?.latest_revision
+    return typeof value === 'number' ? value : undefined
+  }
+
+  /** Independently actionable start blockers, when the server returned them. */
+  get problems(): BriefProblem[] {
+    const value = record(this.detail)?.problems
+    return Array.isArray(value) ? (value as BriefProblem[]) : []
+  }
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : undefined
+}
+
+function parseDetail(text: string): unknown {
+  try {
+    const body = JSON.parse(text) as unknown
+    const detail = record(body)?.detail
+    return detail === undefined ? body : detail
+  } catch {
+    return undefined
   }
 }
 
@@ -384,9 +643,25 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'include', ...init })
   if (!res.ok) {
     const text = await res.text()
-    throw new ApiError(res.status, `${res.status}: ${text}`)
+    throw new ApiError(
+      res.status,
+      `${res.status}: ${text}`,
+      parseDetail(text),
+      res.headers?.get?.('X-Request-Id') ?? undefined,
+    )
   }
   return res.json() as Promise<T>
+}
+
+function keyed(operationKey: string, init: RequestInit): RequestInit {
+  return {
+    ...init,
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operationKey },
+  }
+}
+
+function withKey(operationKey: string, init: RequestInit): RequestInit {
+  return { ...init, headers: { 'Idempotency-Key': operationKey } }
 }
 
 // --- API functions ---
@@ -538,6 +813,103 @@ export const api = {
       `/api/ops/publications/${publicationId}/abandon`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ note }),
+      },
+    ),
+
+  // Production drafts. Every mutation carries a caller-supplied operation key
+  // so a retry replays its result instead of creating a second side effect.
+  createDraft: (projectId: string, body: DraftWriteBody, operationKey: string) =>
+    apiFetch<ProductionDraft>(
+      `/api/projects/${encodeURIComponent(projectId)}/drafts`,
+      keyed(operationKey, { method: 'POST', body: JSON.stringify(body) }),
+    ),
+  listDrafts: (projectId: string) =>
+    apiFetch<{ drafts: ProductionDraft[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/drafts`,
+    ),
+  readDraft: (draftId: string) =>
+    apiFetch<ProductionDraft>(`/api/drafts/${encodeURIComponent(draftId)}`),
+  updateDraft: (draftId: string, body: DraftUpdateBody, operationKey: string) =>
+    apiFetch<ProductionDraft>(
+      `/api/drafts/${encodeURIComponent(draftId)}`,
+      keyed(operationKey, { method: 'PATCH', body: JSON.stringify(body) }),
+    ),
+  archiveDraft: (draftId: string, expectedRevision: number, operationKey: string) =>
+    apiFetch<ProductionDraft>(
+      `/api/drafts/${encodeURIComponent(draftId)}/archive`,
+      keyed(operationKey, {
+        method: 'POST',
+        body: JSON.stringify({ expected_revision: expectedRevision }),
+      }),
+    ),
+  duplicateDraft: (draftId: string, operationKey: string, targetProjectId?: string) =>
+    apiFetch<ProductionDraft>(
+      `/api/drafts/${encodeURIComponent(draftId)}/duplicate`,
+      keyed(operationKey, {
+        method: 'POST',
+        body: JSON.stringify(targetProjectId ? { target_project_id: targetProjectId } : {}),
+      }),
+    ),
+  draftOptions: (projectId: string) =>
+    apiFetch<DraftOptions>(`/api/projects/${encodeURIComponent(projectId)}/draft-options`),
+  validateDraft: (draftId: string) =>
+    apiFetch<DraftValidation>(`/api/drafts/${encodeURIComponent(draftId)}/validate`, {
+      method: 'POST',
+    }),
+  previewDraft: (draftId: string) =>
+    apiFetch<DraftPreview>(`/api/drafts/${encodeURIComponent(draftId)}/preview`, {
+      method: 'POST',
+    }),
+  addReference: (draftId: string, body: AddReferenceBody, operationKey: string) =>
+    apiFetch<ReferenceResult>(
+      `/api/drafts/${encodeURIComponent(draftId)}/references`,
+      keyed(operationKey, { method: 'POST', body: JSON.stringify(body) }),
+    ),
+  uploadReference: (draftId: string, form: FormData, operationKey: string) =>
+    apiFetch<ReferenceResult>(
+      `/api/drafts/${encodeURIComponent(draftId)}/references/upload`,
+      withKey(operationKey, { method: 'POST', body: form }),
+    ),
+  listReferences: (draftId: string) =>
+    apiFetch<{ references: DraftReference[] }>(
+      `/api/drafts/${encodeURIComponent(draftId)}/references`,
+    ),
+  internalExperiment: (draftId: string) =>
+    apiFetch<{ internal_experiment: InternalExperimentAuthorization }>(
+      `/api/drafts/${encodeURIComponent(draftId)}/internal-experiment`,
+    ),
+  removeReference: (
+    draftId: string,
+    referenceId: string,
+    expectedRevision: number,
+    operationKey: string,
+  ) =>
+    apiFetch<{ draft_revision: number }>(
+      `/api/drafts/${encodeURIComponent(draftId)}/references/${encodeURIComponent(referenceId)}`,
+      keyed(operationKey, {
+        method: 'DELETE',
+        body: JSON.stringify({ expected_revision: expectedRevision }),
+      }),
+    ),
+  startDraft: (draftId: string, body: StartBody, operationKey: string) =>
+    apiFetch<StartResult>(
+      `/api/drafts/${encodeURIComponent(draftId)}/start`,
+      keyed(operationKey, { method: 'POST', body: JSON.stringify(body) }),
+    ),
+  startOutcome: (operationKey: string) =>
+    apiFetch<StartResult>(`/api/draft-starts/${encodeURIComponent(operationKey)}`),
+  production: (videoId: string) =>
+    apiFetch<ProductionDetail>(`/api/productions/${encodeURIComponent(videoId)}`),
+  adjustProductionAuthorization: (
+    videoId: string,
+    body: { current_maximum_cents: number | null; new_maximum_cents: number },
+  ) =>
+    apiFetch<AuthorizationAdjustment>(
+      `/api/productions/${encodeURIComponent(videoId)}/authorization`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
       },
     ),
 

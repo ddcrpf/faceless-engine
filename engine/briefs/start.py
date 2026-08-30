@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from engine.briefs.preview import PreviewConflict, preview_draft
 from engine.briefs.service import DraftNotFound
 from engine.briefs.start_checks import preview_problem, support_problem
-from engine.briefs.start_commit import binding_is_durable
+from engine.briefs.start_commit import binding_is_durable, durable_start_result
 from engine.briefs.start_commit import commit_binding as _commit_binding
 from engine.briefs.start_commit import commit_materialization as _commit_materialization
 from engine.briefs.start_commit import rollback_if_active as _rollback_if_active
@@ -124,16 +124,17 @@ def _bind_start(
     except SQLAlchemyError:
         if _rollback_if_active(transaction):
             raise StartRetryable("production start can be retried safely") from None
-        if binding is not None:
-            durable = binding_is_durable(
-                conn.engine,
-                actor_id=actor_id,
-                draft_id=draft_id,
-                operation_key=operation_key,
-                request_hash=binding.request_hash,
-            )
-            if durable is False:
-                raise StartRetryable("production start can be retried safely") from None
+        if binding is None:
+            return None, _resolved_followup(conn, draft_id)
+        durable = binding_is_durable(
+            conn.engine,
+            actor_id=actor_id,
+            draft_id=draft_id,
+            operation_key=operation_key,
+            request_hash=binding.request_hash,
+        )
+        if durable is False:
+            raise StartRetryable("production start can be retried safely") from None
         return None, _checking()
     return binding, result
 
@@ -283,6 +284,12 @@ def _discard_binding(conn, operation_id: str) -> None:
         conn.rollback()
     with conn.begin():
         discard_unresolved_operation(conn, operation_id)
+
+
+def _resolved_followup(conn, draft_id: str) -> StartResult:
+    """A key bound to an already-started draft resolves to that production."""
+    started = durable_start_result(conn.engine, draft_id=draft_id)
+    return _checking() if started is None else started
 
 
 def _checking() -> StartResult:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from engine.briefs.start_operations import operation_for_key
-from engine.briefs.start_types import StartConflict
+from engine.briefs.start_operations import operation_for_key, result_for_start, start_for_draft
+from engine.briefs.start_types import StartConflict, StartResult
 
 
 def commit_binding(transaction) -> None:
@@ -53,3 +53,13 @@ def binding_is_durable(
     ):
         raise StartConflict("start operation key is already in use")
     return True
+
+
+def durable_start_result(engine, *, draft_id: str) -> StartResult | None:
+    """Answer a follow-up key from the production its draft already committed."""
+    try:
+        with engine.connect() as conn:
+            start = start_for_draft(conn, draft_id)
+    except SQLAlchemyError:
+        return None
+    return None if start is None else result_for_start(start)

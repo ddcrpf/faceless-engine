@@ -273,3 +273,43 @@ def test_followup_key_conflicts_while_original_key_remains_pollable(
     assert second.json()["detail"]["category"] == "start_conflict"
     assert second_poll.status_code == 404
     assert original_poll.status_code == 202
+
+
+def test_followup_key_under_ambiguous_commit_resolves_to_the_started_production(
+    priced_start_client, monkeypatch
+):
+    client, db, draft_id, _ = priced_start_client
+    started = start_priced(client, draft_id, key="first-key")
+
+    from sqlalchemy.exc import OperationalError
+
+    from engine import schema
+    from engine.briefs import start as start_module
+
+    def rollback_then_lose_response(transaction):
+        transaction.rollback()
+        with transaction.connection.begin():
+            transaction.connection.execute(
+                schema.draft_operations.delete().where(
+                    schema.draft_operations.c.operation_key == "second-key"
+                )
+            )
+        raise OperationalError("commit", {}, RuntimeError("response unavailable"))
+
+    original = start_module._commit_binding
+    monkeypatch.setattr(start_module, "_commit_binding", rollback_then_lose_response)
+    followup = post_start(client, draft_id, key="second-key")
+    monkeypatch.setattr(start_module, "_commit_binding", original)
+
+    if followup.status_code == 202:
+        poll = client.get("/api/draft-starts/second-key")
+        assert poll.status_code != 404, "202 named a start key that cannot be polled"
+    assert followup.status_code == 201
+    assert followup.json()["video_id"] == started["video_id"]
+
+    with db.tx() as conn:
+        assert conn.execute(select(func.count()).select_from(schema.videos)).scalar_one() == 1
+        assert (
+            conn.execute(select(func.count()).select_from(schema.production_starts)).scalar_one()
+            == 1
+        )

@@ -261,7 +261,7 @@ def test_single_video_anomaly_pause_stops_a_generously_authorized_video(
 
 
 def test_remaining_campaign_authorization_stops_a_fresh_video(
-    started_production, paid_transports
+    started_production, paid_transports, monkeypatch
 ):
     from engine import production_authorization as authz
     from engine import schema
@@ -273,10 +273,13 @@ def test_remaining_campaign_authorization_stops_a_fresh_video(
             .where(schema.videos.c.id == video_id)
             .values(authorized_cost_cents=100_000)
         )
+    # Isolate the campaign boundary: this case is not about the lower anomaly
+    # pause, which has its own test above.
+    monkeypatch.setattr(authz, "single_video_anomaly_cents", lambda: 100_000)
     spend(
         db,
         channel_id=channel_id,
-        video_id=None,
+        video_id=video_id,
         cents=authz.campaign_authorization_cents(),
     )
 
@@ -284,7 +287,7 @@ def test_remaining_campaign_authorization_stops_a_fresh_video(
 
     row = video_row(db, video_id)
     assert row.hold_reason == authz.CAMPAIGN_EXHAUSTED
-    assert row.cost_cents in (0, 0.0, None)
+    assert row.cost_cents == pytest.approx(authz.campaign_authorization_cents())
     assert [event for event in paid_transports if event[0] == "provider"] == []
 
 

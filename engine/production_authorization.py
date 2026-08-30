@@ -4,14 +4,20 @@ Asked immediately before every paid provider call -- including before every
 retry, revision, revoice, and revisualization -- because a check at the entry
 to a stage authorizes the first call and nothing after it.
 
-The answer compares what the video has already incurred, plus anything this
-attempt has committed but not yet recorded, plus the highest the stage's next
-call can bill, against three separate ceilings:
+For a production started from the internal validation brief, the answer compares
+what the video has already incurred, plus anything this attempt has committed
+but not yet recorded, plus the highest the stage's next call can bill, against
+three separate ceilings:
 
 1. the maximum the creator captured when they started the production;
 2. the single-video anomaly pause, which stops one runaway item even when the
    creator authorized more than it; and
-3. what remains of the campaign authorization for this channel's budget month.
+3. what remains of the internal experiment authorization.
+
+Legacy productions keep their existing operational budget behavior. They still
+receive enforced provider-unit ceilings, unpriced-stage refusal, monthly-budget
+checks, and open-overrun checks, but a null creator authorization is not silently
+reinterpreted as one and the temporary INR experiment limits do not apply.
 
 A refusal is a hold. It never calls the provider, and it never consumes another
 retry: `pipeline.hold_claim` returns the attempt it took to get here, so an
@@ -25,11 +31,10 @@ already spent.
 
 from __future__ import annotations
 
-import datetime as dt
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from engine import budget, cost, schema
 from engine.db import tx
@@ -87,8 +92,7 @@ CONVERSION_BASIS = ConversionBasis(
 #: pauses for a person whatever the creator authorized.
 SINGLE_VIDEO_ANOMALY_INR = 750
 
-#: The whole authorization a channel's production campaign runs against in one
-#: budget month.
+#: The whole authorization for the internal owned-channel experiment.
 CAMPAIGN_AUTHORIZATION_INR = 3_000
 
 
@@ -143,23 +147,35 @@ def campaign_authorization_cents() -> int:
     return inr_to_cents(CAMPAIGN_AUTHORIZATION_INR)
 
 
-def campaign_spend_cents(conn, channel_id: str, *, now: dt.datetime | None = None) -> float:
-    """Everything this channel has been charged in the current budget month.
+def campaign_spend_cents(conn, channel_id: str) -> float:
+    """All internal brief-production spend for this channel.
 
     Read straight from the ledger, so a generation that billed and then failed
     to parse, and an image that was bought and later discarded, both count. The
-    provider charged for them.
+    provider charged for them. Legacy and unrelated channel work is excluded:
+    ₹3,000 is the owned-channel experiment authorization, not a project budget.
     """
-    since = budget.month_start(conn, channel_id, now=now).astimezone(dt.timezone.utc)
-    return cost.channel_total(conn, channel_id, since=since)
+    events = schema.cost_events
+    videos = schema.videos
+    return float(
+        conn.execute(
+            select(func.coalesce(func.sum(events.c.cents), 0.0))
+            .select_from(events.join(videos, events.c.video_id == videos.c.id))
+            .where(
+                videos.c.channel_id == channel_id,
+                videos.c.production_draft_id.is_not(None),
+            )
+        ).scalar_one()
+    )
 
 
-def video_ceiling_cents(conn, *, channel_id: str, captured_cents: int | None) -> int:
-    """The stricter of what the creator authorized and the operational item limit."""
-    item_cents = budget.resolve_limits(conn, channel_id).item_cents
+def video_ceiling_cents(
+    conn, *, channel_id: str, captured_cents: int | None
+) -> int | None:
+    """The creator ceiling constrained by the operational item limit, if set."""
     if captured_cents is None:
-        return item_cents
-    return min(int(captured_cents), item_cents)
+        return None
+    return min(int(captured_cents), budget.resolve_limits(conn, channel_id).item_cents)
 
 
 def authorize_stage(
@@ -183,6 +199,7 @@ def authorize_stage(
         select(
             schema.videos.c.channel_id,
             schema.videos.c.authorized_cost_cents,
+            schema.videos.c.production_draft_id,
         ).where(schema.videos.c.id == video_id)
     ).one()
     channel_id = row.channel_id
@@ -196,7 +213,7 @@ def authorize_stage(
     ceiling = video_ceiling_cents(
         conn, channel_id=channel_id, captured_cents=row.authorized_cost_cents
     )
-    if projected_item > ceiling:
+    if ceiling is not None and projected_item > ceiling:
         raise AuthorizationIncreaseRequired(
             channel_id,
             AUTHORIZATION_REQUIRED,
@@ -205,27 +222,28 @@ def authorize_stage(
             ceiling_cents=ceiling,
         )
 
-    anomaly = single_video_anomaly_cents()
-    if projected_item > anomaly:
-        raise AuthorizationIncreaseRequired(
-            channel_id,
-            ANOMALY_PAUSE,
-            stage=stage,
-            projected_cents=projected_item,
-            ceiling_cents=anomaly,
-        )
+    if row.production_draft_id is not None:
+        anomaly = single_video_anomaly_cents()
+        if projected_item > anomaly:
+            raise AuthorizationIncreaseRequired(
+                channel_id,
+                ANOMALY_PAUSE,
+                stage=stage,
+                projected_cents=projected_item,
+                ceiling_cents=anomaly,
+            )
 
-    campaign = campaign_spend_cents(conn, channel_id)
-    projected_campaign = campaign + committed_cents + high_incremental_cents
-    campaign_ceiling = campaign_authorization_cents()
-    if projected_campaign > campaign_ceiling:
-        raise AuthorizationIncreaseRequired(
-            channel_id,
-            CAMPAIGN_EXHAUSTED,
-            stage=stage,
-            projected_cents=projected_campaign,
-            ceiling_cents=campaign_ceiling,
-        )
+        campaign = campaign_spend_cents(conn, channel_id)
+        projected_campaign = campaign + committed_cents + high_incremental_cents
+        campaign_ceiling = campaign_authorization_cents()
+        if projected_campaign > campaign_ceiling:
+            raise AuthorizationIncreaseRequired(
+                channel_id,
+                CAMPAIGN_EXHAUSTED,
+                stage=stage,
+                projected_cents=projected_campaign,
+                ceiling_cents=campaign_ceiling,
+            )
 
     decision = budget.may_start_work(conn, channel_id)
     if not decision.allowed and decision.reason_code is not None:

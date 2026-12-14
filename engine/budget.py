@@ -9,7 +9,7 @@ a worker wants a hold — so the decision is returned, not enforced here.
 
 Budgets are commercial policy owned by a project, which is why the numbers live
 in the database rather than in niche YAML: a member edits them in the product,
-and CLAUDE.md's YAML-is-source-of-truth rule covers creative and pipeline
+and the rule that YAML is the source of truth covers creative and pipeline
 configuration, not money.
 """
 

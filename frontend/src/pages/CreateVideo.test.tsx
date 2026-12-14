@@ -658,7 +658,7 @@ describe('CreateVideo', () => {
     await user.click(await screen.findByRole('button', { name: /estimate the cost/i }))
 
     const experiment = await screen.findByRole('region', {
-      name: /internal validation experiment/i,
+      name: /experiment budget/i,
     })
     expect(within(experiment).getByText(/₹2,471\.12 remaining/i)).toBeInTheDocument()
     expect(within(experiment).getByText(/₹750.*single-video pause/i)).toBeInTheDocument()

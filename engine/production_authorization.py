@@ -93,7 +93,7 @@ CONVERSION_BASIS = ConversionBasis(
 #: pauses for a person whatever the creator authorized.
 SINGLE_VIDEO_ANOMALY_INR = 750
 
-#: The whole authorization for the internal owned-channel experiment.
+#: The whole authorization for the whole experiment campaign.
 CAMPAIGN_AUTHORIZATION_INR = 3_000
 
 
@@ -169,7 +169,7 @@ def campaign_spend_cents(conn, channel_id: str) -> float:
     Read straight from the ledger, so a generation that billed and then failed
     to parse, and an image that was bought and later discarded, both count. The
     provider charged for them. Legacy and unrelated channel work is excluded:
-    ₹3,000 is the owned-channel experiment authorization, not a project budget.
+    the campaign authorization is not a project budget.
     """
     events = schema.cost_events
     videos = schema.videos

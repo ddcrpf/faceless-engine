@@ -2,7 +2,7 @@
 
 Mirrors `YouTubeClient`: resolve a channel-scoped credential, verify the
 authenticated account before doing anything public, then perform the platform
-side effect. AGENTS.md decision 11 is the rule being honoured -- a token that
+side effect. The rule being honoured is that a token that
 resolves to some other account must never be allowed to post.
 
 Publishing a Reel is three steps rather than an upload. The container returned

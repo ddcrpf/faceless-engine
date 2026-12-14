@@ -21,8 +21,8 @@ _SKIP = {State.TOPIC_REJECTED.value, State.KILLED.value}
 
 
 # Selected because `classify` and the stopped-reason projection need them, but
-# they never leave the process. A lease is worker fencing, which AGENTS.md
-# forbids serializing over a runtime API. `last_error` is
+# they never leave the process. A lease is worker fencing, which must never be
+# serialized over a runtime API. `last_error` is
 # f"{type(exc).__name__}: {exc}" from pipeline.tick and can carry a provider URL
 # with its query string.
 # `hold_reason` is an internal code superseded by the mapped `blocked_reason`.

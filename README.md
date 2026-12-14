@@ -4,10 +4,6 @@ Faceless Engine is an end-to-end AI video director, editor, quality harness, and
 publisher being built first for Hindi and Hinglish creators on YouTube and
 Instagram.
 
-The product direction is broader than the current production baseline. Read
-`DESIGN.md` for the intended product and `UI_DESIGN.md` for the target
-experience.
-
 **Status:** work in progress. The pipeline, API and UI are built and covered by
 an offline test suite (backend and frontend), but the engine has not been
 proven on real audience results, and the media path is still basic (see
@@ -41,27 +37,16 @@ The repository currently provides:
 - a FastAPI backend and React frontend.
 
 The current media path still relies mainly on generated stills and deterministic
-Ken Burns rendering. The existing frontend is transitional. Neither represents
-the final AI-video director/editor experience described in the product docs.
-
-A comments backend exists from an earlier implementation phase. It is not part
-of the visible product direction and should not be added to navigation or normal
-creator workflows.
+Ken Burns rendering. The repository also contains a comments backend from an
+earlier implementation phase, which is not part of the main creator workflow.
 
 ## Documentation
 
 | Document | Purpose |
 |---|---|
-| `DESIGN.md` | Durable product intent |
-| `UI_DESIGN.md` | Experience and visual direction |
-| `AGENTS.md` | Engineering-agent guidance and production invariants |
-| `ALIGNMENT.md` | Current branch status and next work |
-| `MEMORY.md` | Small set of stable repository facts |
 | `deploy/README.md` | Deployment and release guidance |
 | `docs/runbooks/` | Operator procedures for live account and publication work |
 
-The only retained dated specification is for the active creative-profiles
-branch. Completed implementation plans remain available in Git history.
 
 ## Local setup
 
@@ -185,3 +170,4 @@ See `docs/runbooks/publication-reconciliation.md` for publication incidents and
 ## License
 
 MIT. See `LICENSE`.
+

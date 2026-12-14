@@ -20,15 +20,15 @@ export function ExperimentBudgetPanel({
     <Paper
       component="section"
       role="region"
-      aria-label="Internal validation experiment"
+      aria-label="Experiment budget"
       variant="outlined"
       sx={{ p: 2.5 }}
     >
       <Stack spacing={2}>
         <Stack spacing={0.5}>
-          <Typography variant="h6">Internal validation experiment</Typography>
+          <Typography variant="h6">Experiment budget</Typography>
           <Typography variant="body2" color="text.secondary">
-            A one-time authorization for our owned-channel trial. It is separate from the
+            A one-time authorization for the experiment campaign. It is separate from the
             project's monthly operating budget and does not reset monthly.
           </Typography>
         </Stack>
@@ -43,7 +43,7 @@ export function ExperimentBudgetPanel({
             Loading the experiment authorization.
           </Typography>
         ) : !experiment.applies ? (
-          <Alert severity="info">This brief is not part of the internal validation experiment.</Alert>
+          <Alert severity="info">This brief is not part of the experiment budget.</Alert>
         ) : (
           <>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>

@@ -1,4 +1,4 @@
-"""Scope the owned-channel experiment without changing legacy productions."""
+"""Scope the experiment campaign without changing legacy productions."""
 
 from __future__ import annotations
 

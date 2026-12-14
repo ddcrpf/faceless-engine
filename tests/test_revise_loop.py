@@ -105,7 +105,7 @@ def test_revise_without_any_note_is_still_safe(tmp_db, channel, fake_llm):
 def test_script_versions_stays_append_only(tmp_db, channel, fake_llm):
     """The note fix must not have written into the corpus.
 
-    script_versions is append-only by design (DESIGN.md Part 3) -- it is the
+    script_versions is append-only by design -- it is the
     training corpus. Storing a bare note by UPDATE-ing the latest row would
     have been the obvious fix and the wrong one.
     """

@@ -1,7 +1,6 @@
 FROM python:3.12-slim
 
-# ffmpeg is here for the render worker you haven't written yet. Drop it if you
-# end up going the Remotion route (DESIGN.md Part 2).
+# ffmpeg is used by the render worker.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg fonts-inter \
     && rm -rf /var/lib/apt/lists/*

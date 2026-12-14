@@ -474,7 +474,7 @@ export interface PreviewStage {
   drivers: Record<string, unknown>
 }
 
-// The project's monthly budget state. The owned-channel experiment is a
+// The project's monthly budget state. The experiment campaign is a
 // separate rupee authorization with its own endpoint and type below.
 export interface PreviewBudget {
   blocked: boolean

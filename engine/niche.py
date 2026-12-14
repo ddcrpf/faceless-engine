@@ -2,7 +2,7 @@
 
 Source of truth is YAML in git: diffable, reviewable, rollback-able.
 Every use is snapshotted into the DB by content hash, so any historical video
-is exactly reproducible. Neither half alone is sufficient (DESIGN.md Part 3).
+is exactly reproducible. Neither half alone is sufficient.
 
 Workers must never import a niche-specific module. They take a channel_id,
 resolve the config, and read fields. That is the entire engine/niche seam.

@@ -2,7 +2,7 @@
 tests) and Postgres (prod). pgvector columns are added by a Postgres-only
 migration; see migrations/002_pgvector.sql.
 
-Design notes live in DESIGN.md Part 3. The load-bearing ones:
+The load-bearing design notes:
   - video 1:N publications; metrics hang off publication, not video
   - script_versions is append-only; it is the training corpus
   - every generated artifact records the prompt_version + effective_config id
@@ -436,7 +436,7 @@ prompt_versions = Table(
 
 # The few-shot pool. Grows over time; Gate 2 edits get promoted in here and the
 # weakest example retired. Sampled randomly per generation to resist mode
-# collapse -- see DESIGN.md Part 1 §1.
+# collapse.
 script_examples = Table(
     "script_examples",
     metadata,
@@ -513,7 +513,7 @@ videos = Table(
     # written: raising the captured maximum alone must not move it, or a video
     # the pause stopped would silently resume.
     Column("anomaly_pause_released_cents", Integer),
-    # Baked in from day one even though v1 doesn't act on them (DESIGN.md §8).
+    # Baked in from day one even though v1 doesn't act on them.
     Column("experiment_id", String, ForeignKey("experiments.id")),
     Column("variant_key", String),
     Column("attempts", Integer, nullable=False, default=0),

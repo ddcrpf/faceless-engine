@@ -39,7 +39,7 @@ def import_yaml_as_workspace(
     resolve a config whose form keys they do not have -- so replacement is
     opt-in, and only the explicit operator migration command opts in.
 
-    AGENTS.md invariant 4 depends on this default. Guarding at the call sites
+    This default matters for profile imports. Guarding at the call sites
     instead would make the invariant hold only while every caller remembers a
     keyword argument.
     """

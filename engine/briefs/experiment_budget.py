@@ -1,9 +1,9 @@
-"""What remains of the internal owned-channel experiment authorization.
+"""What remains of the experiment's campaign authorization.
 
 This is not the project's monthly budget and must never be readable as one.
 The monthly budget is an operational limit that resets with the calendar; this
-is one total authorization of ₹3,000 for the whole internal experiment, plus a
-₹750 single-video pause, and neither figure resets. Every field here is named
+is one total authorization for a whole experiment, plus a single-video pause
+threshold, and neither figure resets. Every field here is named
 so that a client reading the wrong key gets nothing rather than the wrong
 number.
 

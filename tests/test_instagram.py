@@ -67,7 +67,7 @@ def test_for_channel_resolves_the_stored_credential(connected):
 
 
 def test_verify_identity_refuses_a_different_account(connected):
-    """AGENTS.md decision 11: verify the authenticated account before publishing.
+    """Verify the authenticated account before publishing.
 
     A token that resolves to someone else's account must never be allowed to
     post, and the failure has to be distinguishable from a broken credential.

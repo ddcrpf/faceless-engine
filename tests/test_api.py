@@ -189,7 +189,7 @@ def test_videos_projection_reports_a_blocked_video_without_an_eta(seeded_channel
 
 
 def test_videos_projection_never_serializes_a_worker_lease(seeded_channel):
-    # AGENTS.md: a runtime API must never serialize a worker lease. The lease
+    # A runtime API must never serialize a worker lease. The lease
     # window is read to classify health; it must not reach the response.
     c, channel_id = seeded_channel
     from engine import db

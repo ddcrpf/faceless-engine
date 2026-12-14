@@ -55,7 +55,7 @@ def test_importing_twice_does_not_create_a_second_version(tmp_db):
 
 
 def test_importing_a_second_niche_leaves_the_active_profile_alone_by_default(tmp_db):
-    """AGENTS.md invariant 4, enforced by the function rather than by its callers.
+    """The default is enforced by the function rather than by its callers.
 
     Replacing the workspace profile means items in flight on the first niche
     resolve a config whose form keys they do not have.

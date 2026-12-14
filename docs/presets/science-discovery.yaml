@@ -234,7 +234,7 @@ render:
 
 # Tools handed to the fact-checker. Without these it has no retrieval: it grades
 # claims from memory and invents the `sources` URLs it returns, which is worse
-# than no fact-check because it looks authoritative. DESIGN.md argues a working
+# than no fact-check because it looks authoritative. A working
 # checker is what makes Gate 2 *fast* -- three flagged claims instead of diffuse
 # unease about the whole script.
 #

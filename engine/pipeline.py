@@ -2,7 +2,7 @@
 
 This is the whole orchestrator. At ~7 videos/week the pipeline handles roughly
 two state transitions per hour; a state column plus a cron calling tick() is
-not a compromise at that volume, it is the correct design. See DESIGN.md Part 2.
+not a compromise at that volume, it is the correct design.
 """
 
 from __future__ import annotations
@@ -234,7 +234,7 @@ def latest_revision_note(conn, video_id: str) -> str:
       - script_versions.human_note, when the reviewer edited the script text.
       - review_events.note, when they asked for changes without editing.
 
-    script_versions is append-only (it is the training corpus -- DESIGN.md
+    script_versions is append-only (it is the training corpus --
     Part 3), so a note that arrives without an edit cannot be written onto the
     existing version row. It lives in review_events instead, and this is the
     function that reunites the two.

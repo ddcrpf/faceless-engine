@@ -18,11 +18,9 @@ secrets/
 .recovery/
 .worktrees/
 
-# subagent-driven-development scratch workspace
 .superpowers/
 
-# Locally installed agent skills and harness hooks. Third-party and carrying no
-# licence, so they are not vendored here -- see the note in AGENTS.md.
+# Locally installed agent skills and harness hooks (third-party, unlicensed).
 .agents/
 .codex/
 .impeccable/
@@ -51,3 +49,12 @@ node_modules/
 output/
 outputs/
 media/
+
+# Agent instruction and memory files kept locally, not part of the public repo
+AGENTS.md
+CLAUDE.md
+MEMORY.md
+ALIGNMENT.md
+DESIGN.md
+UI_DESIGN.md
+docs/superpowers/

@@ -216,7 +216,7 @@ def start_production(claim: WorkClaim) -> None:
 def promote_to_examples(video_id: str, *, retire_weakest: bool = True) -> int | None:
     """Move an approved, human-edited script into the few-shot pool.
 
-    This is mechanism (b) from DESIGN.md §5 -- the part of the feedback loop
+    This is the part of the feedback loop
     that works without discipline. Call it on Gate 2 approve when the script
     was edited.
     """

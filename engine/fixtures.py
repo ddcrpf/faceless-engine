@@ -113,7 +113,7 @@ def embed(text: str) -> list[float]:
 
 
 # Placeholder few-shot examples. LOUD WARNING: these are filler. The whole
-# premise of DESIGN.md is that this pool should be YOUR writing. They exist so
+# idea is that this pool should be YOUR writing. They exist so
 # a dry run isn't generating from an empty pool.
 PLACEHOLDER_EXAMPLES = [
     ("object_as_lens", _SCRIPT["script"]),

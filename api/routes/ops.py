@@ -62,7 +62,7 @@ def get_worker_runs(user: CurrentUserDep):
     with tx() as conn:
         rows = conn.execute(
             # Explicit columns, not select(wr): the row carries lease_token and
-            # leased_by, and AGENTS.md forbids serializing a worker lease over a
+            # leased_by, and a worker lease must never be serialized over a
             # runtime API. A lease is the capability that completes worker work.
             # `error` is excluded for the same reason as videos.last_error --
             # it is the raw exception text the worker raised.

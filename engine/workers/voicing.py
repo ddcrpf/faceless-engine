@@ -5,7 +5,7 @@ uploads the MP3 to storage, writes an asset row with word-level timestamps
 baked into params, then moves the video to VOICE_REVIEW so the operator
 can hear the audio before image generation spend is committed.
 
-DESIGN.md: store voice_id AND model_id on the asset row; use provider
+Store voice_id AND model_id on the asset row; use provider
 timestamps for caption alignment, not Whisper ASR.
 """
 

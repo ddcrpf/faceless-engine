@@ -1,6 +1,6 @@
 # One small VPS. Nothing runs 24/7 except Postgres and the Streamlit process;
-# the ticker sleeps between passes. See DESIGN.md Part 2 for why there is no
-# queue, broker, or workflow engine here.
+# the ticker sleeps between passes. There is no queue, broker, or workflow
+# engine here.
 #
 #   cd deploy && cp ../.env.example .env && $EDITOR .env
 #   docker compose up -d

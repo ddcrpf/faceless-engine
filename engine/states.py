@@ -109,7 +109,7 @@ WORK_CLASS_STATES: dict[WorkClass, frozenset[State]] = {
 }
 
 #: Reachable states the tick loop deliberately does not drive. A video here
-#: waits for a human until the corresponding worker is written. DESIGN.md
+#: waits for a human until the corresponding worker is written. The original design
 #: argues for the takedown path; only the schema and the state exist so far,
 #: so an operator must currently unpublish by hand.
 UNAUTOMATED_STATES: frozenset[State] = frozenset({State.TAKEDOWN_REQUESTED})

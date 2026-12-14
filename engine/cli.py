@@ -107,7 +107,7 @@ def cmd_tick(args) -> int:
 
 def cmd_seed_examples(args) -> int:
     """Load placeholder few-shot examples so a dry run isn't generating from an
-    empty pool. Replace these with your own writing -- see DESIGN.md §5."""
+    empty pool. Replace these with your own writing -- see engine/fixtures.py."""
     from engine import fixtures
     ex = schema.script_examples
     with db.tx() as conn:
@@ -305,7 +305,7 @@ def cmd_credentials_import_instagram(args) -> int:
     The token is the only secret and comes from the environment. The account id
     and handle are public identifiers and come from the command line, mirroring
     `credentials-import-youtube`. Delete IG_TOKEN from the deployment once this
-    has run: AGENTS.md decision 11 keeps runtime credentials channel-scoped and
+    has run: runtime credentials are channel-scoped and
     encrypted, never global environment variables.
     """
     import datetime as dt

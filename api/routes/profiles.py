@@ -3,8 +3,8 @@
 The product contract is deliberately narrower than the storage model. A creator
 addresses a version by its number, never by a row id, and no scope reference,
 content hash, or profile identifier crosses this boundary -- those are storage
-details, and `AGENTS.md` keeps implementation vocabulary out of creator
-surfaces.
+details, and implementation vocabulary stays out of
+creator surfaces.
 
 Authorization is resolved through `api.project_access` before any profile data
 is read or written, so a non-member receives 404 rather than 403.

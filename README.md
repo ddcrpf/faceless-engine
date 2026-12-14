@@ -8,6 +8,21 @@ The product direction is broader than the current production baseline. Read
 `DESIGN.md` for the intended product and `UI_DESIGN.md` for the target
 experience.
 
+**Status:** work in progress. The pipeline, API and UI are built and covered by
+an offline test suite (backend and frontend), but the engine has not been
+proven on real audience results, and the media path is still basic (see
+below). Treat it as an engineering project, not a finished product.
+
+## Tech stack
+
+- Backend: Python 3.11+, FastAPI, SQLAlchemy Core, Alembic
+- Database: PostgreSQL (SQLite for local development and tests)
+- Frontend: React 18, TypeScript, Vite, Material UI, Tailwind
+- Providers: Anthropic (scripts and fact-checking), ElevenLabs (narration),
+  Replicate Flux (stills), FFmpeg (rendering), YouTube Data API and the
+  Instagram Graph API (publishing), S3-compatible object storage
+- Tests and tooling: pytest, Ruff, Vitest
+
 ## Current repository
 
 The repository currently provides:
@@ -55,6 +70,10 @@ Requirements:
 - Python 3.11 or newer
 - Node.js 20 or newer
 - FFmpeg
+
+Copy `.env.example` to `.env` and fill in only what you need. Every provider
+key is blank by default, and nothing calls a paid API unless `ENGINE_LIVE=1` is
+set.
 
 Install Python dependencies:
 
@@ -162,3 +181,7 @@ channels. Do not use YAML to configure or seed a new project.
 
 See `docs/runbooks/publication-reconciliation.md` for publication incidents and
 `deploy/README.md` for release checks.
+
+## License
+
+MIT. See `LICENSE`.

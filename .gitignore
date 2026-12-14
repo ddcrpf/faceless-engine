@@ -30,3 +30,24 @@ secrets/
 # macOS folder metadata
 .DS_Store
 **/.DS_Store
+
+# Environment files: only .env.example is tracked
+.env.*
+!.env.example
+
+# Python / Node environments and caches
+venv/
+env/
+node_modules/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Generated media and local output
+*.mp4
+*.mp3
+*.wav
+*.mov
+output/
+outputs/
+media/
